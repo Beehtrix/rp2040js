@@ -118,6 +118,9 @@ export class RPBus {
         LOG_NAME,
         `read from address ${address.toString(16)}, which is not 32 bit aligned`,
       );
+      // 하드웨어는 HardFault를 낸다(데이터시트 §2.4.8 표 110 CCR.UNALIGN_TRP).
+      // 폴트를 구현하지 않으므로(issue #6) 내림 정렬한 워드를 읽는다.
+      address = (address & 0xfffffffc) >>> 0;
     }
 
     switch (WINDOWS[address >>> 24]) {
@@ -193,6 +196,14 @@ export class RPBus {
 
   writeUint32(address: number, value: number) {
     address = address >>> 0;
+    if (address & 0x3) {
+      this.rp2040.logger.error(
+        LOG_NAME,
+        `write to address ${address.toString(16)}, which is not 32 bit aligned`,
+      );
+      // 읽기와 같이 HardFault 대신 내림 정렬한 워드에 쓴다(§2.4.8 표 110, issue #6).
+      address = (address & 0xfffffffc) >>> 0;
+    }
     const peripheral = this.findPeripheral(address);
     if (peripheral) {
       const atomicType = (address & 0x3000) >> 12;
@@ -212,6 +223,14 @@ export class RPBus {
           return;
         }
         break;
+      case WINDOW_XIP_MIRROR:
+        // 미러 쓰기는 flash에 반영되지 않는다. 하드웨어는 XIP CTRL.ERR_BADWRITE가 1(리셋 값)이면
+        // 버스 폴트를 낸다(데이터시트 §2.6.3.6 표 156). 폴트는 구현하지 않는다(issue #6).
+        this.rp2040.logger.warn(
+          LOG_NAME,
+          `Write to undefined address: ${address.toString(16)} (하드웨어에서는 버스 폴트(§2.6.3.6), issue #6)`,
+        );
+        return;
       case WINDOW_BOOTROM:
         if (address < this.bootromEnd) {
           // ROM 쓰기는 효과가 없고 버스 폴트도 없다(데이터시트 §2.6.1).
@@ -244,7 +263,6 @@ export class RPBus {
         break;
     }
 
-    // XIP 미러 쓰기도 여기서 경고를 남긴다
     this.rp2040.logger.warn(LOG_NAME, `Write to undefined address: ${address.toString(16)}`);
   }
 

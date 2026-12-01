@@ -1002,7 +1002,8 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.setPC(0x20000000);
     await cpu.writeUint16(0x20000000, opcodeLDRSB(r5, r3, r5));
     await cpu.setRegisters({ r3: 0x20000000, r5: 6 });
-    await cpu.writeUint32(0x20000006, 0x85);
+    // 0x20000006은 워드 정렬이 아니어서 32비트 쓰기는 0x20000004로 내림 정렬된다
+    await cpu.writeUint16(0x20000006, 0x85);
     await cpu.singleStep();
     const registers = await cpu.readRegisters();
     expect(registers.r5).toEqual(0xffffff85);
