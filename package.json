@@ -5,12 +5,13 @@
     "build": "turbo run build",
     "check-types": "turbo run check-types",
     "test": "turbo run test",
-    "lint": "oxlint packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo",
-    "lint:fix": "oxlint --fix packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo",
+    "lint": "oxlint packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo scripts",
+    "lint:fix": "oxlint --fix packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo scripts",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "verify": "pnpm lint && pnpm format:check && turbo run check-types test build",
     "clean": "turbo run clean",
+    "check:package": "node scripts/check-package.mjs",
     "changeset": "changeset",
     "prepare": "husky",
     "start": "pnpm --filter @rp2040js/demo start",
@@ -28,7 +29,7 @@
     "turbo": "2.11.13"
   },
   "lint-staged": {
-    "{packages/rp2040js/{src,test-utils,debug,build-scripts},apps/demo}/**/*.{ts,js}": [
+    "{packages/rp2040js/{src,test-utils,debug,build-scripts},apps/demo,scripts}/**/*.{ts,js,mjs}": [
       "oxlint --fix",
       "oxfmt"
     ],
