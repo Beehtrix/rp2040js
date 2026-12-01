@@ -1,7 +1,7 @@
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
-import { BasePeripheral, Peripheral } from './peripheral.js';
+import { atomicUpdate, BasePeripheral, Peripheral } from './peripheral.js';
 
 export enum DREQChannel {
   DREQ_PIO0_TX0,
@@ -516,6 +516,18 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     return super.readUint32(offset);
   }
 
+  /**
+   * SNIFF_DATA의 원자적 SET·CLR·XOR은 누산값에 바로 적용한다(데이터시트 §2.1.2).
+   * 기본 구현은 읽은 값으로 계산하므로 OUT_REV·OUT_INV가 켜져 있으면 변환된 값이 저장된다.
+   */
+  writeUint32Atomic(offset: number, value: number, atomicType: number) {
+    if (offset === SNIFF_DATA && atomicType !== 0) {
+      this.sniffData = atomicUpdate(this.sniffData, atomicType, value) >>> 0;
+      return;
+    }
+    super.writeUint32Atomic(offset, value, atomicType);
+  }
+
   writeUint32(offset: number, value: number) {
     if ((offset & 0x7ff) < CHANNEL_REGISTERS_SIZE) {
       const channelIndex = (offset & 0x7ff) >> 6;
@@ -593,6 +605,7 @@ export class RPDMA extends BasePeripheral implements Peripheral {
    * - CRC16은 SNIFF_DATA 하위 16비트를 레지스터로 쓰고 결과 상위 16비트를 0으로 둔다.
    * - EVEN은 시드의 비트 0에 데이터의 패리티를 더한다. 나머지 시드 비트는 버린다.
    * - 정의되지 않은 CALC 값(4~13)은 누산값을 바꾸지 않는다.
+   * - BSWAP은 입력에 적용한다. §2.5.5.2는 byte swap을 결과 표시 변환으로 나열하지만 표 147 설명을 따른다.
    */
   sniff(channelIndex: number, data: number, bits: number) {
     const ctrl = this.sniffCtrl;

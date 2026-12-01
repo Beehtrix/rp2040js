@@ -189,6 +189,8 @@ describe('DMA', () => {
   });
 });
 
+// DMA sniffer(데이터시트 §2.5.5.2, 표 147·148)의 계산·출력 변환·채널 선택 계약을 고정한다.
+// CRC 기대값은 "123456789" 같은 표준 체크 값이다. 전송은 MockClock으로 진행해 결정적이다.
 describe('DMA sniffer', () => {
   const SNIFF_CTRL = DMA_BASE + 0x434;
   const SNIFF_DATA = DMA_BASE + 0x438;
@@ -330,6 +332,18 @@ describe('DMA sniffer', () => {
     transfer(t, [0x10, 0x20], 0);
     t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_SUM));
     expect(t.cpu.readUint32(SNIFF_DATA)).toBe(0x00000031);
+  });
+
+  // 원자적 별칭은 레지스터 안에서 바로 적용된다(§2.1.2). 읽기 변환을 거친 값으로 계산하면 안 된다.
+  it('OUT_REV·OUT_INV를 켠 채 SNIFF_DATA 원자적 SET·CLR·XOR은 누산값에 적용된다', () => {
+    const t = setup();
+    t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_SUM, S_OUT_REV | S_OUT_INV));
+    t.cpu.writeUint32(SNIFF_DATA, 0x0000000f);
+    t.cpu.writeUint32(SNIFF_DATA + 0x2000, 0x00000100); // SET
+    t.cpu.writeUint32(SNIFF_DATA + 0x3000, 0x00000001); // CLR
+    t.cpu.writeUint32(SNIFF_DATA + 0x1000, 0x80000000); // XOR
+    t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_SUM));
+    expect(t.cpu.readUint32(SNIFF_DATA)).toBe(0x8000010e);
   });
 
   it('sniffer BSWAP은 입력 바이트 순서를 뒤집고 채널 BSWAP과 함께 켜면 상쇄된다', () => {
