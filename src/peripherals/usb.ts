@@ -429,6 +429,11 @@ export class RPUSBController extends BasePeripheral {
         break;
       case SIE_STATUS:
         this.sieStatus &= ~(this.rawWriteValue & SIE_WRITECLEAR_MASK);
+        // 데이터시트 표 425(SIE_STATUS)·표 439(INTR): SPEED에 쓰면 HOST_CONN_DIS 인터럽트가 지워진다.
+        // SPEED 값은 연결된 장치를 나타내므로 유지한다 (TinyUSB가 해제 후 다시 읽음).
+        if (this.hostMode && this.rawWriteValue & (0x3 << 8)) {
+          this.intRaw &= ~INTR_HOST_CONN_DIS;
+        }
         if (this.rawWriteValue & SIE_BUS_RESET) {
           if (!this.hostMode) {
             this.onResetReceived?.();

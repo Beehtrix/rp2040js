@@ -95,7 +95,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
     this.sampleAlarm.schedule(this.sampleTime * 1000);
   };
 
-  readonly fifo = new FIFO(4);
+  // 데이터시트 §4.9.2.4: 결과 FIFO는 8칸이다
+  readonly fifo = new FIFO(8);
   readonly dreq = DREQChannel.DREQ_ADC;
 
   // Registers
@@ -148,7 +149,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
   private set activeChannel(channel: number) {
     this.cs &= ~(CS_AINSEL_MASK << CS_AINSEL_SHIFT);
-    this.cs |= (channel & CS_AINSEL_SHIFT) << CS_AINSEL_SHIFT;
+    this.cs |= (channel & CS_AINSEL_MASK) << CS_AINSEL_SHIFT;
   }
 
   constructor(rp2040: RP2040, name: string) {
@@ -273,7 +274,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case CS:
-        this.fcs &= ~(value & CS_ERR_STICKY); // Write-clear bits
+        this.cs &= ~(value & CS_ERR_STICKY); // Write-clear bits
         this.cs = (this.cs & ~CS_WRITE_MASK) | (value & CS_WRITE_MASK);
         if (value & CS_EN && !this.busy && (value & CS_START_ONE || value & CS_START_MANY)) {
           this.startADCRead();

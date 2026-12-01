@@ -1198,7 +1198,11 @@ export class RPPIO extends BasePeripheral implements Peripheral {
 
   step() {
     for (const machine of this.machines) {
-      machine.step();
+      // CTRL.SM_ENABLE이 꺼진 머신은 명령 메모리를 실행하지 않는다.
+      // SMx_INSTR 쓰기로 즉시 실행하는 경로는 이 루프와 별개다.
+      if (machine.enabled) {
+        machine.step();
+      }
     }
     this.checkChangedPins();
   }

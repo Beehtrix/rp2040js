@@ -191,3 +191,31 @@ describe('RPClocks: clk_peri', () => {
     expect(calls).toEqual(0);
   });
 });
+
+describe('RPClocks: *_DIV 레지스터 읽기', () => {
+  const CLK_ADC_DIV = CLOCKS_BASE + 0x64;
+  const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
+
+  it('CLK_REF_DIV 리셋 값으로 INT=1(0x100)을 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(CLK_REF_DIV)).toEqual(0x100);
+  });
+
+  it('CLK_REF_DIV에 쓴 INT 필드(비트 9:8)를 다시 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_REF_DIV, 0x200);
+    expect(rp2040.readUint32(CLK_REF_DIV)).toEqual(0x200);
+  });
+
+  it('CLK_ADC_DIV에 쓴 INT 필드(비트 9:8)를 다시 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_ADC_DIV, 0x2ff);
+    expect(rp2040.readUint32(CLK_ADC_DIV)).toEqual(0x200);
+  });
+
+  it('CLK_RTC_DIV에 쓴 INT(31:8)와 FRAC(7:0)을 다시 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_DIV, 0x12345);
+    expect(rp2040.readUint32(CLK_RTC_DIV)).toEqual(0x12345);
+  });
+});
