@@ -387,6 +387,8 @@ describe('RTC: sleep에서 깨우기', () => {
     // 펌웨어가 irq_set_enabled(RTC_IRQ, true)를 한 뒤 __wfi로 멈춘 상태
     rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);
     rp2040.core.waiting = true;
+    // 깨어나면 예외 프레임을 SP에 쌓는다. 리셋 직후 SP(0xfffffffc)는 미매핑이라 lockup이 된다
+    rp2040.core.SP = 0x20001000;
     // Simulator는 WFI 중에 다음 가상 시계 알람까지 건너뛴다.
     expect(clock.nanosToNextAlarm).toEqual(10_000_000_000);
     clock.tick(clock.nanosToNextAlarm);
@@ -418,6 +420,12 @@ describe('RTC: sleep에서 깨우기', () => {
         rp2040.writeUint16(0x20000000 + i * 2, opcodeNOP());
       }
       rp2040.core.PC = 0x20000000;
+      // 깨어난 뒤 핸들러가 `b .`로 머물게 벡터 테이블을 RAM에 둔다.
+      // 벡터가 0이면 부트 ROM 밖을 실행하다 정의되지 않은 명령으로 HardFault가 난다.
+      rp2040.core.SP = 0x20001000;
+      rp2040.core.VTOR = 0x20000100;
+      rp2040.writeUint32(0x20000100 + 4 * (16 + IRQ.RTC), 0x20000200 | 1);
+      rp2040.writeUint16(0x20000200, 0xe7fe);
       setDateTime(rp2040, START);
       setAlarm(rp2040, { ...START, sec: 10 });
       rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);

@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { RP2040TestDriver } from '../test-utils/test-driver-rp2040.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
-import { RAM_START_ADDRESS, RP2040 } from './rp2040.js';
+import { RAM_START_ADDRESS } from './rp2040.js';
 import {
   opcodeADCS,
   opcodeADDS1,
@@ -77,8 +77,6 @@ import {
   opcodeSXTB,
   opcodeSXTH,
   opcodeTST,
-  opcodeUDF,
-  opcodeUDF2,
   opcodeUXTB,
   opcodeUXTH,
   opcodeWFI,
@@ -1018,28 +1016,6 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.singleStep();
     const registers = await cpu.readRegisters();
     expect(registers.r5).toEqual(0xfffff055);
-  });
-
-  it('should execute a `udf 1` instruction', () => {
-    const breakMock = vi.fn();
-    const rp2040 = new RP2040();
-    rp2040.core.PC = 0x20000000;
-    rp2040.writeUint16(0x20000000, opcodeUDF(0x1));
-    rp2040.onBreak = breakMock;
-    rp2040.step();
-    expect(rp2040.core.PC).toEqual(0x20000002);
-    expect(breakMock).toHaveBeenCalledWith(1);
-  });
-
-  it('should execute a `udf.w #0` (T2 encoding) instruction', () => {
-    const breakMock = vi.fn();
-    const rp2040 = new RP2040();
-    rp2040.core.PC = 0x20000000;
-    rp2040.writeUint32(0x20000000, opcodeUDF2(0));
-    rp2040.onBreak = breakMock;
-    rp2040.step();
-    expect(rp2040.core.PC).toEqual(0x20000004);
-    expect(breakMock).toHaveBeenCalledWith(0);
   });
 
   it('should execute a `lsls r5, r5, #18` instruction', async () => {

@@ -1,0 +1,312 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RP2040 } from './rp2040.js';
+import { Simulator } from './simulator.js';
+import { opcodeLDRimm, opcodeNOP, opcodeSTR, opcodeUDF, opcodeUDF2 } from './utils/assembler.js';
+
+// HardFault는 벡터 3, 우선순위 -1이다(ARMv6-M ARM 예외 모델, RP2040 데이터시트 §2.4.3).
+const EXC_HARDFAULT = 3;
+const CODE = 0x20000000;
+const VECTOR_TABLE = 0x20000100;
+const HANDLER = 0x20000200;
+const STACK_TOP = 0x20001000;
+// 스택 프레임: r0-r3, r12, LR, ReturnAddress, xPSR 순서
+const FRAME_RETURN_ADDRESS = 0x18;
+
+// 최소 코어: 코드 영역과 HardFault 벡터만 둔다
+function createCore() {
+  const rp2040 = new RP2040();
+  const errors: string[] = [];
+  rp2040.logger = {
+    debug() {},
+    info() {},
+    warn() {},
+    error: (_name: string, message: string) => errors.push(message),
+  };
+  const { core } = rp2040;
+  core.VTOR = VECTOR_TABLE;
+  rp2040.writeUint32(VECTOR_TABLE, STACK_TOP);
+  rp2040.writeUint32(VECTOR_TABLE + 4, CODE | 1);
+  rp2040.writeUint32(VECTOR_TABLE + EXC_HARDFAULT * 4, HANDLER | 1);
+  core.PC = CODE;
+  core.SP = STACK_TOP;
+  return { rp2040, core, errors };
+}
+
+describe('HardFault 진입', () => {
+  it('정의되지 않은 16비트 명령(0xb100)이 HardFault 벡터로 진입하고 ReturnAddress가 그 명령 주소다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.step();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    // 벡터의 Thumb 비트가 PC에 남는다. 실행할 때는 PC & ~1을 쓴다
+    expect(core.PC).toEqual(HANDLER | 1);
+    expect(core.SP).toEqual(STACK_TOP - 0x20);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+  });
+
+  it('정의되지 않은 32비트 명령(0xe92d 0xe000)이 HardFault로 진입하고 ReturnAddress가 첫 하프워드 주소다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint16(CODE, 0xe92d);
+    rp2040.writeUint16(CODE + 2, 0xe000);
+    rp2040.step();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+  });
+
+  it('UDF(T1)가 onBreak 대신 HardFault로 진입한다', () => {
+    const { rp2040, core } = createCore();
+    const onBreak = vi.fn();
+    rp2040.onBreak = onBreak;
+    rp2040.writeUint16(CODE, opcodeUDF(1));
+    rp2040.step();
+    expect(onBreak).not.toHaveBeenCalled();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+  });
+
+  it('UDF.W(T2)가 onBreak 대신 HardFault로 진입한다', () => {
+    const { rp2040, core } = createCore();
+    const onBreak = vi.fn();
+    rp2040.onBreak = onBreak;
+    rp2040.writeUint32(CODE, opcodeUDF2(0));
+    rp2040.step();
+    expect(onBreak).not.toHaveBeenCalled();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+  });
+
+  it('BKPT는 HardFault 없이 onBreak를 부른다', () => {
+    const { rp2040, core } = createCore();
+    const onBreak = vi.fn();
+    rp2040.onBreak = onBreak;
+    rp2040.writeUint16(CODE, 0xbe02); // BKPT #2
+    rp2040.step();
+    expect(onBreak).toHaveBeenCalledWith(2);
+    expect(core.IPSR).toEqual(0);
+  });
+
+  it('PRIMASK가 1이어도 HardFault는 진입한다', () => {
+    const { rp2040, core } = createCore();
+    core.PM = true;
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.step();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+  });
+
+  it('할당되지 않은 힌트(0xbf50)는 NOP이고 IT 인코딩(0xbf01)은 HardFault다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint16(CODE, 0xbf50);
+    rp2040.step();
+    expect(core.IPSR).toEqual(0);
+    expect(core.PC).toEqual(CODE + 2);
+    rp2040.writeUint16(CODE + 2, 0xbf01);
+    rp2040.step();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE + 2);
+  });
+});
+
+describe('lockup', () => {
+  function enterLockup() {
+    const created = createCore();
+    const { rp2040 } = created;
+    rp2040.writeUint16(CODE, 0xb100);
+    // 핸들러도 정의되지 않은 명령이다
+    rp2040.writeUint16(HANDLER, 0xb100);
+    rp2040.step();
+    rp2040.step();
+    return created;
+  }
+
+  it('HardFault 처리 중 다시 fault가 나면 코어가 lockup으로 멈추고 오류를 남긴다', () => {
+    const { core, errors } = enterLockup();
+    expect(core.lockedUp).toBe(true);
+    expect(core.PC).toEqual(HANDLER);
+    expect(errors.some((message) => message.toLowerCase().includes('lockup'))).toBe(true);
+  });
+
+  it('lockup 중에는 step이 PC·스택을 바꾸지 않고 사이클만 센다', () => {
+    const { rp2040, core } = enterLockup();
+    const { PC, SP } = core;
+    const cycles = core.cycles;
+    rp2040.step();
+    rp2040.step();
+    expect(core.PC).toEqual(PC);
+    expect(core.SP).toEqual(SP);
+    expect(core.cycles).toBeGreaterThan(cycles);
+  });
+
+  it('lockup 중에는 인터럽트가 와도 예외로 진입하지 않는다', () => {
+    const { rp2040, core } = enterLockup();
+    core.enabledInterrupts = 1;
+    core.setInterrupt(0, true);
+    rp2040.step();
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(core.PC).toEqual(HANDLER);
+  });
+
+  it('core.reset()이 lockup을 푼다', () => {
+    const { rp2040, core } = enterLockup();
+    core.reset();
+    expect(core.lockedUp).toBe(false);
+    expect(core.PC).toEqual(CODE);
+    rp2040.writeUint16(CODE, opcodeNOP());
+    rp2040.step();
+    expect(core.PC).toEqual(CODE + 2);
+  });
+
+  it('NMI 처리 중 fault도 lockup이다', () => {
+    const { rp2040, core } = createCore();
+    core.IPSR = 2; // NMI 핸들러 실행 중
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+  });
+
+  it('Simulator는 lockup 중에도 시계를 진행한다', () => {
+    const sim = new Simulator();
+    const { rp2040, clock } = sim;
+    rp2040.logger = { debug() {}, info() {}, warn() {}, error() {} };
+    rp2040.core.VTOR = VECTOR_TABLE;
+    rp2040.writeUint32(VECTOR_TABLE + EXC_HARDFAULT * 4, HANDLER | 1);
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.writeUint16(HANDLER, 0xb100);
+    rp2040.core.PC = CODE;
+    rp2040.core.SP = STACK_TOP;
+    let alarmFired = false;
+    clock
+      .createAlarm(() => {
+        alarmFired = true;
+        sim.stop();
+      })
+      .schedule(1_000_000);
+    sim.execute();
+    expect(rp2040.core.lockedUp).toBe(true);
+    expect(alarmFired).toBe(true);
+    expect(clock.nanos).toBeGreaterThanOrEqual(1_000_000);
+  });
+});
+
+describe('버스 폴트', () => {
+  const r0 = 0;
+  const r1 = 1;
+
+  // r0에 주소를 넣고 CODE의 명령 하나를 실행한다
+  function runWithAddress(address: number, opcode: number) {
+    const created = createCore();
+    created.rp2040.writeUint16(CODE, opcode);
+    created.core.registers[r0] = address;
+    created.rp2040.step();
+    return created;
+  }
+
+  function expectHardFaultAt(
+    { rp2040, core }: ReturnType<typeof createCore>,
+    returnAddress: number,
+  ) {
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(returnAddress);
+  }
+
+  it('LDR이 미매핑 주소를 읽으면 HardFault로 진입하고 ReturnAddress가 LDR 주소다', () => {
+    expectHardFaultAt(runWithAddress(0x30000000, opcodeLDRimm(r1, r0, 0)), CODE);
+  });
+
+  it('LDR이 부트 ROM 창(16KB) 밖을 읽으면 HardFault로 진입한다', () => {
+    expectHardFaultAt(runWithAddress(0x00004000, opcodeLDRimm(r1, r0, 0)), CODE);
+  });
+
+  it('STR이 미매핑 주소에 쓰면 HardFault로 진입한다', () => {
+    expectHardFaultAt(runWithAddress(0x30000000, opcodeSTR(r1, r0, 0)), CODE);
+  });
+
+  it('STR이 XIP 미러(0x11000000)에 쓰면 HardFault로 진입한다(§2.6.3.6 ERR_BADWRITE 리셋값 1)', () => {
+    expectHardFaultAt(runWithAddress(0x11000000, opcodeSTR(r1, r0, 0)), CODE);
+  });
+
+  it('32비트 LDR·STR이 비정렬 주소에서 HardFault로 진입한다(§2.4.8 CCR.UNALIGN_TRP)', () => {
+    expectHardFaultAt(runWithAddress(0x20000001, opcodeLDRimm(r1, r0, 0)), CODE);
+    expectHardFaultAt(runWithAddress(0x20000002, opcodeSTR(r1, r0, 0)), CODE);
+  });
+
+  it('정렬된 SRAM 접근과 구현된 주변장치의 예약 레지스터 읽기는 HardFault가 아니다', () => {
+    expect(runWithAddress(0x20000100, opcodeLDRimm(r1, r0, 0)).core.IPSR).toEqual(0);
+    // TIMER(0x40054000) 창 안의 정의되지 않은 오프셋은 경고만 남긴다
+    expect(runWithAddress(0x40054f00, opcodeLDRimm(r1, r0, 0)).core.IPSR).toEqual(0);
+  });
+
+  it('하드웨어에 있지만 모델이 없는 XIP 컨트롤러 창(0x14000000) 접근은 HardFault가 아니다', () => {
+    expect(runWithAddress(0x14000004, opcodeLDRimm(r1, r0, 0)).core.IPSR).toEqual(0);
+    expect(runWithAddress(0x14000004, opcodeSTR(r1, r0, 0)).core.IPSR).toEqual(0);
+  });
+
+  it('rp2040의 직접 읽기·쓰기(DMA·GDB 경로)가 낸 폴트는 다음 명령을 폴트시키지 않는다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.readUint32(0x30000000);
+    rp2040.writeUint32(0x30000000, 1);
+    rp2040.writeUint16(CODE, opcodeNOP());
+    rp2040.step();
+    expect(core.IPSR).toEqual(0);
+    expect(core.PC).toEqual(CODE + 2);
+  });
+
+  it('HardFault 처리 중 버스 폴트가 나면 lockup이다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.writeUint16(HANDLER, opcodeLDRimm(r1, r0, 0));
+    core.registers[r0] = 0x30000000;
+    rp2040.step();
+    // 진입 때 스택에 r0를 저장하고 핸들러가 r0를 그대로 쓴다
+    core.registers[r0] = 0x30000000;
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+  });
+
+  it('SP가 미매핑이면 HardFault 진입 중 스택 프레임 쓰기가 실패해 lockup이다', () => {
+    const { rp2040, core } = createCore();
+    core.SP = 0x30000100;
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+  });
+
+  it('인터럽트 진입 중 스택 프레임 쓰기가 실패하면 HardFault로 승격하고 같은 SP면 lockup이다', () => {
+    const { rp2040, core } = createCore();
+    core.SP = 0x30000100;
+    rp2040.writeUint16(CODE, opcodeNOP());
+    core.enabledInterrupts = 1;
+    core.setInterrupt(0, true);
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+  });
+
+  it('WFI에서 깨우는 인터럽트 진입은 그 전에 DMA·GDB가 낸 폴트 때문에 승격되지 않는다', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint32(VECTOR_TABLE + 16 * 4, HANDLER | 1);
+    rp2040.writeUint16(CODE, 0xbf30); // WFI
+    rp2040.step();
+    expect(core.waiting).toBe(true);
+    rp2040.readUint32(0x30000000);
+    core.enabledInterrupts = 1;
+    core.setInterrupt(0, true);
+    expect(core.waiting).toBe(false);
+    expect(core.IPSR).toEqual(16);
+  });
+
+  it('인터럽트 벡터 읽기가 실패하면 HardFault로 승격한다', () => {
+    const { rp2040, core } = createCore();
+    // 벡터 16번(IRQ 0)이 SRAM 끝(0x20042000) 밖에 놓이도록 벡터 테이블을 SRAM 끝에 둔다
+    const table = 0x20041fc0;
+    core.VTOR = table;
+    rp2040.writeUint32(table + EXC_HARDFAULT * 4, HANDLER | 1);
+    rp2040.writeUint16(CODE, opcodeNOP());
+    core.enabledInterrupts = 1;
+    core.setInterrupt(0, true);
+    rp2040.step();
+    // 진입한 같은 step에서 핸들러의 첫 명령까지 실행하므로 PC는 비교하지 않는다
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    // 스택 프레임은 하나뿐이고 ReturnAddress는 인터럽트에 끊긴 명령 주소다
+    expect(core.SP).toEqual(STACK_TOP - 0x20);
+    expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+  });
+});

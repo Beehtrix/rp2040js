@@ -60,6 +60,14 @@ export class CortexM0Core {
   // 바꾸는 쪽은 RPClocks뿐이고 다른 코드는 읽기만 한다. waiting처럼 reset()은 지우지 않는다.
   dormant = false;
 
+  // lockup 상태. HardFault·NMI 처리 중 fault가 나면 켜지고, 리셋(reset())만 푼다. 인터럽트로 풀리지 않는다.
+  // 시계와 주변장치는 계속 진행한다. 켜져 있으면 executeInstruction()이 아무 명령도 실행하지 않는다.
+  lockedUp = false;
+
+  // 이미 처리한 버스 폴트 수(rp2040.busFaults). 명령 시작에 맞추고, 명령이 끝났을 때 더 늘었으면
+  // 그 명령이 낸 폴트다. HardFault 진입·예외 진입도 자기 폴트를 처리한 뒤 값을 맞춘다.
+  private busFaultsSeen = 0;
+
   // APSR fields
   public N: boolean = false;
   public C: boolean = false;
@@ -110,6 +118,7 @@ export class CortexM0Core {
     this.SP = this.rp2040.readUint32(this.VTOR);
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
+    this.lockedUp = false;
   }
 
   get SP() {
@@ -251,6 +260,14 @@ export class CortexM0Core {
   }
 
   exceptionEntry(exceptionNumber: number) {
+    // 벡터를 먼저 읽는다. 읽기가 폴트를 내면 상태를 바꾸기 전에 HardFault로 승격하거나 lockup한다.
+    // WFI에서 깨는 인터럽트처럼 명령 밖에서도 불리므로 busFaultsSeen이 아니라 진입 시점의 값과 비교한다.
+    const faultsAtEntry = this.rp2040.busFaults;
+    const vector = this.readUint32(this.VTOR + 4 * exceptionNumber);
+    if (this.rp2040.busFaults !== faultsAtEntry) {
+      this.escalateEntryFault(exceptionNumber);
+      return;
+    }
     // PushStack:
     let framePtr = 0;
     let framePtrAlign = 0;
@@ -272,6 +289,11 @@ export class CortexM0Core {
     this.writeUint32(framePtr + 0x14, this.LR);
     this.writeUint32(framePtr + 0x18, this.PC & ~1); // ReturnAddress(ExceptionType);
     this.writeUint32(framePtr + 0x1c, (this.xPSR & ~(1 << 9)) | (framePtrAlign << 9));
+    // 프레임 쓰기가 폴트를 냈으면 SP는 이미 줄었고, 그 아래에 HardFault 프레임을 다시 쌓는다
+    if (this.rp2040.busFaults !== faultsAtEntry) {
+      this.escalateEntryFault(exceptionNumber);
+      return;
+    }
     if (this.currentMode == ExecutionMode.Mode_Handler) {
       this.LR = 0xfffffff1;
     } else {
@@ -286,8 +308,53 @@ export class CortexM0Core {
     this.IPSR = exceptionNumber;
     this.switchStack(StackPointerBank.SPmain);
     this.eventRegistered = true;
-    const vectorTable = this.VTOR;
-    this.PC = this.readUint32(vectorTable + 4 * exceptionNumber);
+    this.PC = vector;
+  }
+
+  /**
+   * 예외 진입 중(벡터 읽기, 스택 프레임 쓰기) 버스 폴트가 났을 때의 처리.
+   * HardFault 진입이면 더 올릴 예외가 없어 lockup이다. 다른 예외는 HardFault로 승격한다.
+   */
+  private escalateEntryFault(exceptionNumber: number) {
+    this.busFaultsSeen = this.rp2040.busFaults;
+    if (exceptionNumber === EXC_HARDFAULT) {
+      this.enterLockup('bus fault while entering HardFault');
+    } else {
+      this.logger.warn(
+        LOG_NAME,
+        `HardFault: bus fault while entering exception ${exceptionNumber} at ${(this.PC & ~1).toString(16)}`,
+      );
+      this.exceptionEntry(EXC_HARDFAULT);
+    }
+    this.busFaultsSeen = this.rp2040.busFaults;
+  }
+
+  private enterLockup(reason: string) {
+    this.lockedUp = true;
+    this.logger.error(
+      LOG_NAME,
+      `Lockup: ${reason} at ${(this.PC & ~1).toString(16)} while handling exception ${this.IPSR}`,
+    );
+  }
+
+  /**
+   * HardFault(벡터 3, 우선순위 -1)로 진입한다. PRIMASK로 막지 못한다.
+   * faultPC는 폴트를 낸 명령 주소이고 스택 프레임의 ReturnAddress가 된다(precise fault).
+   * 폴트를 낸 명령이 이미 바꾼 레지스터와 메모리는 되돌리지 않는다.
+   * HardFault나 NMI를 처리하는 중이면(IPSR 3, 2) 같은 우선순위 이하 예외로 진입할 수 없어 lockup이 된다.
+   * lockup에서는 PC를 폴트 명령 주소에 두고 멈춘다.
+   */
+  raiseHardFault(faultPC: number, reason: string) {
+    this.PC = faultPC;
+    // 이 명령이 낸 폴트는 여기서 처리한다. 명령 끝에서 다시 처리하지 않게 맞춘다
+    this.busFaultsSeen = this.rp2040.busFaults;
+    if (this.IPSR === EXC_HARDFAULT || this.IPSR === EXC_NMI) {
+      this.enterLockup(reason);
+      return;
+    }
+    this.logger.warn(LOG_NAME, `HardFault: ${reason} at ${faultPC.toString(16)}`);
+    this.exceptionEntry(EXC_HARDFAULT);
+    this.busFaultsSeen = this.rp2040.busFaults;
   }
 
   exceptionReturn(excReturn: number) {
@@ -589,6 +656,12 @@ export class CortexM0Core {
   }
 
   executeInstruction() {
+    if (this.lockedUp) {
+      // 코어는 멈췄지만 시계는 흘러야 하므로 1사이클만 쓴다
+      this.cycles += 1;
+      return 1;
+    }
+    this.busFaultsSeen = this.rp2040.busFaults;
     if (this.interruptsUpdated) {
       if (this.checkForInterrupts()) {
         this.waiting = false;
@@ -1273,19 +1346,14 @@ export class CortexM0Core {
       this.N = !!(result & 0x80000000);
       this.Z = result === 0;
     }
-    // UDF
+    // UDF (정의되지 않은 명령을 일부러 실행한다. HardFault로 진입한다)
     else if (opcode >> 8 == 0b11011110) {
-      const imm8 = opcode & 0xff;
-      this.breakRewind = 2;
-      this.rp2040.onBreak(imm8);
+      this.raiseHardFault(opcodePC, `UDF #${opcode & 0xff}`);
     }
     // UDF (Encoding T2)
     else if (opcode >> 4 === 0b111101111111 && opcode2 >> 12 === 0b1010) {
-      const imm4 = opcode & 0xf;
-      const imm12 = opcode2 & 0xfff;
-      this.breakRewind = 4;
-      this.rp2040.onBreak((imm4 << 12) | imm12);
-      this.PC += 2;
+      const imm16 = ((opcode & 0xf) << 12) | (opcode2 & 0xfff);
+      this.raiseHardFault(opcodePC, `UDF.W #${imm16}`);
     }
     // UXTB
     else if (opcode >> 6 == 0b1011001011) {
@@ -1317,12 +1385,22 @@ export class CortexM0Core {
     else if (opcode === 0b1011111100010000) {
       // do nothing for now. Wait for event!
       this.logger.info(LOG_NAME, 'Yield');
-    } else {
-      this.logger.warn(
-        LOG_NAME,
-        `Warning: Instruction at ${opcodePC.toString(16)} is not implemented yet!`,
+    }
+    // 할당되지 않은 힌트. ARMv6-M은 NOP처럼 실행한다. 하위 4비트가 0이 아닌 0xbfXY는 IT(ARMv7-M)라 정의되지 않았다.
+    else if (opcode >> 8 === 0b10111111 && (opcode & 0xf) === 0) {
+      // Do nothing!
+    }
+    // ARMv6-M 명령 인코딩 표에 없는 16·32비트 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseHardFault(
+        opcodePC,
+        `undefined instruction 0x${opcode.toString(16)} (0x${opcode2.toString(16)})`,
       );
-      this.logger.warn(LOG_NAME, `Opcode: 0x${opcode.toString(16)} (0x${opcode2.toString(16)})`);
+    }
+
+    // 이 명령의 메모리 접근이 폴트를 냈다. 폴트 명령 주소를 ReturnAddress로 HardFault에 진입한다
+    if (this.rp2040.busFaults !== this.busFaultsSeen) {
+      this.raiseHardFault(opcodePC, 'bus fault');
     }
 
     this.cycles += deltaCycles;

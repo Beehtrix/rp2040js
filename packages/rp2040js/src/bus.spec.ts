@@ -102,7 +102,7 @@ const WRITE_RESULTS: Record<WriteKind, [number, number, number]> = {
 function xipMirrorWriteWarning(address: number) {
   return [
     'RP2040',
-    `Write to undefined address: ${address.toString(16)} (하드웨어에서는 버스 폴트(§2.6.3.6), issue #6)`,
+    `Write to undefined address: ${address.toString(16)} (XIP 미러 쓰기는 버스 폴트(§2.6.3.6))`,
   ];
 }
 

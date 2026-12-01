@@ -51,6 +51,17 @@ WINDOWS.fill(WINDOW_SIO, 0xd0, 0xe0);
 WINDOWS[0xe0] = WINDOW_PPB;
 
 /**
+ * 하드웨어에는 있지만 이 칩 모델이 구현하지 않은 슬레이브 창인지 본다.
+ * XIP 컨트롤러 레지스터(0x14000000), XIP 캐시 SRAM(0x15000000), XIP_AUX(0x50400000)가 각각 16KB 창이다.
+ * 슬레이브가 있으므로 버스 에러가 아니다. 부트 ROM의 flash 함수가 XIP 컨트롤러를 쓴다(§2.2.2.2, §2.2.2.9).
+ * 접근은 경고만 남기고 읽기는 0xffffffff, 쓰기는 무시한다.
+ */
+function isUnmodeledSlave(address: number) {
+  const window = address >>> 14;
+  return window === 0x5000 || window === 0x5400 || window === 0x14100;
+}
+
+/**
  * 워드 접근만 받는 범위(0xd0000000~0xefffffff)인지 본다.
  * 데이터시트 §2.4.3.4: "The processor supports only word size accesses in the range
  * 0xd0000000 - 0xefffffff." §2.4.4.1·§2.4.5.1은 시스템 제어·NVIC 레지스터의
@@ -120,7 +131,8 @@ export class RPBus {
         `read from address ${address.toString(16)}, which is not 32 bit aligned`,
       );
       // 하드웨어는 HardFault를 낸다(데이터시트 §2.4.8 표 110 CCR.UNALIGN_TRP).
-      // 폴트를 구현하지 않으므로(issue #6) 내림 정렬한 워드를 읽는다.
+      // 코어는 폴트 카운터로 이를 알아 HardFault로 진입한다. 값은 DMA·GDB가 쓸 수 있게 내림 정렬한 워드를 읽는다.
+      this.rp2040.busFaults++;
       address = (address & 0xfffffffc) >>> 0;
     }
 
@@ -168,6 +180,10 @@ export class RPBus {
       return peripheral.readUint32(address & 0x3fff);
     }
     this.rp2040.logger.warn(LOG_NAME, `Read from invalid memory address: ${address.toString(16)}`);
+    // 데이터시트 §2.2: 매핑되지 않은 주소 범위는 버스 에러다
+    if (!isUnmodeledSlave(address)) {
+      this.rp2040.busFaults++;
+    }
     return 0xffffffff;
   }
 
@@ -202,7 +218,8 @@ export class RPBus {
         LOG_NAME,
         `write to address ${address.toString(16)}, which is not 32 bit aligned`,
       );
-      // 읽기와 같이 HardFault 대신 내림 정렬한 워드에 쓴다(§2.4.8 표 110, issue #6).
+      // 읽기와 같이 폴트를 알리고 내림 정렬한 워드에 쓴다(§2.4.8 표 110).
+      this.rp2040.busFaults++;
       address = (address & 0xfffffffc) >>> 0;
     }
     const peripheral = this.findPeripheral(address);
@@ -226,11 +243,12 @@ export class RPBus {
         break;
       case WINDOW_XIP_MIRROR:
         // 미러 쓰기는 flash에 반영되지 않는다. 하드웨어는 XIP CTRL.ERR_BADWRITE가 1(리셋 값)이면
-        // 버스 폴트를 낸다(데이터시트 §2.6.3.6 표 156). 폴트는 구현하지 않는다(issue #6).
+        // 버스 폴트를 낸다(데이터시트 §2.6.3.6 표 156). ERR_BADWRITE 레지스터는 모델링하지 않고 항상 폴트로 둔다.
         this.rp2040.logger.warn(
           LOG_NAME,
-          `Write to undefined address: ${address.toString(16)} (하드웨어에서는 버스 폴트(§2.6.3.6), issue #6)`,
+          `Write to undefined address: ${address.toString(16)} (XIP 미러 쓰기는 버스 폴트(§2.6.3.6))`,
         );
+        this.rp2040.busFaults++;
         return;
       case WINDOW_BOOTROM:
         if (address < this.bootromEnd) {
@@ -265,6 +283,9 @@ export class RPBus {
     }
 
     this.rp2040.logger.warn(LOG_NAME, `Write to undefined address: ${address.toString(16)}`);
+    if (!isUnmodeledSlave(address)) {
+      this.rp2040.busFaults++;
+    }
   }
 
   /**

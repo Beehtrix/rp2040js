@@ -231,12 +231,16 @@ export class RP2040 {
   // 메모리 배열 필드보다 뒤에 만들어야 RPBus가 배열을 받는다
   private readonly bus = new RPBus(this);
 
-  // Debugging
+  /**
+   * 버스가 낸 폴트 접근 수. 미매핑 주소 접근, 32비트 비정렬 접근, XIP 미러 쓰기마다 1씩 오른다.
+   * 접근한 쪽(코어, DMA, GDB)을 가리지 않고 센다. 코어는 명령 하나 전후의 값을 비교해
+   * 자기 접근의 폴트만 HardFault로 처리한다.
+   */
+  busFaults = 0;
+
+  // BKPT 명령이 부른다. UDF와 정의되지 않은 명령은 HardFault로 진입하며 이 훅을 부르지 않는다.
   // oxlint-disable-next-line eslint/no-unused-vars
-  public onBreak = (code: number) => {
-    // TODO: raise HardFault exception
-    // console.error('Breakpoint!', code);
-  };
+  public onBreak = (code: number) => {};
 
   constructor(readonly clock: IClock = new SimulationClock()) {
     this.reset();
