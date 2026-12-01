@@ -45,7 +45,12 @@ describe('UART', () => {
     expect(uart.baudRate).toEqual(115207);
   });
 
+  // UARTDMACR과 UART DREQ 계약을 고정한다(데이터시트 §4.2.5, §4.2.8 Table 460).
+  // - RX DREQ는 UARTEN·RXDMAE와 RX FIFO 상태를 따른다.
+  // - TX DREQ는 UARTEN·TXDMAE를 따른다.
+  // MockClock은 advance()로만 진행하므로 DMA 전송 시점이 결정적이다.
   describe('UARTDMACR와 DMA 요청(DREQ)', () => {
+    // UARTEN·TXE·RXE를 켠 UART0을 만든다. UARTDMACR은 0인 채로 둔다.
     function createUart() {
       const rp2040 = new RP2040(new MockClock());
       const uart = rp2040.uart[0];

@@ -125,7 +125,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * DMA 요청(DREQ)을 UART 상태에 맞춘다. 데이터시트 §4.2.5:
    * - UARTRXDMASREQ: RXDMAE가 1이고 RX FIFO에 문자가 하나 이상 있을 때 켜진다.
    * - UARTTXDMASREQ: TXDMAE가 1이고 TX FIFO에 빈 칸이 하나 이상 있을 때 켜진다.
-   *   이 모델의 TX는 FIFO 없이 즉시 내보내므로 항상 비어 있는 것으로 본다(FIFO는 #22).
+   *   이 모델은 TX FIFO 없이 바로 내보낸다.
+   *   그래서 TX FIFO는 항상 비어 있는 것으로 본다.
    * - UART가 꺼지면(UARTEN=0) 모든 요청이 꺼진다.
    * 에뮬레이터의 DREQ는 단일 요청 하나뿐이라 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
    * DMAONERR는 오류 인터럽트(UARTEINTR)가 없는 모델이라 저장만 한다.
