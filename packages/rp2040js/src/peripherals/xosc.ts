@@ -97,9 +97,10 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
 
       case XOSC_STATUS:
         // Clear BADWRITE bit if written as 1 (write-1-to-clear)
-        if (value & STATUS_BADWRITE) {
-          this.status &= ~STATUS_BADWRITE;
-        }
+        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다(데이터시트 표 261, §A.2.2).
+        // 원자적 쓰기의 value는 읽은 STATUS 값과 쓴 값을 합친 결과다.
+        // 이 값으로 지우면 BADWRITE가 켜져 있을 때 쓰지 않아도 지워진다.
+        this.status &= ~(this.rawWriteValue & STATUS_BADWRITE);
         break;
 
       case XOSC_DORMANT:
