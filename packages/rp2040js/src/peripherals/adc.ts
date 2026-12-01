@@ -167,7 +167,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
       this.completeADCRead(this.channelValues[this.currentChannel], false),
     );
     this.multiShotAlarm = this.rp2040.clock.createAlarm(() => {
-      if (this.cs & CS_START_MANY) {
+      // 데이터시트 §4.9.2.2: 변환 중에 온 트리거는 무시한다
+      if (this.cs & CS_START_MANY && !this.busy) {
         this.startADCRead();
       }
     });
@@ -290,6 +291,10 @@ export class RPADC extends BasePeripheral implements Peripheral {
       case CS:
         this.cs &= ~(value & CS_ERR_STICKY); // Write-clear bits
         this.cs = (this.cs & ~CS_WRITE_MASK) | (value & CS_WRITE_MASK);
+        if (!(value & CS_START_MANY)) {
+          // START_MANY를 끄면 예약한 다음 변환을 취소한다. EN과 함께 다시 켜면 아래에서 바로 변환을 시작한다.
+          this.multiShotAlarm.cancel();
+        }
         if (value & CS_EN && !this.busy && (value & CS_START_ONE || value & CS_START_MANY)) {
           this.startADCRead();
         }

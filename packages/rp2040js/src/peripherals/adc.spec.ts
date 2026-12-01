@@ -185,3 +185,66 @@ describe('RPADC: clk_adc와 다중 변환 간격', () => {
     },
   );
 });
+
+describe('RPADC: 다중 변환 알람과 진행 중 변환', () => {
+  // 데이터시트 §4.9.2.2: 변환 중에 온 트리거는 무시한다.
+  // 기본 clk_adc 48 MHz·DIV INT 959는 20 µs 간격이다. 첫 변환이 2 µs에 끝나면 다음 시작 알람은 20 µs다.
+  function startMultiShot() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const starts: number[] = [];
+    const onADCRead = rp2040.adc.onADCRead;
+    rp2040.adc.onADCRead = (channel) => {
+      starts.push(clock.micros);
+      onADCRead(channel);
+    };
+    rp2040.writeUint32(DIV, 959 << 8);
+    rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+    return { clock, rp2040, starts };
+  }
+
+  it.each([
+    {
+      // 이슈 #7의 재현 경로. START_MANY를 끌 때 20 µs 알람이 취소되는지 본다.
+      state: 'START_MANY를 껐다가 켜서',
+      restart: (rp2040: RP2040, clock: MockClock) => {
+        clock.advance(5);
+        rp2040.writeUint32(CS, CS_EN);
+        clock.advance(14);
+        rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+      },
+    },
+    {
+      // 20 µs 알람이 변환 중에 발화해도 무시하는지 본다. START_MANY가 켜진 채로 CS를 다시 쓰면
+      // 지금 구현은 바로 변환을 시작한다. 하드웨어의 START_MANY는 레벨 비트라 이 쓰기로 시작하지 않는다.
+      state: 'START_MANY가 켜진 채로 CS를 다시 써서',
+      restart: (rp2040: RP2040, clock: MockClock) => {
+        clock.advance(19);
+        rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+      },
+    },
+  ])(
+    '$state 19 µs에 시작한 변환은 20 µs 알람에 다시 시작되지 않고 39 µs에 다음 변환을 시작한다',
+    ({ restart }) => {
+      const { clock, rp2040, starts } = startMultiShot();
+      restart(rp2040, clock);
+      clock.advance(1.99); // 20.99 µs
+      expect(starts).toEqual([0, 19]);
+      expect(rp2040.readUint32(CS) & CS_READY).toBeFalsy();
+      clock.advance(0.02); // 21.01 µs: 19 µs에 시작한 변환이 2 µs 뒤 끝났다
+      expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+      clock.advance(18);
+      expect(starts).toEqual([0, 19, expect.closeTo(39, 6)]);
+    },
+  );
+
+  it('START_MANY를 끄면 예약된 알람이 무효가 되어 EN 없이 다시 켜도 변환을 시작하지 않는다', () => {
+    const { clock, rp2040, starts } = startMultiShot();
+    clock.advance(5);
+    rp2040.writeUint32(CS, CS_EN);
+    clock.advance(5);
+    rp2040.writeUint32(CS, CS_START_MANY);
+    clock.advance(20);
+    expect(starts).toEqual([0]);
+  });
+});
