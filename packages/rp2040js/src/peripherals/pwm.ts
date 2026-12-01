@@ -347,7 +347,10 @@ export class RPPWM extends BasePeripheral implements Peripheral {
         this.channels[0].en = value & (1 << 0);
         break;
       case INTR:
-        this.intRaw &= ~(value & INT_MASK);
+        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다.
+        // 원자적 쓰기의 value는 읽은 INTR 값과 쓴 값을 합친 결과다.
+        // 이 값으로 지우면 쓰지 않은 슬라이스의 대기 비트가 지워진다.
+        this.intRaw &= ~(this.rawWriteValue & INT_MASK);
         this.checkInterrupts();
         break;
       case INTE:

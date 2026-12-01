@@ -260,7 +260,10 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         this.dmaControl = value;
         return;
       case SSPICR:
-        this.intRaw &= ~(value & (SSPRTINTR | SSPRORINTR));
+        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다.
+        // 원자적 쓰기의 value는 읽은 값과 쓴 값을 합친 결과다.
+        // SSPICR의 읽기 값은 데이터시트에 없다. 이 구현의 읽기는 0xffffffff다.
+        this.intRaw &= ~(this.rawWriteValue & (SSPRTINTR | SSPRORINTR));
         this.checkInterrupts();
         return;
       default:
