@@ -45,7 +45,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 - 명령 실행 시간은 clk_sys(`rp2040.clocks.frequency('sys')`) 기준으로 계산한다. 펌웨어가 클록을 바꾸면 다음 명령부터 새 주기를 쓴다.
 - 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
-- 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 깨우기는 지원하지 않는다.
+- 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
 
 ## 주변장치 연결
 

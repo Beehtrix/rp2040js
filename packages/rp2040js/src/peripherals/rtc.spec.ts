@@ -1,0 +1,404 @@
+// RTC 알람을 RP2040 버스로 확인한다. 공개 API만 쓴다.
+// 레지스터는 데이터시트 §4.8.3(인터럽트), §4.8.5.4(알람 설정), 표 573~585를 따른다.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
+import { RP2040 } from '../rp2040.js';
+import { Simulator } from '../simulator.js';
+import { opcodeNOP, opcodeWFI } from '../utils/assembler.js';
+
+const RTC_BASE = 0x4005c000;
+const CLKDIV_M1 = RTC_BASE + 0x00;
+const SETUP_0 = RTC_BASE + 0x04;
+const SETUP_1 = RTC_BASE + 0x08;
+const CTRL = RTC_BASE + 0x0c;
+const IRQ_SETUP_0 = RTC_BASE + 0x10;
+const IRQ_SETUP_1 = RTC_BASE + 0x14;
+const RTC_1 = RTC_BASE + 0x18;
+const RTC_0 = RTC_BASE + 0x1c;
+const INTR = RTC_BASE + 0x20;
+const INTE = RTC_BASE + 0x24;
+const INTF = RTC_BASE + 0x28;
+const INTS = RTC_BASE + 0x2c;
+
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLEAR = 0x3000;
+
+const CTRL_ENABLE = 1 << 0;
+const CTRL_LOAD = 1 << 4;
+
+// IRQ_SETUP_0 (표 578)
+const MATCH_ACTIVE = 1 << 29;
+const MATCH_ENA = 1 << 28;
+const YEAR_ENA = 1 << 26;
+const MONTH_ENA = 1 << 25;
+const DAY_ENA = 1 << 24;
+// IRQ_SETUP_1 (표 579)
+const DOTW_ENA = 1 << 31;
+const HOUR_ENA = 1 << 30;
+const MIN_ENA = 1 << 29;
+const SEC_ENA = 1 << 28;
+
+const NVIC_ISER = 0xe000e100;
+
+interface DateTime {
+  year: number;
+  month: number;
+  day: number;
+  dotw: number;
+  hour: number;
+  min: number;
+  sec: number;
+}
+
+// SDK의 rtc_set_datetime과 같은 순서로 시각을 쓴다(표 574~576 필드 배치).
+function setDateTime(rp2040: RP2040, t: DateTime) {
+  rp2040.writeUint32(CTRL, 0);
+  rp2040.writeUint32(SETUP_0, (t.year << 12) | (t.month << 8) | t.day);
+  rp2040.writeUint32(SETUP_1, (t.dotw << 24) | (t.hour << 16) | (t.min << 8) | t.sec);
+  rp2040.writeUint32(CTRL, CTRL_LOAD);
+  rp2040.writeUint32(CTRL, CTRL_ENABLE);
+}
+
+function readDateTime(rp2040: RP2040): DateTime {
+  // RTC_0을 먼저 읽는다(표 581).
+  const rtc0 = rp2040.readUint32(RTC_0);
+  const rtc1 = rp2040.readUint32(RTC_1);
+  return {
+    year: (rtc1 >> 12) & 0xfff,
+    month: (rtc1 >> 8) & 0xf,
+    day: rtc1 & 0x1f,
+    dotw: (rtc0 >> 24) & 0x7,
+    hour: (rtc0 >> 16) & 0x1f,
+    min: (rtc0 >> 8) & 0x3f,
+    sec: rtc0 & 0x3f,
+  };
+}
+
+// SDK의 rtc_set_alarm과 같은 순서로 알람을 쓰고 켠다. -1인 필드는 매칭에 쓰지 않는다.
+function setAlarm(rp2040: RP2040, t: Partial<Record<keyof DateTime, number>>) {
+  const field = (value: number | undefined) => (value === undefined || value < 0 ? 0 : value);
+  const enabled = (value: number | undefined, bit: number) =>
+    value === undefined || value < 0 ? 0 : bit;
+  rp2040.writeUint32(
+    IRQ_SETUP_0,
+    (field(t.year) << 12) |
+      (field(t.month) << 8) |
+      field(t.day) |
+      enabled(t.year, YEAR_ENA) |
+      enabled(t.month, MONTH_ENA) |
+      enabled(t.day, DAY_ENA),
+  );
+  rp2040.writeUint32(
+    IRQ_SETUP_1,
+    (field(t.dotw) << 24) |
+      (field(t.hour) << 16) |
+      (field(t.min) << 8) |
+      field(t.sec) |
+      enabled(t.dotw, DOTW_ENA) |
+      enabled(t.hour, HOUR_ENA) |
+      enabled(t.min, MIN_ENA) |
+      enabled(t.sec, SEC_ENA),
+  );
+  rp2040.writeUint32(INTE, 1);
+  rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_SET, MATCH_ENA);
+}
+
+const START: DateTime = { year: 2021, month: 1, day: 1, dotw: 5, hour: 12, min: 0, sec: 0 };
+
+function createRP2040() {
+  const clock = new MockClock();
+  const rp2040 = new RP2040(clock);
+  return { clock, rp2040 };
+}
+
+function rtcPending(rp2040: RP2040) {
+  return (rp2040.core.pendingInterrupts & (1 << IRQ.RTC)) !== 0;
+}
+
+describe('RTC: 알람 레지스터', () => {
+  it('리셋 직후 IRQ_SETUP_0·IRQ_SETUP_1·INTR·INTE·INTF·INTS는 0이다', () => {
+    const { rp2040 } = createRP2040();
+    expect(rp2040.readUint32(IRQ_SETUP_0)).toEqual(0);
+    expect(rp2040.readUint32(IRQ_SETUP_1)).toEqual(0);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rp2040.readUint32(INTE)).toEqual(0);
+    expect(rp2040.readUint32(INTF)).toEqual(0);
+    expect(rp2040.readUint32(INTS)).toEqual(0);
+  });
+
+  it('IRQ_SETUP_0·IRQ_SETUP_1은 필드를 저장하고 예약 비트는 버린다', () => {
+    const { rp2040 } = createRP2040();
+    // 표 578: YEAR 23:12, MONTH 11:8, DAY 4:0, ENA 26:24. 예약 비트 27, 7:5는 저장하지 않는다.
+    rp2040.writeUint32(IRQ_SETUP_0, 0xffffffff & ~MATCH_ENA & ~MATCH_ACTIVE);
+    expect(rp2040.readUint32(IRQ_SETUP_0)).toEqual(0x07ffff1f);
+    // 표 579: ENA 31:28, DOTW 26:24, HOUR 20:16, MIN 13:8, SEC 5:0.
+    rp2040.writeUint32(IRQ_SETUP_1, 0xffffffff);
+    expect(rp2040.readUint32(IRQ_SETUP_1)).toEqual(0xf71f3f3f);
+  });
+
+  it('MATCH_ACTIVE는 MATCH_ENA를 따르고 직접 쓸 수 없다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(IRQ_SETUP_0, MATCH_ACTIVE);
+    expect(rp2040.readUint32(IRQ_SETUP_0) & MATCH_ACTIVE).toEqual(0);
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_SET, MATCH_ENA);
+    expect(rp2040.readUint32(IRQ_SETUP_0) & (MATCH_ENA | MATCH_ACTIVE)).toEqual(
+      MATCH_ENA | MATCH_ACTIVE,
+    );
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
+    expect(rp2040.readUint32(IRQ_SETUP_0) & (MATCH_ENA | MATCH_ACTIVE)).toEqual(0);
+  });
+
+  it('CLKDIV_M1은 16비트를 저장한다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(CLKDIV_M1, 0xffff_b71a);
+    expect(rp2040.readUint32(CLKDIV_M1)).toEqual(0xb71a);
+  });
+
+  it('INTE·INTF는 비트 0만 저장하고 INTR은 쓸 수 없다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(INTE, 0xffffffff);
+    rp2040.writeUint32(INTF, 0xffffffff);
+    rp2040.writeUint32(INTR, 0xffffffff);
+    expect(rp2040.readUint32(INTE)).toEqual(1);
+    expect(rp2040.readUint32(INTF)).toEqual(1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+  });
+});
+
+describe('RTC: 시각', () => {
+  it('설정한 시각에서 가상 시계를 따라 초·분·시·일·요일이 진행한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, { ...START, hour: 23, min: 59, sec: 58 });
+    clock.advance(3_000_000);
+    expect(readDateTime(rp2040)).toEqual({
+      year: 2021,
+      month: 1,
+      day: 2,
+      dotw: 6,
+      hour: 0,
+      min: 0,
+      sec: 1,
+    });
+  });
+
+  it('요일은 일요일이 0이다', () => {
+    const { rp2040 } = createRP2040();
+    // 2021-01-03은 일요일이다.
+    setDateTime(rp2040, { ...START, day: 3, dotw: 0 });
+    expect(readDateTime(rp2040).dotw).toEqual(0);
+  });
+});
+
+describe('RTC: 알람 일치와 인터럽트', () => {
+  it('모든 필드가 일치하는 시각에 INTR이 서고 RTC_IRQ가 선다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    clock.advance(9_999_999);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rtcPending(rp2040)).toBe(false);
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(rp2040.readUint32(INTS)).toEqual(1);
+    expect(rtcPending(rp2040)).toBe(true);
+  });
+
+  it('일치 구간이 끝나면(1초 뒤) INTR이 내려간다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    clock.advance(10_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    clock.advance(1_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rtcPending(rp2040)).toBe(false);
+  });
+
+  it('MATCH_ENA를 끄면 일치 중이어도 INTR과 RTC_IRQ가 내려간다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    clock.advance(10_000_000);
+    expect(rtcPending(rp2040)).toBe(true);
+    // SDK의 rtc_irq_handler처럼 알람을 끈다.
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rtcPending(rp2040)).toBe(false);
+    // 일치 구간이 지나도 꺼진 알람은 다시 서지 않는다.
+    clock.advance(5_000_000);
+    expect(rtcPending(rp2040)).toBe(false);
+  });
+
+  it('일치 중인 초 안에서 알람을 다시 켜면 INTR이 다시 선다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    clock.advance(10_000_000);
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
+    clock.advance(500_000);
+    // 반복 알람의 rtc_enable_alarm. 같은 초 안이면 계속 일치한다(SDK rtc_irq_handler 주석).
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_SET, MATCH_ENA);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(rtcPending(rp2040)).toBe(true);
+  });
+
+  it('INTE가 꺼져 있으면 INTR만 서고 RTC_IRQ는 서지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    rp2040.writeUint32(INTE, 0);
+    clock.advance(10_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(rp2040.readUint32(INTS)).toEqual(0);
+    expect(rtcPending(rp2040)).toBe(false);
+    rp2040.writeUint32(INTE, 1);
+    expect(rtcPending(rp2040)).toBe(true);
+  });
+
+  it('INTF를 쓰면 알람과 관계없이 INTS와 RTC_IRQ가 선다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(INTF, 1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rp2040.readUint32(INTS)).toEqual(1);
+    expect(rtcPending(rp2040)).toBe(true);
+    rp2040.writeUint32(INTF, 0);
+    expect(rtcPending(rp2040)).toBe(false);
+  });
+
+  it('enable가 꺼진 필드는 매칭에 쓰지 않아 초만 맞추면 매분 반복한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { sec: 5 });
+    clock.advance(5_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    clock.advance(1_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    clock.advance(59_000_000 - 1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+  });
+
+  it('요일만 맞추면 그 요일 0시 0분 0초부터 하루 동안 일치한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // 2021-01-01(금, 5) 12:00:00에서 토요일(6)까지 12시간이다.
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { dotw: 6 });
+    clock.advance(12 * 3600 * 1_000_000 - 1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    clock.advance(24 * 3600 * 1_000_000 - 1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+  });
+
+  it('먼 미래의 날짜 알람은 알람 시각에 정확히 일치한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    // 2023-03-04(토, 6) 05:06:07
+    setAlarm(rp2040, { year: 2023, month: 3, day: 4, dotw: 6, hour: 5, min: 6, sec: 7 });
+    // 다음 가상 시계 알람으로만 건너뛴다. 일치 시각 하나를 지나쳐도 알람 시각에 멈춘다.
+    let guard = 0;
+    while (rp2040.readUint32(INTR) === 0 && guard++ < 100) {
+      clock.tick(clock.nanosToNextAlarm);
+    }
+    expect(guard).toBeLessThan(100);
+    expect(readDateTime(rp2040)).toEqual({
+      year: 2023,
+      month: 3,
+      day: 4,
+      dotw: 6,
+      hour: 5,
+      min: 6,
+      sec: 7,
+    });
+  });
+
+  it('일치하는 시각이 없는 알람은 INTR을 세우지 않고 가상 시계를 멈추지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    // 2월 30일은 없다.
+    setAlarm(rp2040, { month: 2, day: 30 });
+    clock.advance(400 * 24 * 3600 * 1_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+  });
+
+  it('SDK의 알람 설정 순서(필드, INTE, MATCH_ENA, MATCH_ACTIVE 폴링)가 끝난다', () => {
+    const { rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    // rtc_enable_alarm이 기다리는 조건
+    expect(rp2040.readUint32(IRQ_SETUP_0) & MATCH_ACTIVE).toEqual(MATCH_ACTIVE);
+    // rtc_disable_alarm이 기다리는 조건
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
+    expect(rp2040.readUint32(IRQ_SETUP_0) & MATCH_ACTIVE).toEqual(0);
+  });
+});
+
+describe('RTC: sleep에서 깨우기', () => {
+  it('알람 시각까지 가상 시계 알람이 예약되어 WFI 중인 코어를 깨운다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    // 펌웨어가 irq_set_enabled(RTC_IRQ, true)를 한 뒤 __wfi로 멈춘 상태
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);
+    rp2040.core.waiting = true;
+    // Simulator는 WFI 중에 다음 가상 시계 알람까지 건너뛴다.
+    expect(clock.nanosToNextAlarm).toEqual(10_000_000_000);
+    clock.tick(clock.nanosToNextAlarm);
+    expect(rp2040.core.waiting).toBe(false);
+  });
+
+  it('MATCH_ENA가 꺼져 있으면 예약된 알람이 없어 WFI가 깨지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);
+    rp2040.core.waiting = true;
+    clock.advance(60_000_000);
+    expect(rp2040.core.waiting).toBe(true);
+  });
+
+  describe('Simulator 실행 루프', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('WFI로 멈춘 코어를 알람 시각에 RTC_IRQ로 깨우고 그 전에는 깨우지 않는다', () => {
+      vi.useFakeTimers();
+      const sim = new Simulator();
+      const { rp2040, clock } = sim;
+      rp2040.writeUint16(0x20000000, opcodeWFI());
+      for (let i = 1; i < 4; i++) {
+        rp2040.writeUint16(0x20000000 + i * 2, opcodeNOP());
+      }
+      rp2040.core.PC = 0x20000000;
+      setDateTime(rp2040, START);
+      setAlarm(rp2040, { ...START, sec: 10 });
+      rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);
+
+      let waitingBeforeAlarm: boolean | null = null;
+      let waitingAfterAlarm: boolean | null = null;
+      let ipsrAfterAlarm = 0;
+      clock.createAlarm(() => (waitingBeforeAlarm = rp2040.core.waiting)).schedule(9.5e9);
+      clock
+        .createAlarm(() => {
+          waitingAfterAlarm = rp2040.core.waiting;
+          ipsrAfterAlarm = rp2040.core.IPSR;
+          sim.stop();
+        })
+        .schedule(10.001e9);
+      sim.execute();
+      vi.advanceTimersByTime(100);
+
+      expect(waitingBeforeAlarm).toBe(true);
+      expect(waitingAfterAlarm).toBe(false);
+      // 예외 번호는 16 + 인터럽트 번호다.
+      expect(ipsrAfterAlarm).toEqual(16 + IRQ.RTC);
+    });
+  });
+});

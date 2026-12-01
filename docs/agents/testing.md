@@ -86,13 +86,14 @@
 
 ## Pico dormant 통합 테스트
 
-`.github/workflows/ci-pico-dormant.yml`이 pico-playground의 `hello_dormant_gpio`를 빌드해 데모로 실행한다.
+`.github/workflows/ci-pico-dormant.yml`이 pico-playground의 `hello_dormant_gpio`와 `hello_sleep_aon`을 빌드해 데모로 실행한다.
 
 - SDK, pico-extras, pico-playground는 같은 릴리스 태그로 받고 커밋 해시를 확인한다. 버전은 워크플로의 `env`가 정한다.
 - 이미지는 hex다. `PICO_NO_PICOTOOL`로 picotool을 받지 않는다.
 - 데모의 `--wake-gpio 10`이 GPIO10을 올려 깨운다. 깨어난 횟수는 `--expect-text`·`--expect-count`로 센다. 옵션은 [README](../../README.md)에 있다.
-- `hello_dormant_aon`은 RTC 깨우기라 다루지 않는다(이슈 #16).
-- 로컬에서 같은 인자로 실행해 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
+- `hello_sleep_aon`은 RTC 알람으로 sleep(WFI)에서 깨어난다. `--wake-gpio` 없이 `--expect-text "AON Timer woke us up" --expect-count 3`으로 센다.
+- RTC 알람으로 dormant에서 깨우는 `hello_dormant_aon`은 다루지 않는다. 외부 클록(GPIN) 모델이 없어 dormant 중에는 RTC가 시간을 셀 수 없다.
+- `hello_dormant_gpio`는 로컬에서 같은 인자로 실행해 통과했다. `hello_sleep_aon`은 로컬에 ARM 툴체인이 없어 빌드·실행하지 못했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 
 ## 완료 전 정리
 
