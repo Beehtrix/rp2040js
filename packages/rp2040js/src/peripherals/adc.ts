@@ -62,6 +62,9 @@ const DIV_FRAC_SHIFT = 0;
 // Interrupt bits
 const FIFO_INT = 1 << 0;
 
+// 데이터시트 §4.9.2.1: 변환 한 번은 96 clk_adc 주기다
+const CONVERSION_CYCLES = 96;
+
 export class RPADC extends BasePeripheral implements Peripheral {
   /* Number of ADC channels */
   readonly numChannels = 5;
@@ -69,8 +72,14 @@ export class RPADC extends BasePeripheral implements Peripheral {
   /** ADC resolution (in bits) */
   readonly resolution = 12;
 
-  /** Time to read a single sample, in microseconds */
-  readonly sampleTime = 2;
+  /**
+   * Time to read a single sample, in microseconds
+   *
+   * 96 clk_adc 주기를 현재 clk_adc로 나눈 값이다(데이터시트 §4.9.2.1). 기본 clk_adc 48 MHz에서 2 µs다.
+   */
+  get sampleTime() {
+    return CONVERSION_CYCLES / (this.rp2040.clocks.frequency('adc') / 1e6);
+  }
 
   /**
    * ADC Channel values. Channels 0...3 are connected to GPIO 26...29, and channel 4 is connected to the built-in
@@ -223,16 +232,17 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
     // Multi-shot conversions
     if (this.cs & CS_START_MANY) {
-      // 변환 시작 간격은 max(divider / clk_adc, sampleTime)이다. 이번 변환에 쓴 sampleTime을 빼고 예약한다.
-      // 데이터시트 §4.9.2.2: 하드웨어 변환은 96 clk_adc 주기다. 변환 중 트리거는 무시된다.
-      // 여기서는 clk_adc와 관계없이 sampleTime(2 µs)을 쓴다.
-      // divider가 96보다 작거나 divider / clk_adc가 2 µs보다 짧으면 간격이 하드웨어와 다를 수 있다.
+      // 데이터시트 §4.9.2.2: divider 주기마다 트리거가 오고, 변환(96주기) 중 트리거는 무시된다.
+      // 그래서 변환 시작 간격은 ceil(96 / divider) × divider 주기다. 이번 변환의 96주기를 빼고 예약한다.
+      // 변환이 끝나는 96주기째에 온 트리거는 받는다고 가정한다. 데이터시트에 경계 규칙이 없다.
+      // FRAC의 INT+1·INT+2 교대는 평균 divider로 대신한다. divider가 96 미만이고 FRAC이 0이 아니면
+      // 간격이 하드웨어보다 최대 약 2배 길 수 있다(예: INT 94·FRAC 255는 약 192주기).
       // clk_adc는 예약할 때 읽는다. 바뀐 값은 다음 간격부터 반영된다.
-      const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
-      const sampleTicks = clockMHZ * this.sampleTime;
-      if (this.divider > sampleTicks) {
-        const micros = (this.divider - sampleTicks) / clockMHZ;
-        this.multiShotAlarm.schedule(micros * 1000);
+      const { divider } = this;
+      const waitCycles = Math.ceil(CONVERSION_CYCLES / divider) * divider - CONVERSION_CYCLES;
+      if (waitCycles > 0) {
+        const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
+        this.multiShotAlarm.schedule((waitCycles / clockMHZ) * 1000);
       } else {
         this.startADCRead();
       }

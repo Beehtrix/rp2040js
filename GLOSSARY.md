@@ -34,7 +34,7 @@
 | clk_ref   | 기준 클록. ROSC, XOSC, AUX(PLL_USB, GPIN0·GPIN1) 중 하나를 분주한다. 에뮬레이터는 AUX 중 PLL_USB만 계산한다. 리셋 뒤 clk_sys의 소스다. | `RPClocks.frequency('ref')`                       | §2.15 |
 | clk_sys   | 코어와 버스의 클록. 명령 실행 시간, SysTick, PWM, DMA pacing timer가 이 값을 쓴다.                                                     | `RPClocks.frequency('sys')`, `RP2040.clkSys`      | §2.15 |
 | clk_peri  | UART·SPI 같은 주변장치의 클록. 보율과 SPI 클록을 이 값으로 계산한다.                                                                   | `RPClocks.frequency('peri')`, `RP2040.clkPeri`    | §2.15 |
-| clk_adc   | ADC의 클록. 다중 변환 시작 간격 계산에 쓴다. 계산식은 `docs/design/01-clock-tree.md`의 소비자 절에 있다.                               | `RPClocks.frequency('adc')`                       | §2.15 |
+| clk_adc   | ADC의 클록. 변환 시간(96주기)과 다중 변환 시작 간격 계산에 쓴다. 계산식은 `docs/design/01-clock-tree.md`의 소비자 절에 있다.           | `RPClocks.frequency('adc')`                       | §2.15 |
 | XOSC      | 외부 수정 발진기. 기본값은 12 MHz다.                                                                                                   | `RP2040.xoscFreq`, `RPXOSC`                       | §2.16 |
 | ROSC      | 칩 내부의 링 발진기. 주파수 값만 클록 소스로 쓰고 레지스터는 구현하지 않는다.                                                          | `RP2040.roscFreq`                                 | §2.17 |
 

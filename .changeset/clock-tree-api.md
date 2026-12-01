@@ -26,6 +26,5 @@
   - 첫 재계산 뒤의 `xoscFreq`·`roscFreq` setter
   - 리스너 안의 레지스터 쓰기(재진입)
 - 동작 변경: 리스너가 클록 레지스터를 써서 클록이 다시 바뀌면, 바깥 알림은 그 클록의 남은 리스너에 이전 값을 보내지 않는다. 안쪽 재계산이 새 값을 알린다.
-- 동작 변경: clk_adc를 `CLK_ADC_CTRL`(ENABLE·KILL·AUXSRC)과 `CLK_ADC_DIV`(INT)로 계산한다. ADC 다중 변환(`CS.START_MANY`) 시작 간격은 48 MHz 고정 대신 clk_adc로 센 `DIV` 주기다. 예: clk_adc 12 MHz, `DIV` INT 959에서 간격은 80 µs다.
-  - 간격은 max(`DIV` 주기 / clk_adc, 2 µs)다. `DIV` 주기는 1 + INT + FRAC/256이다. 2 µs는 clk_adc와 관계없는 변환 시간 `RPADC.sampleTime`이다.
-  - 하드웨어 변환은 96 clk_adc 주기다. `DIV` 주기가 96 clk_adc 주기보다 짧거나 2 µs보다 짧으면 간격이 하드웨어와 다를 수 있다. 2 µs가 96주기보다 긴 경우는 clk_adc가 48 MHz보다 높을 때다. 예: clk_adc 12 MHz, `DIV` INT 59에서 에뮬레이터는 5 µs다.
+- 동작 변경: clk_adc를 `CLK_ADC_CTRL`(ENABLE·KILL·AUXSRC)과 `CLK_ADC_DIV`(INT)로 계산한다. ADC 다중 변환(`CS.START_MANY`) 시작 간격은 48 MHz 고정 대신 clk_adc로 계산한다. 예: clk_adc 12 MHz, `DIV` INT 959에서 간격은 80 µs다.
+  - 간격 공식과 변환 시간은 "ADC 변환 시간을 96 clk_adc 주기로 계산한다" 항목에 있다.

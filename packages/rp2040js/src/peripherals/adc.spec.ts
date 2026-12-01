@@ -16,6 +16,7 @@ const CLK_ADC_XOSC = (1 << 11) | (0x3 << 5);
 const CS_EN = 1 << 0;
 const CS_START_ONE = 1 << 2;
 const CS_START_MANY = 1 << 3;
+const CS_READY = 1 << 8;
 const CS_ERR_STICKY = 1 << 10;
 const CS_AINSEL_SHIFT = 12;
 const CS_RROBIN_SHIFT = 16;
@@ -26,7 +27,7 @@ const FCS_UNDER = 1 << 10;
 const FCS_OVER = 1 << 11;
 const FCS_LEVEL_SHIFT = 16;
 
-/** 변환 1회의 소요 시간(µs). RPADC.sampleTime과 같다. */
+/** 기본 clk_adc 48 MHz에서 변환 1회의 소요 시간(µs). 96 clk_adc 주기다. */
 const SAMPLE_US = 2;
 
 function fifoLevel(rp2040: RP2040) {
@@ -83,41 +84,87 @@ describe('RPADC', () => {
   });
 });
 
+describe('RPADC: clk_adc와 변환 시간', () => {
+  // 데이터시트 §4.9.2.1: 변환 한 번은 96 clk_adc 주기다. 48 MHz에서 2 µs, 12 MHz에서 8 µs다.
+  const adcXosc = (rp2040: RP2040) => rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_XOSC);
+  it.each([
+    { state: '기본값 48 MHz', setup: () => {}, us: 2 },
+    { state: 'XOSC 12 MHz', setup: adcXosc, us: 8 },
+  ])('단일 변환은 $us µs 뒤 READY가 켜진다(clk_adc $state)', ({ setup, us }) => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    setup(rp2040);
+    expect(rp2040.adc.sampleTime).toBe(us);
+    rp2040.writeUint32(CS, CS_START_ONE | CS_EN);
+    clock.advance(us - 0.01);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeFalsy();
+    clock.advance(0.02);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+  });
+
+  it('변환 중에 clk_adc가 바뀌면 진행 중인 변환은 이전 시간을 쓰고 다음 변환부터 새 시간을 쓴다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(CS, CS_START_ONE | CS_EN);
+    clock.advance(1);
+    adcXosc(rp2040);
+    clock.advance(1.01);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+    rp2040.writeUint32(CS, CS_START_ONE | CS_EN);
+    clock.advance(7.99);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeFalsy();
+    clock.advance(0.02);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+  });
+});
+
 describe('RPADC: clk_adc와 다중 변환 간격', () => {
-  // DIV를 쓰면 변환 시작 간격이 1 + INT + FRAC/256 clk_adc 주기다. INT 959면 960주기다.
-  // 간격의 하한은 변환 시간 sampleTime 2 µs다. 하드웨어의 96 clk_adc 주기를 모델링하지 않는다.
-  // 그래서 INT 959를 뺀 12 MHz 행은 에뮬레이터 동작을 고정하며 하드웨어 값과 다르다.
+  // 데이터시트 §4.9.2.2: DIV를 쓰면 1 + INT + FRAC/256 clk_adc 주기마다 트리거가 온다.
+  // 변환(96주기) 중에 온 트리거는 무시하므로 간격은 ceil(96 / divider) × divider 주기다.
   const adcXosc = (rp2040: RP2040) => rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_XOSC);
   it.each([
     { state: '기본값 48 MHz', setup: () => {}, int: 959, periodUs: 20, period: '20' },
     { state: 'XOSC 12 MHz', setup: adcXosc, int: 959, periodUs: 80, period: '80' },
-    { state: 'XOSC 12 MHz', setup: adcXosc, int: 59, periodUs: 5, period: '5' },
-    // 12 MHz에서 2 µs는 24주기다. INT 23(24주기)이 하한에 닿는 마지막 값, INT 24(25주기)가 넘는 첫 값이다.
+    // 이슈 #5의 세 경우
+    { state: 'XOSC 12 MHz(트리거 2번째마다)', setup: adcXosc, int: 59, periodUs: 10, period: '10' },
     {
-      state: 'XOSC 12 MHz(변환 시간 2 µs가 하한)',
-      setup: adcXosc,
-      int: 23,
+      state: '기본값 48 MHz(트리거 2번째마다)',
+      setup: () => {},
+      int: 59,
+      periodUs: 2.5,
+      period: '2.5',
+    },
+    {
+      state: '기본값 48 MHz(트리거 2번째마다)',
+      setup: () => {},
+      int: 47,
       periodUs: 2,
       period: '2',
     },
+    // divider 96은 매 트리거를 받는 가장 작은 값, 95는 트리거 하나를 건너뛰는 첫 값이다.
+    // 변환이 끝나는 96주기째 트리거를 받는다는 가정에 따른 값이다. 데이터시트에 경계 규칙이 없다.
+    { state: 'XOSC 12 MHz(매 트리거)', setup: adcXosc, int: 95, periodUs: 8, period: '8' },
     {
-      state: 'XOSC 12 MHz(하한보다 1주기 김)',
+      state: 'XOSC 12 MHz(트리거 2번째마다)',
       setup: adcXosc,
-      int: 24,
-      periodUs: 25 / 12,
-      period: '25/12',
+      int: 94,
+      periodUs: 190 / 12,
+      period: '190/12',
     },
-    // INT 0은 하드웨어의 DIV = 0(연속 변환) 설정을 대표한다. INT 23과 같은 분기지만 별도 계약이라 남긴다.
+    // INT 0은 하드웨어의 DIV = 0(연속 변환)을 대표한다. 96주기마다 변환한다.
+    { state: 'XOSC 12 MHz(연속 변환)', setup: adcXosc, int: 0, periodUs: 8, period: '8' },
+    // FRAC은 평균 divider로 계산한다. 960.5주기다.
     {
-      state: 'XOSC 12 MHz(변환 시간 2 µs가 하한)',
-      setup: adcXosc,
-      int: 0,
-      periodUs: 2,
-      period: '2',
+      state: '기본값 48 MHz(FRAC 128)',
+      setup: () => {},
+      int: 959,
+      frac: 128,
+      periodUs: 960.5 / 48,
+      period: '960.5/48',
     },
   ])(
     'clk_adc $state, DIV INT $int → $period µs마다 변환을 시작한다',
-    ({ setup, int, periodUs }) => {
+    ({ setup, int, frac = 0, periodUs }) => {
       const clock = new MockClock();
       const rp2040 = new RP2040(clock);
       setup(rp2040);
@@ -127,9 +174,9 @@ describe('RPADC: clk_adc와 다중 변환 간격', () => {
         starts.push(clock.micros);
         onADCRead(channel);
       };
-      rp2040.writeUint32(DIV, int << 8);
+      rp2040.writeUint32(DIV, (int << 8) | frac);
       rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
-      // 25/12 µs처럼 나누어떨어지지 않는 간격이 있어 근삿값으로 비교한다.
+      // 190/12 µs처럼 나누어떨어지지 않는 간격이 있어 근삿값으로 비교한다.
       const near = (us: number) => expect.closeTo(us, 6);
       clock.advance(periodUs * 2 - 0.01);
       expect(starts).toEqual([0, near(periodUs)]);
