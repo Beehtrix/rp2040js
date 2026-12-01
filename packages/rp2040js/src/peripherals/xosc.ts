@@ -37,7 +37,8 @@ const STARTUP_DELAY_BITS = 0x00003fff;
 export class RPXOSC extends BasePeripheral implements Peripheral {
   private ctrl = 0;
   private status = 0;
-  private dormant = 0;
+  // 표 262: 전원을 켜면 WAKE로 초기화된다.
+  private dormant = WAKE_VALUE;
   private startup = 0;
   private count = 0;
   private enabled = false;
@@ -76,34 +77,43 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number): void {
     switch (offset) {
       case XOSC_CTRL: {
-        this.ctrl = value;
         const enableValue = (value & CTRL_ENABLE_BITS) >>> CTRL_ENABLE_LSB;
         const freqRange = value & CTRL_FREQ_RANGE_BITS;
+        let stored = value;
 
-        if (enableValue === CTRL_ENABLE_ENABLE) {
+        // 표 260: FREQ_RANGE는 0xaa0~0xaa3만 유효하다. 0도 열거되지 않은 값이라 잘못된 값이다.
+        // 잘못된 값은 이전 값을 유지한다. 가정: 표는 실제 값을 STATUS_FREQ_RANGE로 읽는다고 쓰지만
+        // 그 필드는 "항상 0"이라, CTRL 읽기 값에도 이전 값을 적용한다.
+        if (freqRange < CTRL_FREQ_RANGE_MIN || freqRange > CTRL_FREQ_RANGE_MAX) {
+          this.status |= STATUS_BADWRITE;
+          this.warn(`Invalid FREQ_RANGE value written: 0x${freqRange.toString(16)}`);
+          stored = (value & ~CTRL_FREQ_RANGE_BITS) | (this.ctrl & CTRL_FREQ_RANGE_BITS);
+        }
+        this.ctrl = stored;
+
+        if (enableValue === CTRL_ENABLE_DISABLE) {
+          this.enabled = false;
+          this.stable = false;
+        } else {
+          // 표 260: 잘못된 ENABLE은 발진기를 켠다. 0도 열거되지 않은 값이라 잘못된 값이다.
+          // 가정: 켜는 방식은 ENABLE 값과 같다(dormant 중에는 ENABLED·STABLE을 켜지 않는 기존 동작).
+          // 가정: 저장 값은 쓴 값 그대로다. 표에 이전 값 유지가 없다.
+          if (enableValue !== CTRL_ENABLE_ENABLE) {
+            this.status |= STATUS_BADWRITE;
+            // ENABLE 0은 Pico SDK xosc_init의 첫 쓰기(ctrl = FREQ_RANGE)라 부팅마다 나온다. 경고하지 않는다.
+            const message = `Invalid ENABLE value written: 0x${enableValue.toString(16)}`;
+            if (enableValue === 0) {
+              this.debug(message);
+            } else {
+              this.warn(message);
+            }
+          }
           if (!this.isDormant) {
             this.enabled = true;
             // For simplicity, become stable immediately
             // In real hardware, this would take time based on STARTUP register
             this.stable = true;
           }
-        } else if (enableValue === CTRL_ENABLE_DISABLE) {
-          this.enabled = false;
-          this.stable = false;
-        } else if (enableValue !== 0) {
-          // Invalid write to ENABLE field
-          this.status |= STATUS_BADWRITE;
-          this.warn(`Invalid ENABLE value written: 0x${enableValue.toString(16)}`);
-        }
-
-        // FREQ_RANGE가 0이면 쓰지 않은 값으로 보고 ENABLE의 0과 같게 무시한다(데이터시트 근거 없는 가정).
-        // 표 261은 잘못된 FREQ_RANGE에도 BADWRITE를 켠다고 쓴다. 저장 동작은 그대로 둔다.
-        if (
-          freqRange !== 0 &&
-          (freqRange < CTRL_FREQ_RANGE_MIN || freqRange > CTRL_FREQ_RANGE_MAX)
-        ) {
-          this.status |= STATUS_BADWRITE;
-          this.warn(`Invalid FREQ_RANGE value written: 0x${freqRange.toString(16)}`);
         }
         break;
       }
@@ -120,18 +130,20 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
         if (value === DORMANT_VALUE) {
           this.isDormant = true;
           this.stable = false;
-        } else if (value === WAKE_VALUE) {
+          this.dormant = value;
+        } else {
+          // 표 262: 잘못된 쓰기는 WAKE를 선택한다. 저장 값도 WAKE다(가정).
+          // 표 261의 "COMA"를 DORMANT 레지스터의 잘못된 쓰기로 해석해 BADWRITE를 켠다(원문에 명시는 없다).
+          if (value !== WAKE_VALUE) {
+            this.status |= STATUS_BADWRITE;
+            this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
+          }
           this.isDormant = false;
           if (this.enabled) {
             this.stable = true;
           }
-        } else {
-          // 표 261의 "COMA"를 DORMANT 레지스터의 잘못된 쓰기로 해석해 BADWRITE를 켠다(원문에 명시는 없다).
-          // 표 262의 "잘못된 쓰기는 WAKE를 선택한다"는 구현하지 않고 기존 상태 동작을 유지한다.
-          this.status |= STATUS_BADWRITE;
-          this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
+          this.dormant = WAKE_VALUE;
         }
-        this.dormant = value;
         break;
 
       case XOSC_STARTUP:

@@ -70,112 +70,200 @@ function readBadWrite(rp2040: RP2040) {
   return rp2040.readUint32(STATUS) & STATUS_BADWRITE;
 }
 
+function readEnabled(rp2040: RP2040) {
+  return rp2040.readUint32(STATUS) & STATUS_ENABLED;
+}
+
 // bit 31은 부호 있는 정수로 읽히므로 시프트로 꺼낸다.
 function readStable(rp2040: RP2040) {
   return (rp2040.readUint32(STATUS) >>> STATUS_STABLE_SHIFT) & 1;
 }
 
+function clearBadWrite(rp2040: RP2040) {
+  rp2040.writeUint32(STATUS, STATUS_BADWRITE);
+  expect(readBadWrite(rp2040)).toEqual(0);
+}
+
+// 유효한 ENABLE과 FREQ_RANGE를 한 번에 쓴 상태로 만든다.
+function setupValidCtrl() {
+  const rp2040 = new RP2040(new MockClock());
+  rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+  expect(readBadWrite(rp2040)).toEqual(0);
+  return rp2040;
+}
+
 describe('RPXOSC: CTRL.FREQ_RANGE 잘못된 값', () => {
+  // 표 260: 0xaa0~0xaa3만 유효하다. 0도 열거되지 않은 값이므로 잘못된 값이다.
   it.each([
+    { hex: '0x000', value: 0x000 },
     { hex: '0xa9f', value: 0xa9f },
     { hex: '0xaa4', value: 0xaa4 },
   ])('FREQ_RANGE $hex 쓰기는 BADWRITE를 켠다', ({ value }) => {
     const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CTRL, value);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | value);
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    // 유효한 ENABLE은 FREQ_RANGE와 따로 처리된다.
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
   });
 
-  // 0은 쓰지 않은 값으로 본다. ENABLE 0을 무시하는 기존 규칙과 같다(데이터시트상 근거는 없는 가정).
   it.each([
-    { hex: '0x000', value: 0x000 },
     { hex: '0xaa0', value: 0xaa0 },
+    { hex: '0xaa1', value: 0xaa1 },
     { hex: '0xaa3', value: 0xaa3 },
-  ])('FREQ_RANGE $hex 쓰기는 BADWRITE를 켜지 않는다', ({ value }) => {
+  ])('FREQ_RANGE $hex 쓰기는 BADWRITE를 켜지 않고 값을 저장한다', ({ value }) => {
     const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CTRL, value);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | value);
     expect(readBadWrite(rp2040)).toEqual(0);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_ENABLE | value);
   });
 
-  it('Pico SDK 순서(FREQ_RANGE 쓰기 뒤 ENABLE을 SET 별칭으로 쓰기)는 BADWRITE를 켜지 않는다', () => {
+  it('잘못된 FREQ_RANGE는 이전 값을 유지하고 ENABLE 필드는 쓴 값을 따른다', () => {
     const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CTRL, FREQ_RANGE_1_15MHZ);
-    rp2040.writeUint32(CTRL | ATOMIC_SET, CTRL_ENABLE_ENABLE);
-    expect(readBadWrite(rp2040)).toEqual(0);
-    expect(rp2040.readUint32(STATUS) & STATUS_ENABLED).toEqual(STATUS_ENABLED);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | 0xaa1);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | 0xaa4);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_DISABLE | 0xaa1);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | 0);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_ENABLE | 0xaa1);
+  });
+
+  it('리셋 직후 FREQ_RANGE는 0이고 잘못된 값을 써도 0을 유지한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(CTRL) & 0xfff).toEqual(0);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | 0xaa4);
+    expect(rp2040.readUint32(CTRL) & 0xfff).toEqual(0);
   });
 
   it('원자적 쓰기는 합친 값으로 FREQ_RANGE를 판정한다', () => {
     // 0x003만 쓰면 잘못된 값이지만 0xaa0과 합친 0xaa3은 유효하다.
-    const merged = new RP2040(new MockClock());
-    merged.writeUint32(CTRL, FREQ_RANGE_1_15MHZ);
+    const merged = setupValidCtrl();
     merged.writeUint32(CTRL | ATOMIC_SET, 0x003);
     expect(readBadWrite(merged)).toEqual(0);
+    expect(merged.readUint32(CTRL) & 0xfff).toEqual(0xaa3);
 
-    // 0xaa3만 쓰면 유효하지만 0xaa0과 XOR한 0x003은 잘못된 값이다.
-    const invalid = new RP2040(new MockClock());
-    invalid.writeUint32(CTRL, FREQ_RANGE_1_15MHZ);
+    // 0xaa3만 쓰면 유효하지만 0xaa0과 XOR한 0x003은 잘못된 값이라 이전 값을 유지한다.
+    const invalid = setupValidCtrl();
     invalid.writeUint32(CTRL | ATOMIC_XOR, 0xaa3);
     expect(readBadWrite(invalid)).toEqual(STATUS_BADWRITE);
+    expect(invalid.readUint32(CTRL) & 0xfff).toEqual(FREQ_RANGE_1_15MHZ);
   });
-});
 
-describe('RPXOSC: CTRL.ENABLE 기존 판정', () => {
-  it('잘못된 FREQ_RANGE와 유효한 ENABLE을 함께 쓰면 BADWRITE를 켜지만 ENABLED와 쓴 값은 유지한다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    const value = CTRL_ENABLE_ENABLE | 0xaa4;
-    rp2040.writeUint32(CTRL, value);
+  it('잘못된 FREQ_RANGE는 저장되지 않아 BADWRITE를 지운 뒤 ENABLE을 SET으로 써도 다시 켜지지 않는다', () => {
+    const rp2040 = setupValidCtrl();
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | 0xaa4);
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
-    expect(rp2040.readUint32(STATUS) & STATUS_ENABLED).toEqual(STATUS_ENABLED);
-    expect(rp2040.readUint32(CTRL)).toEqual(value);
-  });
-
-  it.each([
-    { name: 'DISABLE', value: CTRL_ENABLE_DISABLE },
-    { name: 'ENABLE', value: CTRL_ENABLE_ENABLE },
-    { name: '0(FREQ_RANGE만 씀)', value: FREQ_RANGE_1_15MHZ },
-  ])('ENABLE $name 쓰기는 BADWRITE를 켜지 않는다', ({ value }) => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CTRL, value);
+    clearBadWrite(rp2040);
+    rp2040.writeUint32(CTRL | ATOMIC_SET, CTRL_ENABLE_ENABLE);
     expect(readBadWrite(rp2040)).toEqual(0);
   });
 });
 
-describe('RPXOSC: DORMANT 잘못된 값', () => {
+describe('RPXOSC: CTRL.ENABLE 잘못된 값', () => {
+  // 표 260: 3358(DISABLE)과 4011(ENABLE)만 유효하다. 0도 잘못된 값이고 잘못된 값은 발진기를 켠다.
+  it.each([
+    { hex: '0x000', enable: 0x000 },
+    { hex: '0x123', enable: 0x123 },
+    { hex: '0xfac', enable: 0xfac },
+  ])('ENABLE $hex 쓰기는 BADWRITE를 켜고 발진기를 켠다', ({ enable }) => {
+    const rp2040 = new RP2040(new MockClock());
+    const value = (enable << 12) | FREQ_RANGE_1_15MHZ;
+    rp2040.writeUint32(CTRL, value);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+    expect(readStable(rp2040)).toEqual(1);
+    expect(rp2040.readUint32(CTRL)).toEqual(value);
+  });
+
+  it('DISABLE 쓰기는 BADWRITE 없이 발진기를 끄고, 잘못된 ENABLE을 쓰면 다시 켜진다', () => {
+    const rp2040 = setupValidCtrl();
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | FREQ_RANGE_1_15MHZ);
+    expect(readBadWrite(rp2040)).toEqual(0);
+    expect(readEnabled(rp2040)).toEqual(0);
+    rp2040.writeUint32(CTRL, (0x123 << 12) | FREQ_RANGE_1_15MHZ);
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+    expect(readStable(rp2040)).toEqual(1);
+  });
+
+  it('dormant 중에는 잘못된 ENABLE도 STABLE을 켜지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    rp2040.writeUint32(CTRL, (0x123 << 12) | FREQ_RANGE_1_15MHZ);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readStable(rp2040)).toEqual(0);
+  });
+
+  // 원문에 없는 가정이다. 실물에서 첫 쓰기의 ENABLE 0이 BADWRITE를 켜는지 확인하지 못했다.
+  it('Pico SDK 순서는 첫 쓰기의 ENABLE 0이 BADWRITE를 켜고, 마치면 enabled·stable·FREQ_RANGE 0xaa0이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CTRL, FREQ_RANGE_1_15MHZ);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+    clearBadWrite(rp2040);
+    rp2040.writeUint32(CTRL | ATOMIC_SET, CTRL_ENABLE_ENABLE);
+    expect(readBadWrite(rp2040)).toEqual(0);
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+    expect(readStable(rp2040)).toEqual(1);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+  });
+});
+
+describe('RPXOSC: DORMANT', () => {
+  it('리셋 직후 DORMANT 읽기 값은 WAKE이고 dormant 상태가 아니다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
+    // dormant 상태가 아니면 ENABLE 쓰기가 STABLE을 켠다.
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(readStable(rp2040)).toEqual(1);
+  });
+
   it.each([
     { hex: '0x00000000', value: 0 },
     { hex: '0x636f6d60', value: DORMANT_COMA - 1 },
     { hex: '0x77616b66', value: DORMANT_WAKE + 1 },
-  ])('DORMANT $hex 쓰기는 BADWRITE를 켠다', ({ value }) => {
+  ])('DORMANT $hex 쓰기는 BADWRITE를 켜고 WAKE를 선택한다', ({ value }) => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(DORMANT, value);
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
+  });
+
+  it('dormant 중 잘못된 값을 쓰면 WAKE처럼 dormant가 풀리고 STABLE이 돌아온다', () => {
+    const rp2040 = setupValidCtrl();
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    expect(readStable(rp2040)).toEqual(0);
+    rp2040.writeUint32(DORMANT, 0);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readStable(rp2040)).toEqual(1);
+    expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
   });
 
   it('유효한 DORMANT 쓰기는 BADWRITE를 켜지 않고 STABLE 전이를 유지한다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CTRL, FREQ_RANGE_1_15MHZ | CTRL_ENABLE_ENABLE);
+    const rp2040 = setupValidCtrl();
     expect(readStable(rp2040)).toEqual(1);
 
     rp2040.writeUint32(DORMANT, DORMANT_COMA);
     expect(readBadWrite(rp2040)).toEqual(0);
     expect(readStable(rp2040)).toEqual(0);
+    expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_COMA);
 
     rp2040.writeUint32(DORMANT, DORMANT_WAKE);
     expect(readBadWrite(rp2040)).toEqual(0);
     expect(readStable(rp2040)).toEqual(1);
   });
 
-  it('원자적 SET 쓰기로 coma 위에 0을 쓰면 합친 값이 coma라 BADWRITE가 켜지지 않는다', () => {
-    const rp2040 = new RP2040(new MockClock());
+  it('원자적 SET 쓰기로 coma 위에 0을 쓰면 합친 값이 coma라 BADWRITE가 켜지지 않고 dormant가 유지된다', () => {
+    const rp2040 = setupValidCtrl();
     rp2040.writeUint32(DORMANT, DORMANT_COMA);
     rp2040.writeUint32(DORMANT | ATOMIC_SET, 0);
     expect(readBadWrite(rp2040)).toEqual(0);
+    expect(readStable(rp2040)).toEqual(0);
   });
 
-  it('원자적 SET 쓰기로 coma 위에 wake를 쓰면 합친 값이 잘못돼 BADWRITE가 켜진다', () => {
-    const rp2040 = new RP2040(new MockClock());
+  it('원자적 SET 쓰기로 coma 위에 wake를 쓰면 합친 값이 잘못돼 BADWRITE가 켜지고 WAKE가 선택된다', () => {
+    const rp2040 = setupValidCtrl();
     rp2040.writeUint32(DORMANT, DORMANT_COMA);
     rp2040.writeUint32(DORMANT | ATOMIC_SET, DORMANT_WAKE);
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
+    expect(readStable(rp2040)).toEqual(1);
   });
 });
