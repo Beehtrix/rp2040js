@@ -587,14 +587,14 @@ export class StateMachine {
             this.outputShiftReg = this.txFIFO.pull();
             this.updateDMATx();
             this.pio.checkInterrupts();
-          } else {
+          } else if (block) {
             this.pio.txStall |= FDEBUG_TXSTALL << this.index;
             this.pio.fdebug |= this.pio.txStall;
-            if (block) {
-              this.wait(WaitType.txFIFO, false, 0);
-            } else {
-              this.outputShiftReg = this.x;
-            }
+            this.wait(WaitType.txFIFO, false, 0);
+          } else {
+            // non-blocking PULL은 멈추지 않으므로 TXSTALL을 세우지 않는다.
+            // FDEBUG.TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다.
+            this.outputShiftReg = this.x;
           }
           this.outputShiftCount = 0;
         } else {
@@ -610,12 +610,14 @@ export class StateMachine {
             this.rxFIFO.push(this.inputShiftReg);
             this.updateDMARx();
             this.pio.checkInterrupts();
-          } else {
+          } else if (block) {
             this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
             this.pio.fdebug |= this.pio.rxStall;
-            if (block) {
-              this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-            }
+            this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
+          } else {
+            // non-blocking PUSH는 데이터를 버린 한 번의 사건이다. FDEBUG에만 RXSTALL을 세우고
+            // 멈춤 래치(rxStall)는 두지 않아 write-1-to-clear로 지워진다(§3.4.6.2).
+            this.pio.fdebug |= FDEBUG_RXSTALL << this.index;
           }
           this.inputShiftReg = 0;
           this.inputShiftCount = 0;

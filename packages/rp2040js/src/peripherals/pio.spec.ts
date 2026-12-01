@@ -643,6 +643,26 @@ describe('PIO', () => {
     expect(await cpu.readUint32(DBG_PADOUT)).toBe(9);
   });
 
+  it('non-blocking PULL은 빈 TX FIFO에서 FDEBUG.TXSTALL을 세우지 않는다 (§3.4.7.2, FDEBUG 표)', async () => {
+    await resetStateMachines();
+    await cpu.writeUint32(FDEBUG, 0xffffffff);
+    // TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다. non-blocking은 멈추지 않는다
+    await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+    expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(0);
+  });
+
+  it('non-blocking PUSH가 세운 RXSTALL은 write-1-to-clear로 지워진다 (§3.4.6.2)', async () => {
+    await resetStateMachines();
+    // FJOIN_TX로 RX FIFO를 0칸으로 만들어 항상 가득 찬 상태로 둔다(표 392)
+    await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+    await cpu.writeUint32(FDEBUG, 0xffffffff);
+    await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+    expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(FDEBUG_RXSTALL);
+    // 상태 머신은 멈추지 않았고 버려진 데이터는 한 번의 사건이므로 W1C 뒤 다시 세워지지 않는다
+    await cpu.writeUint32(FDEBUG, FDEBUG_RXSTALL);
+    expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(0);
+  });
+
   it('non-blocking PUSH는 RX FIFO가 가득 차도 멈추지 않고 ISR을 비우며 RXSTALL을 세운다 (§3.4.6.2)', async () => {
     await resetStateMachines();
     // FJOIN_TX로 RX FIFO를 0칸으로 만들어 항상 가득 찬 상태로 둔다(표 392)
