@@ -681,6 +681,74 @@ describe('PIO', () => {
     expect(await cpu.readUint32(RXF0)).toBe(0);
   });
 
+  describe('멈춤 취소 경로', () => {
+    const SM0_RESTART = 1 << 4;
+    const PIO_NOP = () => pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_Y);
+
+    it('SM_RESTART는 멈춘 PULL의 EXEC_STALLED와 TXSTALL 래치를 지운다 (CTRL SM_RESTART, §3.5.7)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
+
+      await cpu.writeUint32(CTRL, SM0_RESTART);
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+      // 멈춤이 끝났으므로 W1C 뒤에 TXSTALL이 다시 세워지지 않는다
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(0);
+    });
+
+    it('멈춘 INSTR 위에 NOP을 쓰면 멈춤이 취소되어 이후 TX 쓰기가 FIFO에 남는다 (§3.5.7)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
+      await cpu.writeUint32(SM0_INSTR, PIO_NOP());
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+
+      await cpu.writeUint32(TXF0, 0x77);
+      // 취소된 PULL이 데이터를 꺼내지 않았으므로 TX FIFO에 1칸이 남는다
+      expect((await cpu.readUint32(FLEVEL)) & (0xf << TX0_SHIFT)).toEqual(1 << TX0_SHIFT);
+    });
+
+    it('FJOIN 변경으로 풀린 autopush 멈춤은 RXSTALL 래치를 남기지 않는다 (§3.5.3)', async () => {
+      await resetStateMachines();
+      const base = SHIFTCTRL_AUTOPUSH | (8 << SHIFTCTRL_PUSH_THRESH_SHIFT) | IN_SHIFTDIR;
+      await cpu.writeUint32(SM0_SHIFTCTRL, base | FJOIN_TX);
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      // FJOIN_TX면 RX FIFO가 0칸이므로 autopush가 멈춘다
+      await cpu.writeUint32(SM0_INSTR, pioIN(PIO_SRC_NULL, 8));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(FDEBUG_RXSTALL);
+
+      // FJOIN을 풀면 RX FIFO가 4칸이 되어 멈춤이 풀린다
+      await cpu.writeUint32(SM0_SHIFTCTRL, base);
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(0);
+    });
+  });
+
+  it('autopull이 켜져 있고 OSR이 가득 차면 IfEmpty 0 PULL도 no-op이다 (§3.4.7.2 Note, §3.5.4.2)', async () => {
+    await resetStateMachines();
+    await cpu.writeUint32(
+      SM0_SHIFTCTRL,
+      SHIFTCTRL_AUTOPULL | (8 << SHIFTCTRL_PULL_THRESH_SHIFT) | OUT_SHIFTDIR,
+    );
+    await cpu.writeUint32(SM0_PINCTRL, 32 << OUT_COUNT_SHIFT);
+    await cpu.writeUint32(TXF0, 0x11);
+    await cpu.writeUint32(TXF0, 0x22);
+
+    await cpu.writeUint32(SM0_INSTR, pioPULL(false, true)); // OSR = 0x11
+    // OSR이 가득 찬 상태의 PULL은 barrier이므로 0x22를 꺼내지 않는다
+    await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
+    expect((await cpu.readUint32(FLEVEL)) & (0xf << TX0_SHIFT)).toEqual(1 << TX0_SHIFT);
+    await cpu.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 32));
+    expect(await cpu.readUint32(DBG_PADOUT)).toBe(0x11);
+  });
+
   it('should update RXFNEMPTY flag in INTR according to the level of the RX FIFO (issue #73)', async () => {
     await resetStateMachines();
     await cpu.writeUint32(IRQ0_INTE, INTR_SM0_RXNEMPTY);

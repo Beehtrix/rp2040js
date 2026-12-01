@@ -576,11 +576,11 @@ export class StateMachine {
         }
         if (arg & 0x80) {
           // PULL
-          if (
-            ifFullOrEmpty &&
-            this.shiftCtrl & SHIFTCTRL_AUTOPULL &&
-            this.outputShiftCount < this.pullThreshold
-          ) {
+          // autopull이 켜져 있으면 OSR이 가득 찬 동안 모든 PULL은 no-op이며 barrier로 동작한다
+          // (§3.4.7.2 Note, §3.5.4.2). 임계값 아래까지만 비웠다면 하드웨어는 백그라운드 autopull로
+          // 이미 다시 채웠으므로 가득 찬 것으로 본다. 이 에뮬레이터는 OUT 밖의 백그라운드 autopull을
+          // 구현하지 않으므로 count가 임계값 이상이면 PULL이 TX FIFO를 꺼낸다.
+          if (this.shiftCtrl & SHIFTCTRL_AUTOPULL && this.outputShiftCount < this.pullThreshold) {
             break;
           }
           if (!this.txFIFO.empty) {
@@ -853,6 +853,9 @@ export class StateMachine {
         /* read-only */
         break;
       case SM0_INSTR:
+        // 새 명령이 멈춘 명령(이전 INSTR 또는 프로그램 메모리)을 대체한다(§3.5.7).
+        // 프로그램 메모리 명령이 멈춘 경우 PC가 그대로라서 다음 step()에서 다시 실행된다.
+        this.cancelWait();
         this.executeInstruction(value & 0xffff);
         if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
@@ -880,8 +883,24 @@ export class StateMachine {
     this.inputShiftCount = 0;
     this.outputShiftCount = 32;
     this.inputShiftReg = 0;
-    this.waiting = false;
+    this.cancelWait();
     // TODO any pin write left asserted due to OUT_STICKY.
+  }
+
+  /**
+   * 멈춘 명령을 취소한다. EXEC_STALLED와 이 머신의 FDEBUG TXSTALL·RXSTALL 래치를 함께 지운다.
+   * FDEBUG 플래그 자체는 write-1-to-clear로 지운다.
+   */
+  private cancelWait() {
+    this.waiting = false;
+    this.waitType = WaitType.None;
+    this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
+    this.clearStallLatches();
+  }
+
+  private clearStallLatches() {
+    this.pio.txStall &= ~(FDEBUG_TXSTALL << this.index);
+    this.pio.rxStall &= ~(FDEBUG_RXSTALL << this.index);
   }
 
   clkDivRestart() {
@@ -951,6 +970,8 @@ export class StateMachine {
       this.nextPC();
       this.cycles += this.waitDelay;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
+      // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
+      this.clearStallLatches();
     }
   }
 }
