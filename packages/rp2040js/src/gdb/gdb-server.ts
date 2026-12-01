@@ -247,9 +247,22 @@ export class GDBServer {
         const address = parseInt(params[0], 16);
         const length = parseInt(params[1], 16);
         const data = decodeHexBuf(params[2].substr(0, length * 2));
-        for (let i = 0; i < data.length; i++) {
-          this.debug(`Write ${data[i].toString(16)} to ${(address + i).toString(16)}`);
-          rp2040.writeUint8(address + i, data[i]);
+        // 정렬된 4바이트는 32비트 쓰기 하나로 보낸다. SIO·PPB는 워드 접근만 받고(§2.4.3.4),
+        // 주변장치는 바이트 쓰기를 32비트로 복제해 받기 때문이다(§2.1.4).
+        let i = 0;
+        while (i < data.length) {
+          const target = (address + i) >>> 0;
+          if ((target & 3) === 0 && i + 4 <= data.length) {
+            const value =
+              (data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) >>> 0;
+            this.debug(`Write ${value.toString(16)} to ${target.toString(16)}`);
+            rp2040.writeUint32(target, value);
+            i += 4;
+          } else {
+            this.debug(`Write ${data[i].toString(16)} to ${target.toString(16)}`);
+            rp2040.writeUint8(target, data[i]);
+            i++;
+          }
         }
         return gdbMessage('OK');
       }
