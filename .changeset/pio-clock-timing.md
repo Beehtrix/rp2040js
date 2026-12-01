@@ -10,4 +10,4 @@ PIO가 `setTimeout` 대신 가상 시계(`SimulationClock`)로 진행하고 CLKD
 - 수정: `CTRL.CLKDIV_RESTART`가 분주기 위상을 0으로 되돌린다. `CTRL.SM_RESTART`는 남은 delay와 대기 중인 EXEC 명령도 지운다(§3.5.7).
 - 변경: PIO 진행이 `Simulator`의 가상 시계를 따른다. WFI로 시계를 건너뛰어도, clk_sys가 바뀌어도, dormant로 시계가 멈춰도 같은 시계로 맞는다. `CTRL` 쓰기가 상태 머신을 동기 실행하던 동작은 없어졌다. 상태 머신을 진행하려면 가상 시계를 진행해야 한다.
 - 가정: 분주기 누산값은 0에서 시작한다. 분주기는 `SM_ENABLE`과 무관하게 흐른다(`CTRL.CLKDIV_RESTART` 설명). 첫 클록 인에이블이 나오는 사이클은 데이터시트에 없다. 이 구현에서는 누산값이 CLKDIV에 닿는 사이클이다.
-- 가정: 외부 이벤트(FIFO 접근, IRQ 쓰기, 입력 변화)가 멈춘 명령을 풀면 그 시각에 풀리고 delay는 다음 사이클부터 센다. `SMx_INSTR`로 주입한 명령은 분주기와 delay를 무시하고 즉시 실행하며, 주입한 OUT/MOV EXEC의 대상 명령도 즉시 실행한다(§3.5.7).
+- 가정: 외부 이벤트(CPU의 FIFO·IRQ 접근, 다른 상태 머신의 IRQ, 입력 변화)가 멈춘 명령을 풀면 다음 사이클이 그 명령의 마지막 사이클이고 delay는 그 뒤에 시작한다. `SMx_INSTR`로 주입한 명령은 분주기와 delay를 무시하고 즉시 실행하며, 주입한 OUT/MOV EXEC의 대상 명령도 즉시 실행한다(§3.5.7).

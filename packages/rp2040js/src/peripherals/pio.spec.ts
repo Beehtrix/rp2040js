@@ -1273,6 +1273,37 @@ describe('PIO', () => {
       step();
       expect(sm.y).toBe(1);
     });
+
+    it('CPU의 FIFO 쓰기로 풀린 명령은 다음 사이클을 마지막 사이클로 쓴다', () => {
+      const { rp2040, sm, step } = createMachine([pioPULL(false, true), pioSET(PIO_DEST_Y, 1)]);
+      step(2); // PULL이 빈 TX FIFO에서 멈춘다
+      rp2040.writeUint32(TXF0, 5);
+      step(); // 멈춘 PULL의 마지막 사이클
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('다른 상태 머신이 올린 IRQ로 풀린 WAIT는 같은 사이클에 다음 명령을 실행하지 않는다', () => {
+      const SM1_INSTR = 0x502000f0;
+      const { rp2040, pio, step } = createMachine([
+        pioIRQ(false, false, 0),
+        pioJMP(PIO_COND_ALWAYS, 1),
+        pioWAIT(true, PIO_WAIT_SRC_IRQ, 0),
+        pioSET(PIO_DEST_Y, 1),
+        pioJMP(PIO_COND_ALWAYS, 4),
+      ]);
+      const [sm0, sm1] = pio.machines;
+      rp2040.writeUint32(SM1_INSTR, pioJMP(PIO_COND_ALWAYS, 2));
+      sm0.enabled = false;
+      sm1.enabled = true;
+      step(); // SM1의 WAIT가 멈춘다
+      sm0.enabled = true;
+      step(); // SM0이 IRQ 0을 올리고 SM1의 WAIT가 풀린다
+      expect(sm1.y).toBe(0);
+      step();
+      expect(sm1.y).toBe(1);
+    });
   });
   // 가상 시계를 clk_sys 사이클 단위로 진행해 분주기를 확인한다. 상태 머신은 `JMP X--` 제자리 루프를 돌아
   // 틱 수를 X의 감소량으로 센다.
@@ -1399,6 +1430,27 @@ describe('PIO', () => {
       expect(rp2040.clkSys).toBe(12_000_000);
       runCycles(10.5);
       expect(executed()).toBe(20);
+    });
+
+    it('가상 시각이 커져도 사이클 경계 역산 오차로 알람이 같은 시각에 되풀이되지 않는다', () => {
+      // 2^42 ns에서 clk_sys 12 MHz로 바꾸면 사이클 경계 시각을 거꾸로 나눈 값이 정수보다 1e-6 이상 작아진다.
+      // 알람이 겨냥한 사이클까지 진행하지 않으면 0사이클로 판정해 같은 시각에 알람을 끝없이 다시 건다.
+      const { rp2040, pio, clock, executed } = createCounter();
+      clock.tick(2 ** 42);
+      rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
+      expect(rp2040.clkSys).toBe(12_000_000);
+      let alarms = 0;
+      const advance = Reflect.get(pio, 'advance') as (minCycle?: number) => void;
+      Reflect.set(pio, 'advance', (minCycle?: number) => {
+        alarms++;
+        if (alarms > 1000) {
+          throw new Error('PIO 알람이 같은 시각에 되풀이된다');
+        }
+        advance.call(pio, minCycle);
+      });
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      clock.tick((10 * 1e9) / 12_000_000);
+      expect(executed()).toBe(10);
     });
 
     it('CPU가 WFI로 시계를 건너뛰어도 상태 머신이 사이클마다 진행한다', () => {

@@ -162,6 +162,8 @@ export class StateMachine {
   private advanceOnRelease = false;
   /** SMx_INSTR 쓰기로 명령을 실행하는 중이다. 주입한 명령은 delay를 무시한다(§3.5.7). */
   private injecting = false;
+  /** 이 상태 머신이 자기 사이클을 실행하는 중이다. 이때 풀린 멈춤만 이 사이클을 마지막 사이클로 쓴다. */
+  private stepping = false;
 
   readonly dreqRx = this.pio.dreqRx[this.index];
   readonly dreqTx = this.pio.dreqTx[this.index];
@@ -732,6 +734,12 @@ export class StateMachine {
       this.delayCounter--;
       return;
     }
+    this.stepping = true;
+    this.runCycle();
+    this.stepping = false;
+  }
+
+  private runCycle() {
     if (this.waiting) {
       // 멈춤이 풀린 사이클이 그 명령의 마지막 사이클이다. 다음 명령은 다음 사이클에 실행한다(§3.2.4).
       this.checkWait();
@@ -1034,6 +1042,9 @@ export class StateMachine {
       }
       const execStalled = this.execCtrl & EXECCTRL_EXEC_STALLED;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
+      // 프로그램 명령이 자기 사이클 밖에서 풀린 경우다. CPU의 FIFO·IRQ 접근, 다른 상태 머신의 IRQ, 입력 변화가 원인이다.
+      // 멈춘 명령은 다음 사이클에도 실행 중이므로 다음 틱을 그 명령의 마지막 사이클로 쓴다(§3.2.4).
+      const externalRelease = this.stepping || this.injecting || execStalled ? 0 : 1;
       // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
       this.clearStallLatches();
       if (this.execValid && execStalled) {
@@ -1050,10 +1061,10 @@ export class StateMachine {
         }
       } else if (this.execValid) {
         // 프로그램의 OUT EXEC가 풀렸다. 대상 명령은 다음 사이클에 실행한다. OUT EXEC 자체의 delay는 무시한다(§3.4.5.2).
-        this.delayCounter = 0;
+        this.delayCounter = externalRelease;
       } else {
         // delay는 멈춤이 풀린 사이클 뒤에 시작한다(§3.2.4)
-        this.delayCounter = Math.max(0, this.waitDelay);
+        this.delayCounter = Math.max(0, this.waitDelay) + externalRelease;
       }
     }
   }
@@ -1078,14 +1089,22 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   pinDirections = 0;
   oldPinValues = 0;
   oldPinDirections = 0;
-  /** 다음 상태 머신 동작 시각까지 거는 가상 시계 알람 */
+  /**
+   * 다음 상태 머신 동작 시각까지 거는 가상 시계 알람.
+   * 알람이 불리면 시각을 역산한 값과 무관하게 겨냥한 사이클까지 진행한다.
+   * 역산만 쓰면 큰 시각에서 부동소수점 오차로 0사이클이 나와 같은 시각에 알람이 끝없이 다시 걸린다.
+   */
   private readonly alarm = this.rp2040.clock.createAlarm(() => {
-    this.advance();
+    this.advance(this.alarmCycle);
     this.schedule();
   });
-  /** 분주기와 상태 머신에 반영한 마지막 clk_sys 사이클 경계의 가상 시각(ns) */
-  private syncedNanos = this.rp2040.clock.nanos;
-  /** `syncedNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
+  /** 사이클 번호 0의 가상 시각(ns). clk_sys가 바뀐 시각이다. */
+  private baseNanos = this.rp2040.clock.nanos;
+  /** `baseNanos` 이후 분주기와 상태 머신에 반영한 clk_sys 사이클 수 */
+  private syncedCycles = 0;
+  /** 알람이 겨냥한 사이클 번호(`baseNanos` 기준) */
+  private alarmCycle = 0;
+  /** `baseNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
   private sysFreq = 0;
 
   irq0IntEnable = 0;
@@ -1106,7 +1125,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       // 사이클 중간에 바뀌면 남은 부분은 버린다.
       this.advance();
       this.sysFreq = hz;
-      this.syncedNanos = this.rp2040.clock.nanos;
+      this.baseNanos = this.rp2040.clock.nanos;
+      this.syncedCycles = 0;
       this.schedule();
     });
   }
@@ -1367,20 +1387,22 @@ export class RPPIO extends BasePeripheral implements Peripheral {
    * 가상 시계의 현재 시각까지 clk_sys 사이클을 진행한다.
    * 분주기는 SM_ENABLE과 무관하게 돌고, 켜진 상태 머신은 분주기가 낸 틱마다 한 사이클을 실행한다(§3.5.5).
    */
-  private advance() {
+  private advance(minCycle = 0) {
     const { sysFreq } = this;
     const nanos = this.rp2040.clock.nanos;
     if (sysFreq <= 0) {
-      this.syncedNanos = nanos;
+      this.baseNanos = nanos;
+      this.syncedCycles = 0;
       return;
     }
-    const cycleNanos = 1e9 / sysFreq;
+    // 사이클 경계 시각은 baseNanos에서 매번 곱해 구한다. 더해 나가면 오차가 쌓인다.
     // 알람은 사이클 경계 시각에 불려서 나눗셈 결과가 정수에 가깝다. 부동소수점 오차만 흡수한다.
-    const cycles = Math.floor((nanos - this.syncedNanos) / cycleNanos + 1e-6);
+    const elapsed = Math.floor(((nanos - this.baseNanos) * sysFreq) / 1e9 + 1e-6);
+    const cycles = Math.max(elapsed, minCycle) - this.syncedCycles;
     if (cycles <= 0) {
       return;
     }
-    this.syncedNanos += cycles * cycleNanos;
+    this.syncedCycles += cycles;
     let executed = false;
     for (const machine of this.machines) {
       let ticks = machine.advanceDivider(cycles);
@@ -1411,7 +1433,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     if (cycles === Infinity) {
       return;
     }
-    const target = this.syncedNanos + (cycles * 1e9) / this.sysFreq;
+    this.alarmCycle = this.syncedCycles + cycles;
+    const target = this.baseNanos + (this.alarmCycle * 1e9) / this.sysFreq;
     this.alarm.schedule(Math.max(0, target - this.rp2040.clock.nanos));
   }
 
