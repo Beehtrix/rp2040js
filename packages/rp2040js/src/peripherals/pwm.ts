@@ -151,6 +151,8 @@ class PWMChannel {
         this.updateEnable();
         this.lastBValue = this.gpioBValue;
         this.timer.mode = value & CSR_PH_CORRECT ? TimerMode.ZigZag : TimerMode.Increment;
+        // A_INV·B_INV 변경은 다음 알람을 기다리지 않고 바로 출력에 반영한다
+        this.refreshOutputs();
         break;
       case CHn_DIV: {
         this.div = value & 0x000f_ffff;
@@ -159,9 +161,12 @@ class PWMChannel {
         this.timer.prescaler = (intValue ? intValue : 256) + fracValue / 16;
         break;
       }
-      case CHn_CTR:
-        this.timer.set(value & 0xffff);
+      case CHn_CTR: {
+        // phase-correct에서 내려가는 중이면 방향을 유지한다. TOP보다 큰 값은 올라가는 구간으로 둔다.
+        const counter = value & 0xffff;
+        this.timer.set(counter, this.timer.countingDown && counter <= this.timer.top);
         break;
+      }
       case CHn_CC:
         this.cc = value;
         this.ccUpdated = true;

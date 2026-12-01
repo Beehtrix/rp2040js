@@ -74,6 +74,19 @@ export class Timer32 {
     return currentValue;
   }
 
+  /** ZigZag 모드에서 카운터가 내려가는 구간에 있으면 true다. */
+  get countingDown() {
+    return this.timerMode === TimerMode.ZigZag && this.rawCounter > this.topValue;
+  }
+
+  /**
+   * 기준 시각을 옮길 때 이어서 셀 위치.
+   * ZigZag 모드는 raw 값을 써서 내려가는 방향을 유지한다.
+   */
+  private get resumeValue() {
+    return this.timerMode === TimerMode.ZigZag ? this.rawCounter : this.counter;
+  }
+
   get counter() {
     let currentValue = this.rawCounter;
     if (this.timerMode == TimerMode.ZigZag && currentValue > this.topValue) {
@@ -87,9 +100,13 @@ export class Timer32 {
   }
 
   set top(value: number) {
-    const { counter } = this;
+    const { counter, countingDown } = this;
     this.topValue = value;
-    this.set(counter <= this.topValue ? counter : 0);
+    if (counter <= value) {
+      this.set(counter, countingDown);
+    } else {
+      this.set(0);
+    }
   }
 
   get frequency() {
@@ -97,7 +114,7 @@ export class Timer32 {
   }
 
   set frequency(value: number) {
-    this.baseValue = this.counter;
+    this.baseValue = this.resumeValue;
     this.baseNanos = this.clock.nanos;
     this.baseFreq = value;
     this.updated();
@@ -108,7 +125,7 @@ export class Timer32 {
   }
 
   set prescaler(value: number) {
-    this.baseValue = this.counter;
+    this.baseValue = this.resumeValue;
     this.baseNanos = this.clock.nanos;
     this.enabled = this.prescalerValue !== 0;
     this.prescalerValue = value;
@@ -129,7 +146,7 @@ export class Timer32 {
       if (value) {
         this.baseNanos = this.clock.nanos;
       } else {
-        this.baseValue = this.counter;
+        this.baseValue = this.resumeValue;
       }
       this.enabled = value;
       this.updated();

@@ -5,6 +5,7 @@ import { RP2040 } from '../rp2040.js';
 
 const PWM_BASE = 0x40050000;
 const CH0_CSR = PWM_BASE + 0x00;
+const CH0_DIV = PWM_BASE + 0x04;
 const CH0_CTR = PWM_BASE + 0x08;
 const CH0_CC = PWM_BASE + 0x0c;
 const CH0_TOP = PWM_BASE + 0x10;
@@ -113,14 +114,14 @@ describe('RPPWM', () => {
       high: boolean;
     }
 
-    /** TOP=1000, CC A=100·B=250, DIV=1로 채널 0을 켜고 A·B 핀의 변화 시각(사이클)을 기록한다. */
-    function setupChannel0(csr: number) {
+    /** TOP=1000, DIV=1로 채널 0을 켜고 A·B 핀의 변화 시각(사이클)을 기록한다. CC 기본값은 A=100·B=250이다. */
+    function setupChannel0(csr: number, ccA = CC_A, ccB = CC_B) {
       const clock = new MockClock();
       const rp2040 = new RP2040(clock);
       rp2040.writeUint32(GPIO0_CTRL, FUNCSEL_PWM);
       rp2040.writeUint32(GPIO1_CTRL, FUNCSEL_PWM);
       rp2040.writeUint32(CH0_TOP, TOP);
-      rp2040.writeUint32(CH0_CC, (CC_B << 16) | CC_A);
+      rp2040.writeUint32(CH0_CC, (ccB << 16) | ccA);
       const start = clock.nanos;
       const edgesA: Edge[] = [];
       const edgesB: Edge[] = [];
@@ -239,6 +240,86 @@ describe('RPPWM', () => {
         }
         expect(count).toBe(4);
       });
+
+      it('wrap 인터럽트와 CC 갱신은 카운터가 0에서 0으로 넘어갈 때(2002사이클째) 일어난다', () => {
+        // 데이터시트 §4.5.2.3: phase-correct에서 CC·TOP 사본은 0→0 전환 시점에 갱신된다.
+        const { rp2040, edgesA, run } = setupChannel0(CSR_PH_CORRECT);
+        run(10);
+        rp2040.writeUint32(CH0_CC, (CC_B << 16) | 300);
+        run(2001 - 10);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(0);
+        expect(rp2040.readUint32(PWM_INTR) & 1).toBe(0);
+        run(1);
+        expect(rp2040.readUint32(PWM_INTR) & 1).toBe(1);
+        run(2002);
+        // 첫 주기는 이전 CC(100)로 내려오고, 2002사이클째부터 새 CC(300)를 쓴다.
+        expect(toTuples(edgesA)).toEqual([
+          [0, true],
+          [100, false],
+          [1902, true],
+          [2302, false],
+          [3704, true],
+        ]);
+      });
+
+      it.each([
+        { name: 'CC=0이면 항상 low다', cc: 0, high: 0 },
+        { name: 'CC=TOP이면 카운터가 TOP인 두 사이클만 low다', cc: TOP, high: 2000 },
+        { name: 'CC=TOP+1이면 항상 high다', cc: TOP + 1, high: 2002 },
+        { name: 'CC>TOP+1이어도 항상 high다', cc: 0xffff, high: 2002 },
+      ])('$name', ({ cc, high }) => {
+        // 데이터시트 §4.5.2.2: 0%와 100% 출력은 토글 없이 유지된다.
+        const { edgesA, run } = setupChannel0(CSR_PH_CORRECT, cc);
+        run(4004);
+        expect(highCycles(edgesA, 2002, 4004)).toBe(high);
+        if (high === 0 || high === 2002) {
+          expect(edgesA.length).toBeLessThanOrEqual(1);
+        }
+      });
+
+      it('내려가는 중 EN을 껐다 켜도 카운터는 계속 내려간다', () => {
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        run(1500);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(501);
+        rp2040.writeUint32(CH0_CSR, CSR_PH_CORRECT);
+        rp2040.writeUint32(CH0_CSR, CSR_PH_CORRECT | CSR_EN);
+        run(1);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(500);
+      });
+
+      it('내려가는 중 DIV를 바꿔도 카운터는 계속 내려간다', () => {
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        run(1500);
+        rp2040.writeUint32(CH0_DIV, 2 << 4);
+        run(2);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(500);
+      });
+
+      it('내려가는 중 CTR을 쓰면 쓴 값에서 계속 내려간다', () => {
+        // 데이터시트는 CTR 쓰기가 방향을 바꾼다고 쓰지 않는다. 방향은 카운터 값과 별개 상태로 본다.
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        run(1500);
+        rp2040.writeUint32(CH0_CTR, 300);
+        run(1);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(299);
+      });
+
+      it('내려가는 중 PH_ADV는 카운터를 한 칸 더 내린다', () => {
+        // 데이터시트 §4.5.2.8: PH_ADV는 카운트 enable 펄스를 하나 끼워 넣는다.
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        run(1500);
+        rp2040.writeUint32(CH0_CSR, CSR_PH_CORRECT | CSR_EN | CSR_PH_ADV);
+        expect(rp2040.readUint32(CH0_CTR)).toBe(500);
+      });
+    });
+
+    it('실행 중 A_INV를 바꾸면 출력이 바로 뒤집힌다', () => {
+      const { rp2040, edgesA, run } = setupChannel0(0);
+      run(50);
+      rp2040.writeUint32(CH0_CSR, CSR_EN | CSR_A_INV);
+      expect(levelAt(edgesA, 50)).toBe(false);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      expect(levelAt(edgesA, 50)).toBe(true);
     });
 
     describe('일반 모드', () => {
