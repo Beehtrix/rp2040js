@@ -1,3 +1,5 @@
+import type { RP2040 } from '../rp2040.js';
+import type { DormantOscillator } from './clocks.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 // ROSC 레지스터 오프셋(데이터시트 표 265)
@@ -41,7 +43,9 @@ const DIV_RESET = 0xaa0 + 16;
  * FREQ_RANGE·FREQA·FREQB·DIV·PHASE는 BADWRITE를 켜지 않는다.
  * STATUS.DIV_RUNNING(bit 16)은 구현하지 않고 0으로 읽는다. SDK는 이 비트를 읽지 않는다.
  */
-export class RPROSC extends BasePeripheral implements Peripheral {
+export class RPROSC extends BasePeripheral implements Peripheral, DormantOscillator {
+  readonly kind = 'rosc';
+
   // 칩은 ROSC로 시작하므로 리셋 직후 발진 중이다. 표 272는 ENABLED가 칩 시작 중에 1이 된다고 쓴다.
   // CTRL.ENABLE 리셋값은 undef라 ENABLE(0xfab)로 가정한다.
   private ctrl = (CTRL_ENABLE_ENABLE << CTRL_ENABLE_LSB) | CTRL_FREQ_RANGE_RESET;
@@ -54,6 +58,24 @@ export class RPROSC extends BasePeripheral implements Peripheral {
   private enabled = true;
   private stable = true;
   private isDormant = false;
+
+  constructor(rp2040: RP2040, name: string) {
+    super(rp2040, name);
+    rp2040.clocks.registerOscillator(this);
+  }
+
+  get dormantActive() {
+    return this.isDormant;
+  }
+
+  /** dormant에서 깨운다. 켜져 있으면 바로 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
+  wake() {
+    this.isDormant = false;
+    if (this.enabled) {
+      this.stable = true;
+    }
+    this.dormant = WAKE_VALUE;
+  }
 
   readUint32(offset: number): number {
     switch (offset) {
@@ -131,12 +153,10 @@ export class RPROSC extends BasePeripheral implements Peripheral {
             this.status |= STATUS_BADWRITE;
             this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
           }
-          this.isDormant = false;
-          if (this.enabled) {
-            this.stable = true;
-          }
-          this.dormant = WAKE_VALUE;
+          this.wake();
         }
+        // 근원 발진기가 멈추거나 풀리면 칩의 dormant 상태가 바뀐다.
+        this.rp2040.clocks.oscillatorDormantChanged();
         break;
 
       case ROSC_DIV:

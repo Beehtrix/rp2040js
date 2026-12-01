@@ -28,15 +28,16 @@
 
 ## 클록
 
-| 용어      | 의미                                                                                                                                   | 코드                                              | 근거  |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----- |
-| 클록 트리 | 클록 주파수를 계산·캐시하고 바뀐 클록을 구독자에게 알리는 구조(`docs/design/01-clock-tree.md`).                                        | `RPClocks.frequency()`, `onChange()`, `ClockName` | §2.15 |
-| clk_ref   | 기준 클록. ROSC, XOSC, AUX(PLL_USB, GPIN0·GPIN1) 중 하나를 분주한다. 에뮬레이터는 AUX 중 PLL_USB만 계산한다. 리셋 뒤 clk_sys의 소스다. | `RPClocks.frequency('ref')`                       | §2.15 |
-| clk_sys   | 코어와 버스의 클록. 명령 실행 시간, SysTick, PWM, DMA pacing timer가 이 값을 쓴다.                                                     | `RPClocks.frequency('sys')`, `RP2040.clkSys`      | §2.15 |
-| clk_peri  | UART·SPI 같은 주변장치의 클록. 보율과 SPI 클록을 이 값으로 계산한다.                                                                   | `RPClocks.frequency('peri')`, `RP2040.clkPeri`    | §2.15 |
-| clk_adc   | ADC의 클록. 변환 시간(96주기)과 다중 변환 시작 간격 계산에 쓴다. 계산식은 `docs/design/01-clock-tree.md`의 소비자 절에 있다.           | `RPClocks.frequency('adc')`                       | §2.15 |
-| XOSC      | 외부 수정 발진기. 기본값은 12 MHz다.                                                                                                   | `RP2040.xoscFreq`, `RPXOSC`                       | §2.16 |
-| ROSC      | 칩 내부의 링 발진기. CTRL·STATUS·DORMANT는 처리하고 FREQA·FREQB·DIV는 저장만 한다. PHASE·RANDOMBIT·COUNT는 구현하지 않는다.            | `RP2040.roscFreq`, `RPROSC`                       | §2.17 |
+| 용어      | 의미                                                                                                                                                                                           | 코드                                                  | 근거    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------- |
+| 클록 트리 | 클록 주파수를 계산·캐시하고 바뀐 클록을 구독자에게 알리는 구조(`docs/design/01-clock-tree.md`).                                                                                                | `RPClocks.frequency()`, `onChange()`, `ClockName`     | §2.15   |
+| clk_ref   | 기준 클록. ROSC, XOSC, AUX(PLL_USB, GPIN0·GPIN1) 중 하나를 분주한다. 에뮬레이터는 AUX 중 PLL_USB만 계산한다. 리셋 뒤 clk_sys의 소스다.                                                         | `RPClocks.frequency('ref')`                           | §2.15   |
+| clk_sys   | 코어와 버스의 클록. 명령 실행 시간, SysTick, PWM, DMA pacing timer가 이 값을 쓴다.                                                                                                             | `RPClocks.frequency('sys')`, `RP2040.clkSys`          | §2.15   |
+| clk_peri  | UART·SPI 같은 주변장치의 클록. 보율과 SPI 클록을 이 값으로 계산한다.                                                                                                                           | `RPClocks.frequency('peri')`, `RP2040.clkPeri`        | §2.15   |
+| clk_adc   | ADC의 클록. 변환 시간(96주기)과 다중 변환 시작 간격 계산에 쓴다. 계산식은 `docs/design/01-clock-tree.md`의 소비자 절에 있다.                                                                   | `RPClocks.frequency('adc')`                           | §2.15   |
+| XOSC      | 외부 수정 발진기. 기본값은 12 MHz다.                                                                                                                                                           | `RP2040.xoscFreq`, `RPXOSC`                           | §2.16   |
+| ROSC      | 칩 내부의 링 발진기. CTRL·STATUS·DORMANT는 처리하고 FREQA·FREQB·DIV는 저장만 한다. PHASE·RANDOMBIT·COUNT는 구현하지 않는다.                                                                    | `RP2040.roscFreq`, `RPROSC`                           | §2.17   |
+| dormant   | clk_sys 근원 발진기가 DORMANT=coma를 받아 칩 전체가 멈춘 상태. core는 명령을 실행하지 않고 시계가 진행하지 않는다. IO_BANK0 dormant_wake INTS로만 깨어난다. WFI 대기(`core.waiting`)와 다르다. | `core.dormant`, `RPClocks.oscillatorDormantChanged()` | §2.11.3 |
 
 ## 주변장치
 

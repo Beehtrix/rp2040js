@@ -24,6 +24,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
     super(rp2040, name);
     this.dormantWakeEnable = new Uint8Array(rp2040.gpio.length);
     this.dormantWakeForce = new Uint8Array(rp2040.gpio.length);
+    rp2040.clocks.registerDormantWakeSource(() => this.dormantWakeRequested);
   }
 
   getPinFromOffset(offset: number) {
@@ -153,6 +154,8 @@ export class RPIO extends BasePeripheral implements Peripheral {
             break;
         }
       }
+      // dormant 중에 디버거가 INTE·INTF를 써서 깨우기 조건이 충족될 수 있다.
+      this.rp2040.clocks.checkDormantWake();
       return;
     }
 

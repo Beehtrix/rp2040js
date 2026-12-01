@@ -1,3 +1,5 @@
+import type { RP2040 } from '../rp2040.js';
+import type { DormantOscillator } from './clocks.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 // XOSC register offsets
@@ -34,7 +36,9 @@ const WAKE_VALUE = 0x77616b65; // "wake" in ASCII
 const STARTUP_X4 = 0x00100000; // bit 20
 const STARTUP_DELAY_BITS = 0x00003fff;
 
-export class RPXOSC extends BasePeripheral implements Peripheral {
+export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscillator {
+  readonly kind = 'xosc';
+
   private ctrl = 0;
   private status = 0;
   // 표 262: 전원을 켜면 WAKE로 초기화된다.
@@ -44,6 +48,24 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
   private enabled = false;
   private stable = false;
   private isDormant = false;
+
+  constructor(rp2040: RP2040, name: string) {
+    super(rp2040, name);
+    rp2040.clocks.registerOscillator(this);
+  }
+
+  get dormantActive() {
+    return this.isDormant;
+  }
+
+  /** dormant에서 깨운다. 켜져 있으면 바로 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
+  wake() {
+    this.isDormant = false;
+    if (this.enabled) {
+      this.stable = true;
+    }
+    this.dormant = WAKE_VALUE;
+  }
 
   readUint32(offset: number): number {
     switch (offset) {
@@ -141,12 +163,10 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
             this.status |= STATUS_BADWRITE;
             this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
           }
-          this.isDormant = false;
-          if (this.enabled) {
-            this.stable = true;
-          }
-          this.dormant = WAKE_VALUE;
+          this.wake();
         }
+        // 근원 발진기가 멈추거나 풀리면 칩의 dormant 상태가 바뀐다.
+        this.rp2040.clocks.oscillatorDormantChanged();
         break;
 
       case XOSC_STARTUP:

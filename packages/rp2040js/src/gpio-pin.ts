@@ -228,6 +228,10 @@ export class GPIOPin {
     if (this.irqValue !== prevIrqValue) {
       this.rp2040.updateIOInterrupt();
     }
+    // dormant 중에는 입력 변화가 칩을 깨울 수 있다(§2.11.3).
+    if (this.rp2040.core.dormant) {
+      this.rp2040.clocks.checkDormantWake();
+    }
     if (this.functionSelect === FUNCTION_PWM) {
       this.rp2040.pwm.gpioOnInput(this.index);
     }

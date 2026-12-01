@@ -15,6 +15,7 @@
 - `onChange()`는 해제 함수(`() => boolean`)를 돌려준다. 동작은 "구독" 절에 있다.
 - `refFreq`·`sysFreq`·`periFreq`·`adcFreq` getter는 레지스터로 매번 계산한 값이다. 캐시하지 않고 0 Hz도 그대로 돌려준다. 소비자는 `frequency()`를 쓴다.
 - `oscillatorChanged()`는 `RP2040`의 발진기 setter가 부르는 내부 훅이다.
+- `registerOscillator()`·`registerDormantWakeSource()`·`oscillatorDormantChanged()`·`checkDormantWake()`·`sysOscillator`도 내부용이다. 아래 "dormant" 절이 소유와 호출 순서를 설명한다.
 
 호환 API는 위 API에 위임한다.
 
@@ -112,3 +113,20 @@
   - 변환이 끝나는 96주기째에 온 트리거는 받는다고 가정한다. 데이터시트는 이 경계를 정하지 않고 "generally n will be >= 96"이라고만 쓴다. 하드웨어가 이 트리거를 무시하면 `DIV` 주기 48은 3 µs(48 MHz), 96은 192주기 간격이 된다.
   - FRAC의 INT+1·INT+2 교대는 평균 주기로 대신한다. `DIV` 주기가 96 이상이거나 FRAC이 0이면 하드웨어 평균과 같다. 96 미만이고 FRAC이 0이 아니면 간격이 하드웨어보다 최대 약 2배 길 수 있다. 예: INT 94·FRAC 255는 약 192주기, 하드웨어 모델은 약 96.4주기다.
 - 읽는 소비자는 사용 시점의 값을 쓴다. 이미 예약한 DMA TREQ 알람과 ADC 변환 완료·다음 변환 알람은 클록이 바뀌어도 이전 간격을 유지한다.
+
+## dormant
+
+`core.dormant`는 chip dormant 상태(데이터시트 §2.11.3)다. `RPClocks`만 바꾸고, 다른 모듈은 읽기만 한다. WFI 대기(`core.waiting`)와 별개이며 인터럽트로 풀리지 않는다.
+
+| 소비자                  | 동작                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `RP2040.step()`         | dormant이면 명령을 실행하지 않는다.                                             |
+| `Simulator.execute()`   | 실행 루프를 끝내고 `setTimeout(0)`으로만 기다린다. 가상 시계를 진행하지 않는다. |
+| `GPIOPin.setInputValue` | 입력을 반영한 뒤 `checkDormantWake()`를 부른다.                                 |
+
+- 진입: 발진기(`RPXOSC`·`RPROSC`)가 `DORMANT`에 쓴 뒤 `oscillatorDormantChanged()`를 부른다. `sysOscillator`(clk_sys 근원 발진기)가 dormant이면 `core.dormant`를 켠다. 진입 시점에 깨우기 조건이 이미 충족돼 있으면 바로 깬다.
+- 근원 판정: clk_sys가 clk_ref이면 clk_ref의 근원(ROSC·XOSC·AUX의 PLL_USB)을 따른다. clk_sys가 AUX이면 AUXSRC를 따른다. PLL은 XOSC에서 나오므로 xosc로 본다. GPIN은 발진기가 없어 멈추지 않는다.
+- 깨우기: IO_BANK0의 dormant_wake INTS가 하나라도 켜지면 dormant인 발진기를 모두 깨운다. INTE·INTF 쓰기와 입력 변화에서 `checkDormantWake()`를 부른다. IO_BANK0은 `registerDormantWakeSource()`로 판정 함수를 등록한다.
+- 근원 변경: `CLK_REF_CTRL`·`CLK_SYS_CTRL`을 쓰면 `update()`보다 먼저 `oscillatorDormantChanged()`를 불러 정지 여부를 다시 판단한다.
+- 가정: 데이터시트는 "DORMANT does not halt PLLs"라고 쓴다. 에뮬레이터는 PLL이 XOSC에서 나오므로 XOSC가 dormant이면 PLL 근원도 멈춘 것으로 본다. SDK는 PLL을 끈 뒤에 dormant에 들어가므로 준수 펌웨어에는 영향이 없다.
+- 한계: 정지 중에는 DMA와 PIO도 진행하지 않는다. `RP2040.reset()`은 `core.dormant`를 지우지 않는다.

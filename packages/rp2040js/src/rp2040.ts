@@ -309,6 +309,10 @@ export class RP2040 {
   }
 
   step() {
+    // dormant 중에는 클록이 멈춰 있다. 명령을 실행하지 않는다.
+    if (this.core.dormant) {
+      return;
+    }
     this.core.executeInstruction();
   }
 }

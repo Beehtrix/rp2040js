@@ -101,6 +101,21 @@ function clockDivisor(div: number) {
   return int ? int + (div & CLK_DIV_FRAC_MASK) / 256 : 0x10000;
 }
 
+/**
+ * dormant 상태가 될 수 있는 발진기(XOSC·ROSC). RPClocks가 근원 발진기 판정과 깨우기에 쓴다.
+ * 공개 진입점(`index.ts`)에는 내보내지 않는다.
+ */
+export interface DormantOscillator {
+  /** clk_sys 근원 판정에 쓰는 발진기 종류 */
+  readonly kind: 'xosc' | 'rosc';
+
+  /** DORMANT에 coma를 써서 발진이 멈춘 상태인지 */
+  readonly dormantActive: boolean;
+
+  /** 깨운다. 발진기가 켜져 있으면 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
+  wake(): void;
+}
+
 export class RPClocks extends BasePeripheral implements Peripheral {
   gpout0Ctrl = 0;
   gpout0Div = 0x100;
@@ -131,6 +146,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     peri: new Set(),
     adc: new Set(),
   };
+  // chip dormant 조정에 참여하는 발진기와 깨우기 요청 판정(IO_BANK0 dormant_wake). 각자 생성자에서 등록한다.
+  private readonly dormantOscillators: DormantOscillator[] = [];
+  private dormantWakeRequested: () => boolean = () => false;
   // update()가 한 번이라도 돌았는지. 그 전에는 발진기 주파수를 바꿔도 다시 계산하지 않는다.
   private updated = false;
 
@@ -216,6 +234,86 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     if (this.updated) {
       this.update();
     }
+  }
+
+  /** 내부용. 발진기가 chip dormant 조정에 참여하려고 등록한다. */
+  registerOscillator(oscillator: DormantOscillator) {
+    this.dormantOscillators.push(oscillator);
+  }
+
+  /** 내부용. IO_BANK0이 dormant_wake 요청(INTS가 0이 아님) 판정을 등록한다. */
+  registerDormantWakeSource(requested: () => boolean) {
+    this.dormantWakeRequested = requested;
+  }
+
+  /**
+   * clk_sys의 근원 발진기. PLL은 XOSC에서 나오므로 xosc다. GPIN0·GPIN1은 발진기가 아니라 null이다.
+   * 근원이 멈추면 칩이 멈춘다(§2.11.3).
+   */
+  get sysOscillator(): DormantOscillator['kind'] | null {
+    if ((this.sysCtrl & CLK_SYS_CTRL_SRC_MASK) === CLK_SYS_CTRL_SRC_REF) {
+      switch (this.refCtrl & CLK_REF_CTRL_SRC_MASK) {
+        case CLK_REF_CTRL_SRC_ROSC:
+          return 'rosc';
+        case CLK_REF_CTRL_SRC_XOSC:
+          return 'xosc';
+        case CLK_REF_CTRL_SRC_AUX: {
+          const auxsrc = (this.refCtrl >>> CLK_REF_CTRL_AUXSRC_SHIFT) & CLK_REF_CTRL_AUXSRC_MASK;
+          return auxsrc === CLK_REF_CTRL_AUXSRC_PLL_USB ? 'xosc' : null;
+        }
+        default:
+          return null;
+      }
+    }
+    const auxsrc = (this.sysCtrl >>> CLK_SYS_CTRL_AUXSRC_SHIFT) & CLK_SYS_CTRL_AUXSRC_MASK;
+    switch (auxsrc) {
+      case CLK_SYS_CTRL_AUXSRC_PLL_SYS:
+      case CLK_SYS_CTRL_AUXSRC_PLL_USB:
+      case CLK_SYS_CTRL_AUXSRC_XOSC:
+        return 'xosc';
+      case CLK_SYS_CTRL_AUXSRC_ROSC:
+        return 'rosc';
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * 내부용. 발진기의 DORMANT 쓰기 뒤에 부른다.
+   * - clk_sys 근원 발진기가 dormant가 되면 칩이 dormant에 들어간다. 이미 깨우기 조건이 충족돼 있으면 바로 깨어난다.
+   * - 근원 발진기가 dormant가 아니게 되면(디버거가 wake를 쓴 경우 등) 칩이 깨어난다.
+   * - CLK_REF_CTRL·CLK_SYS_CTRL을 써서 근원이 바뀔 때도 부른다.
+   */
+  oscillatorDormantChanged() {
+    const { core } = this.rp2040;
+    const source = this.sysOscillator;
+    const sourceDormant = this.dormantOscillators.some(
+      (oscillator) => oscillator.kind === source && oscillator.dormantActive,
+    );
+    if (core.dormant) {
+      if (!sourceDormant) {
+        core.dormant = false;
+      }
+    } else if (sourceDormant) {
+      core.dormant = true;
+      this.checkDormantWake();
+    }
+  }
+
+  /** 내부용. dormant 중에 dormant_wake 요청이 있으면 dormant인 발진기를 모두 깨우고 칩을 깨운다. */
+  checkDormantWake() {
+    const { core } = this.rp2040;
+    if (!core.dormant || !this.dormantWakeRequested()) {
+      return;
+    }
+    // 가정: dormant인 발진기를 모두 깨운다. §2.11.3은 "발진기 하나를 다시 시작한다"고만 쓴다.
+    // 가정: startup 지연 없이 STABLE로 둔다. dormant 중에는 시계가 멈춰 있어 지연을 관찰할 수 없다.
+    for (const oscillator of this.dormantOscillators) {
+      if (oscillator.dormantActive) {
+        oscillator.wake();
+      }
+    }
+    core.dormant = false;
   }
 
   /** clk_ref frequency, in Hz. GPIN0/GPIN1 are not modelled and yield 0. */
@@ -414,6 +512,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_REF_CTRL:
         this.refCtrl = value;
+        // 근원 발진기가 바뀌면 dormant 상태도 다시 판단한다.
+        this.oscillatorDormantChanged();
         this.update();
         break;
       case CLK_REF_DIV:
@@ -422,6 +522,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_SYS_CTRL:
         this.sysCtrl = value;
+        // 근원 발진기가 바뀌면 dormant 상태도 다시 판단한다.
+        this.oscillatorDormantChanged();
         this.update();
         break;
       case CLK_SYS_DIV:
