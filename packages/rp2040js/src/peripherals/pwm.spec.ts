@@ -11,6 +11,7 @@ const CH0_CC = PWM_BASE + 0x0c;
 const CH0_TOP = PWM_BASE + 0x10;
 const CH1_CSR = PWM_BASE + 0x14;
 const CH1_TOP = PWM_BASE + 0x24;
+const PWM_EN = PWM_BASE + 0xa0;
 const PWM_INTR = PWM_BASE + 0xa4;
 
 const ATOMIC_XOR = 0x1000;
@@ -547,6 +548,62 @@ describe('RPPWM', () => {
         pulse(); // 카운터 1: 새 CC=1이라 low
         expect(outputA()).toBe(false);
       });
+    });
+  });
+
+  describe('EN 레지스터(0xa0)', () => {
+    // 데이터시트 §4.5.3 Table 543: bit n이 채널 n의 EN이다.
+    // 채널마다 물리 EN 비트는 하나뿐이라 CHn_CSR.EN과 같은 값이다.
+    it('CHn_CSR로 켠 채널이 EN 읽기에 나온다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b1);
+      rp2040.writeUint32(CH1_CSR, CSR_EN);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b11);
+    });
+
+    it('EN 레지스터로 켠 채널의 CHn_CSR.EN이 켜지고 EN 읽기에도 나온다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(PWM_EN, 0b101);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b101);
+      expect(rp2040.readUint32(CH0_CSR) & CSR_EN).toEqual(CSR_EN);
+      expect(rp2040.readUint32(CH1_CSR) & CSR_EN).toEqual(0);
+      expect(rp2040.readUint32(PWM_BASE + 0x14 * 2) & CSR_EN).toEqual(CSR_EN);
+    });
+
+    it('원자적 SET으로 한 채널을 켜도 이미 켜진 채널이 유지된다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(PWM_EN | ATOMIC_SET, 1 << 2);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b101);
+      expect(rp2040.readUint32(CH0_CSR) & CSR_EN).toEqual(CSR_EN);
+    });
+
+    it('원자적 CLR은 지정한 채널만 끈다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(PWM_EN, 0b111);
+      rp2040.writeUint32(PWM_EN | ATOMIC_CLEAR, 1 << 1);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b101);
+    });
+
+    it('원자적 XOR은 지정한 채널만 뒤집는다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(PWM_EN, 0b011);
+      rp2040.writeUint32(PWM_EN | ATOMIC_XOR, 0b110);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b101);
+    });
+
+    it('EN으로 켠 채널은 실제로 카운트한다', () => {
+      const CH1_CTR = PWM_BASE + 0x1c;
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(PWM_EN | ATOMIC_SET, 1 << 1);
+      rp2040.writeUint32(CH0_CTR, 0);
+      rp2040.writeUint32(CH1_CTR, 0);
+      clock.tick(800);
+      expect(rp2040.readUint32(CH0_CTR)).toBeGreaterThan(0);
+      expect(rp2040.readUint32(CH1_CTR)).toBeGreaterThan(0);
     });
   });
 

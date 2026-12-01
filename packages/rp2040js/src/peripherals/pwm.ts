@@ -330,6 +330,11 @@ class PWMChannel {
       (divMode === PWMDivMode.FreeRunning || (divMode === PWMDivMode.BGated && this.gpioBValue));
   }
 
+  /** CSR.EN과 같은 물리 비트다. EN 레지스터(0xa0)의 읽기와 원자적 SET·CLR·XOR이 이 값을 쓴다. */
+  get en() {
+    return this.csr & CSR_EN;
+  }
+
   set en(value: number) {
     if (value && !(this.csr & CSR_EN)) {
       this.updateDoubleBuffered();
