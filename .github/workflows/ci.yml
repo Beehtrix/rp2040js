@@ -38,3 +38,5 @@ jobs:
       - run: pnpm verify
         env:
           TURBO_FORCE: 'true'
+
+      - run: pnpm check:package
