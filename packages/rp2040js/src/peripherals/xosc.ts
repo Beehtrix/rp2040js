@@ -96,7 +96,7 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
           this.stable = false;
         } else {
           // 표 260: 잘못된 ENABLE은 발진기를 켠다. 0도 열거되지 않은 값이라 잘못된 값이다.
-          // 가정: 켜는 방식은 ENABLE 값과 같다(dormant 중에는 ENABLED·STABLE을 켜지 않는 기존 동작).
+          // 가정: 잘못된 ENABLE이 켜는 방식은 0xfab 쓰기와 같다.
           // 가정: 저장 값은 쓴 값 그대로다. 표에 이전 값 유지가 없다.
           if (enableValue !== CTRL_ENABLE_ENABLE) {
             this.status |= STATUS_BADWRITE;
@@ -108,8 +108,11 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
               this.warn(message);
             }
           }
+          // 가정: dormant 중에도 enabled를 켠다. 표 261의 ENABLED는 "enabled but not necessarily running
+          // and stable"이다. 표 262·§2.16.5는 발진을 멈춘다고만 쓰고 ENABLED 값은 말하지 않는다.
+          // dormant 중에는 STABLE만 켜지 않고 WAKE에서 켠다.
+          this.enabled = true;
           if (!this.isDormant) {
-            this.enabled = true;
             // For simplicity, become stable immediately
             // In real hardware, this would take time based on STARTUP register
             this.stable = true;

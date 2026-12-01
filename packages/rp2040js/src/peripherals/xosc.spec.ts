@@ -183,12 +183,66 @@ describe('RPXOSC: CTRL.ENABLE 잘못된 값', () => {
     expect(readStable(rp2040)).toEqual(1);
   });
 
-  it('dormant 중에는 잘못된 ENABLE도 STABLE을 켜지 않는다', () => {
-    const rp2040 = new RP2040(new MockClock());
+  // 표 261: ENABLED는 "enabled but not necessarily running and stable"이다.
+  // 가정: dormant 중에도 ENABLED는 enabled 그대로 읽는다. dormant 중 0이 된다는 문장이 없다.
+  it.each([
+    { name: 'ENABLE(0xfab)', enable: 0xfab, release: DORMANT_WAKE, badWrite: 0 },
+    {
+      name: '잘못된 ENABLE(0x123)',
+      enable: 0x123,
+      release: DORMANT_WAKE,
+      badWrite: STATUS_BADWRITE,
+    },
+    {
+      name: '잘못된 ENABLE(0x000)',
+      enable: 0x000,
+      release: DORMANT_WAKE,
+      badWrite: STATUS_BADWRITE,
+    },
+    {
+      name: 'ENABLE(0xfab) 뒤 잘못된 DORMANT(0)',
+      enable: 0xfab,
+      release: 0,
+      badWrite: STATUS_BADWRITE,
+    },
+  ])(
+    'dormant 중 $name 쓰기는 ENABLED만 켜고 WAKE 처리에서 STABLE이 켜진다',
+    ({ enable, release, badWrite }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(DORMANT, DORMANT_COMA);
+      rp2040.writeUint32(CTRL, (enable << 12) | FREQ_RANGE_1_15MHZ);
+      expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+      expect(readStable(rp2040)).toEqual(0);
+
+      rp2040.writeUint32(DORMANT, release);
+      expect(readBadWrite(rp2040)).toEqual(badWrite);
+      expect(readStable(rp2040)).toEqual(1);
+    },
+  );
+
+  it('dormant 중 DISABLE 쓰기는 ENABLED를 끄고 dormant를 유지하며 WAKE에서도 STABLE이 켜지지 않는다', () => {
+    const rp2040 = setupValidCtrl();
     rp2040.writeUint32(DORMANT, DORMANT_COMA);
-    rp2040.writeUint32(CTRL, (0x123 << 12) | FREQ_RANGE_1_15MHZ);
-    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | FREQ_RANGE_1_15MHZ);
+    expect(readEnabled(rp2040)).toEqual(0);
     expect(readStable(rp2040)).toEqual(0);
+
+    // DISABLE이 dormant를 풀었다면 이 쓰기가 STABLE을 켠다.
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(readEnabled(rp2040)).toEqual(STATUS_ENABLED);
+    expect(readStable(rp2040)).toEqual(0);
+
+    rp2040.writeUint32(DORMANT, DORMANT_WAKE);
+    expect(readStable(rp2040)).toEqual(1);
+  });
+
+  it('잘못된 FREQ_RANGE와 DISABLE을 함께 쓰면 BADWRITE를 켜고 발진기를 끄며 FREQ_RANGE는 이전 값을 유지한다', () => {
+    const rp2040 = setupValidCtrl();
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | 0xaa4);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readEnabled(rp2040)).toEqual(0);
+    expect(readStable(rp2040)).toEqual(0);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_DISABLE | FREQ_RANGE_1_15MHZ);
   });
 
   // 원문에 없는 가정이다. 실물에서 첫 쓰기의 ENABLE 0이 BADWRITE를 켜는지 확인하지 못했다.
@@ -234,6 +288,14 @@ describe('RPXOSC: DORMANT', () => {
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
     expect(readStable(rp2040)).toEqual(1);
     expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
+  });
+
+  it('발진기가 꺼진 상태에서 잘못된 DORMANT를 쓰면 BADWRITE만 켜고 STABLE은 켜지지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DORMANT, 0);
+    expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
+    expect(readStable(rp2040)).toEqual(0);
+    expect(readEnabled(rp2040)).toEqual(0);
   });
 
   it('유효한 DORMANT 쓰기는 BADWRITE를 켜지 않고 STABLE 전이를 유지한다', () => {
