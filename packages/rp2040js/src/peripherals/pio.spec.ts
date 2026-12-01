@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../../test-utils/test-driver.js';
+import { RP2040 } from '../rp2040.js';
 import {
   PIO_COND_ALWAYS,
   PIO_COND_NOTEMPTYOSR,
@@ -38,6 +39,7 @@ import {
   pioSET,
   pioWAIT,
 } from '../utils/pio-assembler.js';
+import { DREQChannel } from './dma.js';
 
 const CTRL = 0x50200000;
 const FSTAT = 0x50200004;
@@ -99,6 +101,8 @@ const EXECCTRL_STATUS_N_SHIFT = 0;
 
 // FDEBUG bits
 const FDEBUG_TXSTALL = 1 << 24;
+const FDEBUG_TXOVER = 1 << 16;
+const FDEBUG_RXUNDER = 1 << 8;
 
 const DBG_PADOUT = 0x5020003c;
 
@@ -666,9 +670,16 @@ describe('PIO', () => {
       expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(
         FSTAT_TXFULL | FSTAT_RXFULL | FSTAT_RXEMPTY,
       );
-      // RX가 없으므로 PUSH는 멈춘다
-      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      // RX가 0칸이므로 blocking PUSH는 멈춘다(§3.5.3). pioPUSH의 두 번째 인자 true가 Block 비트다.
+      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, true));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
       expect((await cpu.readUint32(FLEVEL)) & RX0_LEVEL_MASK).toEqual(0);
+      // 0칸 RX를 읽으면 빈 FIFO 읽기와 같이 RXUNDER를 세운다
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      await cpu.readUint32(RXF0);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXUNDER).toEqual(FDEBUG_RXUNDER);
     });
 
     it('FJOIN_RX를 켜면 RX FIFO가 8칸이 되고 TX FIFO는 FULL이면서 EMPTY가 된다 (표 392, §3.5.3)', async () => {
@@ -681,9 +692,16 @@ describe('PIO', () => {
       expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(
         FSTAT_RXFULL | FSTAT_TXFULL | FSTAT_TXEMPTY,
       );
-      // TX가 없으므로 쓴 값이 들어가지 않는다
+      // TX가 0칸이므로 쓴 값은 가득 찬 FIFO 쓰기와 같이 버려지고 TXOVER를 세운다
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
       await cpu.writeUint32(TXF0, 1);
       expect((await cpu.readUint32(FLEVEL)) & TX0_LEVEL_MASK).toEqual(0);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXOVER).toEqual(FDEBUG_TXOVER);
+      // blocking PULL은 멈춘다
+      await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
     });
 
     it('두 비트를 모두 켜면 두 FIFO 모두 쓸 수 없다 (§3.5.3)', async () => {
@@ -695,22 +713,25 @@ describe('PIO', () => {
       expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(SM0_FSTAT_MASK);
     });
 
-    it('FJOIN 비트가 바뀌면 두 FIFO를 비우고, 같은 값을 다시 쓰면 비우지 않는다 (§3.5.3)', async () => {
+    it('FJOIN 비트가 바뀌면 두 FIFO를 비우고, FJOIN 밖의 비트만 바뀌면 비우지 않는다 (표 392)', async () => {
       await resetStateMachines();
       await cpu.writeUint32(TXF0, 1);
       await cpu.writeUint32(TXF0, 2);
       await pushRx(3);
       expect(await cpu.readUint32(FLEVEL)).toEqual((2 << TX0_SHIFT) | (3 << RX0_SHIFT));
 
-      // 비트가 그대로면 FIFO 내용을 유지한다
+      // FJOIN 비트가 그대로면 같은 값이든 다른 필드가 바뀌든 FIFO 내용을 유지한다
       await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(await cpu.readUint32(FLEVEL)).toEqual((2 << TX0_SHIFT) | (3 << RX0_SHIFT));
+      await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR);
       expect(await cpu.readUint32(FLEVEL)).toEqual((2 << TX0_SHIFT) | (3 << RX0_SHIFT));
 
       await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
       expect(await cpu.readUint32(FLEVEL)).toEqual(0);
     });
 
-    it('FJOIN_TX에서 FJOIN_TX|FJOIN_RX로 바꿔도 FIFO를 비운다 (깊이가 같아도)', async () => {
+    // 두 비트가 모두 켜졌을 때 TX를 우선하는 구현은 이 전환에서 TX 깊이가 8로 같아 비우지 않는다.
+    it('FJOIN_TX에서 FJOIN_TX|FJOIN_RX를 거쳐 돌아오면 이전 TX 항목이 남지 않는다', async () => {
       await resetStateMachines();
       await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
       for (let i = 1; i <= 5; i++) {
@@ -742,6 +763,35 @@ describe('PIO', () => {
         INTR_SM0_TXNFULL,
       );
       expect((await cpu.readUint32(NVIC_ISPR)) & PIO_IRQ0).toEqual(PIO_IRQ0);
+    });
+
+    // DMA DREQ는 레지스터로 읽을 수 없어 테스트 드라이버 대신 RP2040 인스턴스를 직접 쓴다.
+    it('FJOIN 변경 직후 DMA DREQ가 새 FIFO 상태를 반영한다', () => {
+      const rp2040 = new RP2040();
+      const { dreq } = rp2040.dma;
+      const dreqTx = () => !!dreq[DREQChannel.DREQ_PIO0_TX0];
+      const dreqRx = () => !!dreq[DREQChannel.DREQ_PIO0_RX0];
+      for (let i = 1; i <= 4; i++) {
+        rp2040.writeUint32(TXF0, i);
+      }
+      expect(dreqTx()).toBe(false);
+
+      // TX가 8칸이 되고 비워지므로 TX DREQ가 켜진다
+      rp2040.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(dreqTx()).toBe(true);
+      expect(dreqRx()).toBe(false);
+
+      // RX만 합치면 TX는 0칸(가득 참)이므로 TX DREQ가 꺼진다
+      rp2040.writeUint32(SM0_SHIFTCTRL, FJOIN_RX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(dreqTx()).toBe(false);
+      rp2040.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      expect(dreqRx()).toBe(true);
+
+      // FJOIN 해제로 RX를 비우면 RX DREQ가 꺼진다
+      rp2040.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(dreqRx()).toBe(false);
+      expect(dreqTx()).toBe(true);
+      rp2040.pio[0].stop();
     });
   });
 });
