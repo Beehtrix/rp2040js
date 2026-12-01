@@ -11,14 +11,14 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
-    "minimist": "^1.2.7",
+    "minimist": "1.2.8",
     "rp2040js": "workspace:*",
-    "uf2": "^1.0.0"
+    "uf2": "2.0.0"
   },
   "devDependencies": {
-    "@types/minimist": "^1.2.2",
-    "@types/node": "^20",
-    "tsx": "^4.19.3",
-    "typescript": "^5.7.3"
+    "@types/minimist": "1.2.5",
+    "@types/node": "22.19.11",
+    "tsx": "4.23.15",
+    "typescript": "5.7.3"
   }
 }

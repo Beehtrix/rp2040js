@@ -34,5 +34,8 @@
     ],
     "**/*.{json,md,yml,yaml}": "oxfmt --no-error-on-unmatched-pattern"
   },
+  "engines": {
+    "node": ">= 22.22.1"
+  },
   "packageManager": "pnpm@12.15.0"
 }
