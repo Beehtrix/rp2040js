@@ -186,6 +186,7 @@ describe('UART', () => {
     const UARTDR = 0x00;
     const UARTRSR = 0x04;
     const UARTFR = 0x18;
+    const UARTIFLS = 0x34;
     const UARTRIS = 0x3c;
     const UARTICR = 0x44;
     const UART0_BASE = 0x40034000;
@@ -333,17 +334,21 @@ describe('UART', () => {
     describe('TX 인터럽트', () => {
       it('TXINTR는 TX FIFO가 절반(16단)을 넘으면 꺼지고 절반 이하로 내려오면 켜진다', () => {
         const { clock, uart } = createUart();
-        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
 
-        // 첫 바이트는 시프트 레지스터로 가므로 18번째 쓰기에 FIFO가 17단이 된다.
-        for (let i = 0; i < 17; i++) {
+        // 첫 바이트는 시프트 레지스터로 가므로 18번 쓰면 FIFO가 17단이다.
+        for (let i = 0; i < 18; i++) {
           uart.writeUint32(UARTDR, i);
         }
-        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
-        uart.writeUint32(UARTDR, 17);
         expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
 
         clock.advance(FRAME_8N1_US); // FIFO가 16단이 된다.
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
+
+        uart.writeUint32(UARTDR, 18); // FIFO가 다시 17단이 된다.
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
+
+        clock.advance(FRAME_8N1_US);
         expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
       });
 
@@ -370,6 +375,42 @@ describe('UART', () => {
         uart.writeUint32(UARTDR, 2);
         expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
         clock.advance(FRAME_8N1_US);
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
+      });
+
+      it('리셋 뒤 TX FIFO가 기준을 넘지 않으면 TXINTR는 켜지지 않는다', () => {
+        // 데이터시트 §4.2.6.3 Note: TXINTR는 기준을 가로지를 때 켜진다.
+        // 데이터를 쓰기 전에 UART와 인터럽트를 켜면 인터럽트는 켜지지 않는다. 표 457 TXRIS 리셋값도 0이다.
+        const { clock, uart } = createUart();
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
+        for (let i = 0; i < 3; i++) {
+          uart.writeUint32(UARTDR, i);
+        }
+        clock.advance(4 * FRAME_8N1_US);
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
+      });
+
+      it('FIFO를 끄면 쓴 문자가 holding register를 떠날 때 TXINTR가 켜진다', () => {
+        // 데이터시트 §4.2.6.3 Note: 쓴 데이터가 1칸 위치를 떠나 비어야 켜진다.
+        const { uart } = createUart(LCRH_NOFIFO_8N1);
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
+        uart.writeUint32(UARTDR, 1);
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
+      });
+
+      it('UARTIFLS의 TXIFLSEL이 TX 인터럽트 기준을 정한다', () => {
+        // 데이터시트 표 455: 리셋값은 RXIFLSEL=0b010, TXIFLSEL=0b010이다. TXIFLSEL=0b000은 1/8(4단) 이하다.
+        const { clock, uart } = createUart();
+        expect(uart.readUint32(UARTIFLS)).toEqual(0x12);
+        uart.writeUint32(UARTIFLS, 0x10);
+        expect(uart.readUint32(UARTIFLS)).toEqual(0x10);
+
+        // 첫 바이트는 시프트 레지스터로 가므로 6번 쓰면 FIFO가 5단이다.
+        for (let i = 0; i < 6; i++) {
+          uart.writeUint32(UARTDR, i);
+        }
+        expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(0);
+        clock.advance(FRAME_8N1_US); // FIFO가 4단이 된다.
         expect(uart.readUint32(UARTRIS) & RIS_TXINTR).toEqual(RIS_TXINTR);
       });
     });
@@ -489,6 +530,7 @@ describe('UART', () => {
       it('RP2040.reset()이 UART 레지스터, FIFO, 전송 중인 프레임, DREQ를 초기화한다', () => {
         const { clock, rp2040, uart, sent } = createUart();
         uart.writeUint32(UARTDMACR, RXDMAE | TXDMAE);
+        uart.writeUint32(UARTIFLS, 0);
         uart.feedByte(0x41);
         uart.writeUint32(UARTDR, 0x42);
         uart.writeUint32(UARTDR, 0x43);
@@ -504,6 +546,8 @@ describe('UART', () => {
         expect(uart.readUint32(OFFSET_UARTLCR_H)).toEqual(0);
         expect(uart.readUint32(UARTDMACR)).toEqual(0);
         expect(uart.readUint32(UARTFR)).toEqual(FR_TXFE | FR_RXFE);
+        expect(uart.readUint32(UARTRIS)).toEqual(0);
+        expect(uart.readUint32(UARTIFLS)).toEqual(0x12);
 
         clock.advance(2 * FRAME_8N1_US);
         expect(sent).toEqual([]);

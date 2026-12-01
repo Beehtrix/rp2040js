@@ -11,6 +11,7 @@ const UARTIBRD = 0x24;
 const UARTFBRD = 0x28;
 const UARTLCR_H = 0x2c;
 const UARTCR = 0x30;
+const UARTIFLS = 0x34;
 const UARTIMSC = 0x38;
 const UARTIRIS = 0x3c;
 const UARTIMIS = 0x40;
@@ -61,8 +62,14 @@ const DR_OE = 1 << 11;
 
 // 데이터시트 §4.2.2.4, §4.2.2.5: TX·RX FIFO는 각각 32칸이다. FEN=0이면 1칸이다.
 const FIFO_DEPTH = 32;
-// UARTIFLS의 리셋값(TXIFLSEL=0b010)이 정하는 TX 인터럽트 기준이다. FIFO의 절반이다.
-const TX_INTERRUPT_LEVEL = FIFO_DEPTH / 2;
+
+// UARTIFLS(데이터시트 표 455). 리셋값은 RXIFLSEL=0b010, TXIFLSEL=0b010이다.
+const IFLS_RESET = 0x12;
+const IFLS_MASK = 0x3f;
+const TXIFLSEL_MASK = 0x7;
+// TXIFLSEL별 TX 인터럽트 기준(FIFO 칸 수 이하). 1/8, 1/4, 1/2, 3/4, 7/8이다.
+// 0b101~0b111은 reserved라 7/8로 둔다.
+const TX_INTERRUPT_LEVELS = [4, 8, 16, 24, 28];
 
 export interface IUARTDMAChannels {
   rx: DREQChannel;
@@ -76,9 +83,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
   private rxFIFO = new FIFO(FIFO_DEPTH);
   private txFIFO = new FIFO(FIFO_DEPTH);
   private interruptMask = 0;
-  // 리셋 직후 TX FIFO가 비어 있으므로 TXINTR가 켜져 있다.
-  private interruptStatus = UARTTXINTR;
+  private interruptStatus = 0;
+  /**
+   * 마지막으로 확인한 TX FIFO가 인터럽트 기준 이하였으면 true.
+   * TXINTR는 이 값이 false에서 true로 바뀔 때만 켜진다.
+   */
   private txLevelMet = true;
+  private fifoLevelSelect = IFLS_RESET;
   private intDivisor = 0;
   private fracDivisor = 0;
   /** 시프트 레지스터가 프레임을 내보내는 중이면 true */
@@ -119,15 +130,16 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.dmaControlRegister = 0;
     this.interruptMask = 0;
     this.interruptStatus = 0;
+    this.fifoLevelSelect = IFLS_RESET;
     this.intDivisor = 0;
     this.fracDivisor = 0;
     this.rsrOverrun = false;
     this.dataOverrun = false;
     this.rxFIFO.capacity = 1;
     this.txFIFO.capacity = 1;
-    // 리셋 직후 TX FIFO가 비어 있어 TXINTR가 켜진다.
-    this.txLevelMet = false;
-    this.updateTxInterrupt();
+    // 데이터시트 표 457: TXRIS 리셋값은 0이다. 빈 FIFO는 기준 이하이므로 다음 쓰기 전까지 TXINTR가 꺼져 있다.
+    this.txLevelMet = true;
+    this.checkInterrupts();
     this.updateDMARequests();
   }
 
@@ -267,10 +279,12 @@ export class RPUART extends BasePeripheral implements Peripheral {
   /**
    * TXINTR는 TX FIFO가 기준 이하가 되는 순간 켜지고, 기준을 넘기면 꺼진다.
    * UARTICR로 지운 뒤에는 FIFO가 기준을 다시 가로지를 때까지 꺼져 있다.
-   * 기준은 FIFO를 켜면 FIFO 절반이고, 끄면 holding register가 비었을 때다.
+   * 기준은 FIFO를 켜면 UARTIFLS.TXIFLSEL이 정하고, 끄면 holding register가 비었을 때다.
+   * 데이터시트 §4.2.6.3 Note: 리셋 뒤 데이터를 쓰기 전에는 켜지지 않는다.
    */
   private updateTxInterrupt() {
-    const level = this.fifosEnabled ? TX_INTERRUPT_LEVEL : 0;
+    const txLevelSelect = Math.min(this.fifoLevelSelect & TXIFLSEL_MASK, 4);
+    const level = this.fifosEnabled ? TX_INTERRUPT_LEVELS[txLevelSelect] : 0;
     const met = this.txFIFO.itemCount <= level;
     if (!met) {
       this.interruptStatus &= ~UARTTXINTR;
@@ -345,6 +359,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
         return this.lineCtrlRegister;
       case UARTCR:
         return this.ctrlRegister;
+      case UARTIFLS:
+        return this.fifoLevelSelect;
       case UARTDMACR:
         return this.dmaControlRegister;
       case UARTIMSC:
@@ -379,6 +395,9 @@ export class RPUART extends BasePeripheral implements Peripheral {
         // TX FIFO가 가득 찬 채로 쓴 문자는 버려진다.
         if (!this.txFIFO.full) {
           this.txFIFO.push(value & 0xff);
+          // 문자가 FIFO에 들어간 상태를 먼저 반영한다.
+          // FEN=0에서 holding register가 찼다가 시프트 레지스터로 비는 순간 TXINTR가 켜진다(§4.2.6.3 Note).
+          this.updateTxInterrupt();
         }
         this.startTransmit();
         break;
@@ -406,6 +425,12 @@ export class RPUART extends BasePeripheral implements Peripheral {
       case UARTCR:
         this.ctrlRegister = value;
         this.startTransmit();
+        break;
+
+      case UARTIFLS:
+        // RXIFLSEL은 저장만 한다. 수신 타임아웃(RTINTR)이 없어 RXINTR는 문자가 하나 이상이면 켜진다.
+        this.fifoLevelSelect = value & IFLS_MASK;
+        this.updateTxInterrupt();
         break;
 
       case UARTDMACR:
