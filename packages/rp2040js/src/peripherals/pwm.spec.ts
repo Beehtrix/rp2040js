@@ -480,6 +480,30 @@ describe('RPPWM', () => {
         rp2040.gpio[3].setInputValue(true);
         expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
       });
+
+      // FUNCSEL을 바꾸면 PWM이 보는 B 입력도 바뀐다. 핀 입력이 그대로여도 게이트와 에지에 반영한다.
+      it('B 게이트 모드에서 high인 B 핀을 PWM으로 선택하면 카운트를 시작하고 선택을 풀면 멈춘다', () => {
+        const clock = new MockClock();
+        const rp2040 = new RP2040(clock);
+        rp2040.gpio[3].setInputValue(true);
+        rp2040.writeUint32(CH1_DIV, 1 << 4);
+        rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_GATED | CSR_EN);
+        rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
+        clock.tick(800);
+        const counted = rp2040.readUint32(CH1_CTR);
+        expect(counted).toBeGreaterThan(0);
+        rp2040.writeUint32(GPIO3_CTRL, 31);
+        clock.tick(800);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(counted);
+      });
+
+      it('상승 에지 모드에서 high인 B 핀을 PWM으로 선택하면 에지 하나를 센다', () => {
+        const rp2040 = setupRisingEdgeOnChannel1();
+        rp2040.gpio[19].setInputValue(true);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(0);
+        rp2040.writeUint32(GPIO19_CTRL, FUNCSEL_PWM);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+      });
     });
 
     describe('상승 에지 모드의 wrap과 출력', () => {

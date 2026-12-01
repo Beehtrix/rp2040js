@@ -484,7 +484,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
 
   /**
    * PWM B 입력으로 선택된(FUNCSEL이 PWM인) 핀의 입력 레벨만 돌려준다.
-   * 선택되지 않은 핀은 PWM 입력에 연결되지 않으므로 low로 본다(§2.19.2, §4.5.2 Table 536).
+   * 선택되지 않은 핀은 PWM 입력에 연결되지 않으므로 low로 본다(§2.19.1 그림 36, §2.19.2, §4.5.2 Table 536).
    */
   gpioRead(index: number) {
     const pin = this.rp2040.gpio[index];

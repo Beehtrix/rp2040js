@@ -1,4 +1,4 @@
-import { GPIOPin } from '../gpio-pin.js';
+import { FUNCTION_PWM, GPIOPin } from '../gpio-pin.js';
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
@@ -99,8 +99,15 @@ export class RPIO extends BasePeripheral implements Peripheral {
     if (offset <= GPIO_CTRL_LAST) {
       const { gpio, isCtrl } = this.getPinFromOffset(offset);
       if (isCtrl) {
+        const prevCtrl = gpio.ctrl;
+        const wasPwm = gpio.functionSelect === FUNCTION_PWM;
         gpio.ctrl = value;
         gpio.checkForUpdates();
+        // FUNCSEL·INOVER가 바뀌면 PWM이 보는 B 입력 레벨이 바뀔 수 있다(§2.19.1, 그림 36).
+        // 핀 입력이 그대로여도 B 게이트와 에지를 다시 계산한다.
+        if (value !== prevCtrl && (wasPwm || gpio.functionSelect === FUNCTION_PWM)) {
+          this.rp2040.pwm.gpioOnInput(gpio.index);
+        }
       }
       return;
     }
