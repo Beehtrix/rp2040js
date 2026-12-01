@@ -7,4 +7,4 @@
 | [ADR-0001](docs/adr/0001-library-and-demo-workspaces.md) | 라이브러리와 데모의 워크스페이스 분리. 데모가 패키지 진입점으로 빌드 산출물을 소비한다. |
 | [ADR-0002](docs/adr/0002-scoped-package-name.md)         | npm 패키지 이름 `@cp949/rp2040js`와 게시 설정.                                          |
 | [하드웨어 정확도 검토](docs/rp2040-hardware-audit.md)    | 데이터시트와 대조한 레지스터·메모리·타이밍 차이, 수정 결과, 미검증 범위.                |
-| [클록 트리](docs/design/clock-tree.md)                   | `RPClocks`의 기본값, 0 Hz 규칙, 재계산 시점, 알림 순서, 구독 계약.                      |
+| [클록 트리](docs/design/01-clock-tree.md)                | `RPClocks`의 기본값, 0 Hz 규칙, 재계산 시점, 알림 순서, 구독 계약.                      |
