@@ -35,6 +35,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 - `rp2040.flash`는 XIP 주소 `0x10000000`에서 읽는 바이트 배열이다. 펌웨어 이미지는 이 배열에 복사한다.
 - 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
+- 부트 ROM을 리셋부터 실행하면 flash 부팅이 부트 2단계를 읽지 못하고 USB 부팅으로 넘어간다. flash 모델이 읽기 명령(`0x03`)을 지원하지 않는다. 부트 2단계부터 시작하려면 아래 `bootFromFlash()`를 쓴다.
 - 부트 2단계가 있는 펌웨어(pico-sdk, MicroPython 등)를 부트 ROM 없이 시작하려면 PC를 직접 쓰지 않고 `rp2040.bootFromFlash()`를 호출한다. 이 메서드는 부트 ROM이 하는 QSPI 설정(IO_QSPI SS의 FUNCSEL 0, SSI `SER` 1)을 하고 PC를 `0x10000000`에 둔다. 이 설정이 없으면 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.
 - 펌웨어가 SSI로 flash를 쓰고 지우면 `rp2040.flash`가 바로 바뀐다. 쓰기·지우기는 즉시 끝난다.
 - UF2와 Intel HEX를 적재하는 기능은 패키지에 없다. 데모의 [`load-flash.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/load-flash.ts)와 [`intelhex.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/intelhex.ts)를 참고한다.
@@ -57,11 +58,13 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 | USB CDC   | `new USBCDC(rp2040.usbCtrl)`의 `onSerialData`, `sendSerialByte`                           |
 | PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                                          |
 | 클록      | `rp2040.clocks.frequency('sys')`, `rp2040.clocks.onChange('sys', (hz, oldHz) => { ... })` |
+| 리셋 원인 | `rp2040.vregAndChipReset.chipReset('power-on' \| 'run' \| 'debug-port')`                  |
 
 - `onByte`는 펌웨어가 UARTDR에 쓴 문자의 프레임 전송이 끝나는 시점(IBRD·FBRD·LCR_H 기준 가상 시간)에 호출한다. IBRD가 0이면 쓰는 즉시 호출한다. 호스트가 `uart.feedByte(value)`로 보낸 문자는 UARTEN과 RXE가 켜져 있을 때만 받고, RX FIFO(32칸, FEN=0이면 1칸)가 가득 차면 버리고 오버런을 표시한다.
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
+- 생성 직후 CHIP_RESET은 전원 인가 리셋(`HAD_POR`)을 읽는다. `chipReset()`은 원인에 맞는 `HAD_*` 필드 하나를 세우고 VREG·BOD를 리셋값으로 되돌린다. 코어와 다른 주변장치는 리셋하지 않는다. `debug-port`는 `PSM_RESTART_FLAG`도 세운다. 이 비트가 서 있으면 부트 ROM은 flash 부팅 대신 safe mode에 머문다.
 - `setInputValue(true | false)`는 외부 회로가 핀을 구동하는 값이다. `setInputValue(null)`은 구동을 풀어서 핀이 외부에서 구동되지 않는 상태가 된다. 핀이 읽는 값은 외부 구동, 핀 자신의 출력(OE가 켜졌고 pad OD가 꺼진 경우), pad의 pull-up·pull-down 순서로 정한다. PUE와 PDE가 모두 켜졌거나 pull이 없으면 직전 값을 유지한다.
 
 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/rp2040js/blob/main/packages/rp2040js/src/index.ts)에 있다.

@@ -19,7 +19,8 @@
     "start:circuitpython": "pnpm --filter @rp2040js/demo start:circuitpython",
     "start:gdbdiff": "pnpm --filter @cp949/rp2040js start:gdbdiff",
     "test:micropython-spi": "pnpm --filter @rp2040js/demo test:micropython-spi",
-    "test:flash-write": "pnpm --filter @rp2040js/demo test:flash-write"
+    "test:flash-write": "pnpm --filter @rp2040js/demo test:flash-write",
+    "test:bootrom-boot": "pnpm --filter @rp2040js/demo test:bootrom-boot"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

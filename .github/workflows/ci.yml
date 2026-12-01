@@ -43,3 +43,6 @@ jobs:
 
       # bootrom flash 함수로 SSI flash 지우기·쓰기를 확인한다. pnpm verify가 만든 빌드를 쓴다.
       - run: pnpm test:flash-write
+
+      # bootrom이 리셋부터 CHIP_RESET 검사를 지나 flash 부팅을 시도하는지 확인한다. pnpm verify가 만든 빌드를 쓴다.
+      - run: pnpm test:bootrom-boot

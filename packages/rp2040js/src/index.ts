@@ -6,6 +6,7 @@ export { I2CMode, I2CSpeed, RPI2C } from './peripherals/i2c.js';
 export { BasePeripheral, type Peripheral } from './peripherals/peripheral.js';
 export { RPPIO, StateMachine } from './peripherals/pio.js';
 export { RPUSBController } from './peripherals/usb.js';
+export { type ChipResetSource } from './peripherals/vreg-and-chip-reset.js';
 export { RP2040, type ClockListener } from './rp2040.js';
 export { Simulator } from './simulator.js';
 export { USBCDC } from './usb/cdc.js';

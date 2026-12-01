@@ -12,7 +12,7 @@ import { RPI2C } from './peripherals/i2c.js';
 import { RPIOQSPI } from './peripherals/io-qspi.js';
 import { RPIO } from './peripherals/io.js';
 import { RPPADS } from './peripherals/pads.js';
-import { Peripheral, UnimplementedPeripheral } from './peripherals/peripheral.js';
+import { Peripheral } from './peripherals/peripheral.js';
 import { RPPIO } from './peripherals/pio.js';
 import { RPPLL } from './peripherals/pll.js';
 import { RPPPB } from './peripherals/ppb.js';
@@ -29,6 +29,7 @@ import { RPTBMAN } from './peripherals/tbman.js';
 import { RPTimer } from './peripherals/timer.js';
 import { RPUART } from './peripherals/uart.js';
 import { RPUSBController } from './peripherals/usb.js';
+import { RPVregAndChipReset } from './peripherals/vreg-and-chip-reset.js';
 import { RPWatchdog } from './peripherals/watchdog.js';
 import { RPXOSC } from './peripherals/xosc.js';
 import { RPSIO } from './sio.js';
@@ -192,6 +193,8 @@ export class RP2040 {
 
   readonly ssi = new RPSSI(this, 'SSI');
   readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
+  /** 전압 레귤레이터와 칩 수준 리셋 블록. `chipReset()`으로 리셋 원인을 CHIP_RESET에 남긴다. */
+  readonly vregAndChipReset = new RPVregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
     0x18000: this.ssi,
@@ -220,7 +223,7 @@ export class RP2040 {
     0x40058: new RPWatchdog(this, 'WATCHDOG_BASE'),
     0x4005c: new RP2040RTC(this, 'RTC_BASE'),
     0x40060: new RPROSC(this, 'ROSC_BASE'),
-    0x40064: new UnimplementedPeripheral(this, 'VREG_AND_CHIP_RESET_BASE'),
+    0x40064: this.vregAndChipReset,
     0x4006c: new RPTBMAN(this, 'TBMAN_BASE'),
     0x50000: this.dma,
     0x50110: this.usbCtrl,

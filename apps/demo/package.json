@@ -9,6 +9,7 @@
     "start:circuitpython": "tsx micropython-run.ts --circuitpython",
     "test:micropython-spi": "tsx test/micropython-spi-test.ts",
     "test:flash-write": "tsx test/flash-write-test.ts",
+    "test:bootrom-boot": "tsx test/bootrom-boot-test.ts",
     "check-types": "tsc --noEmit"
   },
   "dependencies": {

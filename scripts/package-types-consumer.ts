@@ -25,6 +25,7 @@ import {
   SetupRecipient,
   SetupType,
   USBDescriptorType,
+  type ChipResetSource,
   type ClockListener,
   type ClockName,
   type ISetupPacketParams,
@@ -74,6 +75,11 @@ export function runSimulator() {
   const i2c: RPI2C = mcu.i2c[0];
   const peripheral: Peripheral = i2c;
   void [machine, peripheral];
+
+  const resetSource: ChipResetSource = 'run';
+  mcu.vregAndChipReset.chipReset(resetSource);
+  // @ts-expect-error 리셋 원인은 power-on, run, debug-port뿐이다.
+  mcu.vregAndChipReset.chipReset('watchdog');
 
   simulator.execute();
   simulator.stop();
