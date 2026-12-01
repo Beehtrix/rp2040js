@@ -182,6 +182,15 @@ describe('RTC: 시각', () => {
     });
   });
 
+  it('요일은 LOAD한 값에서 하루마다 오르고 날짜에서 계산하지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // 2021-01-01은 금요일(5)이지만 펌웨어가 0을 쓴다. RTC는 요일을 계산하지 않는다(§4.8.1.1).
+    setDateTime(rp2040, { ...START, dotw: 0 });
+    expect(readDateTime(rp2040).dotw).toEqual(0);
+    clock.advance(12 * 3600 * 1_000_000);
+    expect(readDateTime(rp2040)).toMatchObject({ day: 2, dotw: 1 });
+  });
+
   it('요일은 일요일이 0이다', () => {
     const { rp2040 } = createRP2040();
     // 2021-01-03은 일요일이다.
@@ -293,6 +302,38 @@ describe('RTC: 알람 일치와 인터럽트', () => {
     expect(rp2040.readUint32(INTR)).toEqual(1);
     clock.advance(1);
     expect(rp2040.readUint32(INTR)).toEqual(0);
+  });
+
+  it('요일 알람은 LOAD한 요일을 기준으로 일치한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // 2021-01-01(달력상 금요일)을 요일 0으로 LOAD한다. 다음 날 0시가 요일 1이다.
+    setDateTime(rp2040, { ...START, dotw: 0 });
+    setAlarm(rp2040, { dotw: 1 });
+    clock.advance(12 * 3600 * 1_000_000 - 1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+  });
+
+  it('소수 나노초 시각에 LOAD해도 알람 시각에 INTR이 서고 가상 시계가 멈추지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // 클록을 바꾼 뒤에는 가상 시계가 소수 나노초가 된다.
+    // 이 값에서 10초 뒤 시각을 부동소수점으로 계산하면 9.999…초가 된다.
+    clock.tick(30_000_000_000.2);
+    setDateTime(rp2040, START);
+    setAlarm(rp2040, { ...START, sec: 10 });
+    // 같은 시각에 알람을 계속 다시 예약하면 tick이 끝나지 않는다. 그 경우 예외로 끊는다.
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    let calls = 0;
+    rp2040.setInterrupt = (irq, value) => {
+      if (++calls > 100) {
+        throw new Error('RTC 알람이 같은 시각에 계속 다시 예약된다');
+      }
+      setInterrupt(irq, value);
+    };
+    clock.advance(10_000_000);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(readDateTime(rp2040).sec).toEqual(10);
   });
 
   it('먼 미래의 날짜 알람은 알람 시각에 정확히 일치한다', () => {

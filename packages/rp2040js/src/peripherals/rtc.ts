@@ -36,7 +36,9 @@ const IRQ_SETUP_1_MIN_ENA = 1 << 29;
 const IRQ_SETUP_1_SEC_ENA = 1 << 28;
 const IRQ_SETUP_1_MASK = 0xf71f3f3f;
 
-// 일치하는 시각이 없는 알람(2월 30일 등)을 찾다가 멈추는 탐색 횟수 상한. 약 400년 치다.
+// 일치하는 시각을 찾는 탐색 단계 수 상한. 한 단계는 월·일·시·분·초 경계 하나로 옮기는 것이다.
+// 일치하는 시각이 있는 알람은 이 안에서 찾는다. 2월 29일과 요일을 함께 맞추는 알람도 약 1,200단계다.
+// 일치하는 시각이 없는 알람이 보는 기간은 필드에 따라 다르다. 2월 30일은 약 500년, 25시는 약 2년이다.
 const MAX_MATCH_SEARCH_STEPS = 20000;
 
 const SETUP_0_YEAR_SHIFT = 12;
@@ -101,6 +103,12 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
   baseline = new Date(utcMillis(2021, 1, 1));
   baselineNanos = 0;
 
+  /**
+   * 펌웨어가 LOAD한 요일에서 달력으로 계산한 요일을 뺀 값.
+   * RTC는 요일을 날짜에서 계산하지 않고 하루마다 올리기만 한다(§4.8.1.1).
+   */
+  private dotwOffset = 0;
+
   private irqSetup0 = 0;
   private irqSetup1 = 0;
   private intRaw = false;
@@ -120,6 +128,11 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
 
   private get nowMillis() {
     return this.baseline.getTime() + this.elapsedSeconds * 1000;
+  }
+
+  /** date 시각의 요일. 0이 일요일이다. */
+  private dotwAt(date: Date) {
+    return (date.getUTCDay() + this.dotwOffset) % 7;
   }
 
   private get intStatus() {
@@ -149,7 +162,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
       (fields.year === undefined || fields.year === date.getUTCFullYear()) &&
       (fields.month === undefined || fields.month === date.getUTCMonth() + 1) &&
       (fields.day === undefined || fields.day === date.getUTCDate()) &&
-      (fields.dotw === undefined || fields.dotw === date.getUTCDay()) &&
+      (fields.dotw === undefined || fields.dotw === this.dotwAt(date)) &&
       (fields.hour === undefined || fields.hour === date.getUTCHours()) &&
       (fields.min === undefined || fields.min === date.getUTCMinutes()) &&
       (fields.sec === undefined || fields.sec === date.getUTCSeconds())
@@ -201,7 +214,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         millis = this.nextBoundary('month', millis);
       } else if (
         (fields.day !== undefined && fields.day !== date.getUTCDate()) ||
-        (fields.dotw !== undefined && fields.dotw !== date.getUTCDay())
+        (fields.dotw !== undefined && fields.dotw !== this.dotwAt(date))
       ) {
         millis = this.nextBoundary('day', millis);
       } else if (fields.hour !== undefined && fields.hour !== date.getUTCHours()) {
@@ -281,7 +294,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         );
       case RTC_RTC0:
         return (
-          ((date.getUTCDay() & RTC_1_DOTW_MASK) << RTC_1_DOTW_SHIFT) |
+          ((this.dotwAt(date) & RTC_1_DOTW_MASK) << RTC_1_DOTW_SHIFT) |
           ((date.getUTCHours() & RTC_1_HOUR_MASK) << RTC_1_HOUR_SHIFT) |
           ((date.getUTCMinutes() & RTC_1_MIN_MASK) << RTC_1_MIN_SHIFT) |
           ((date.getUTCSeconds() & RTC_1_SEC_MASK) << RTC_1_SEC_SHIFT)
@@ -347,8 +360,13 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
             const hour = (this.setup1 >> SETUP_1_HOUR_SHIFT) & SETUP_1_HOUR_MASK;
             const min = (this.setup1 >> SETUP_1_MIN_SHIFT) & SETUP_1_MIN_MASK;
             const sec = (this.setup1 >> SETUP_1_SEC_SHIFT) & SETUP_1_SEC_MASK;
+            const dotw = (this.setup1 >> SETUP_1_DOTW_SHIFT) & SETUP_1_DOTW_MASK;
             this.baseline = new Date(utcMillis(year, month, day, hour, min, sec));
-            this.baselineNanos = this.rp2040.clock.nanos;
+            this.dotwOffset = (dotw - this.baseline.getUTCDay() + 7) % 7;
+            // 초 경계(baselineNanos + n·1e9)를 정수 나노초로 둔다.
+            // 소수 나노초면 반올림 때문에 알람 시각에 이전 초로 계산할 수 있다.
+            // 그러면 같은 시각에 알람을 다시 예약해 가상 시계가 멈춘다.
+            this.baselineNanos = Math.floor(this.rp2040.clock.nanos);
             this.ctrl &= ~RTC_LOAD_BITS;
             // 시각이 바뀌었으므로 알람 일치를 다시 계산한다.
             this.updateAlarm();
