@@ -10,7 +10,11 @@ jobs:
   test-pico-sdk:
     name: Test Pi Pico SDK
     runs-on: ubuntu-26.04
+    # apt·clone 단계가 멈추면 기본 360분까지 기다린다. 정상 작업은 2~5분이라 20분에서 끊는다.
+    timeout-minutes: 20
     strategy:
+      # 한 SDK 버전이 실패해도 다른 버전의 결과를 남긴다.
+      fail-fast: false
       matrix:
         sdk_version:
           - 1.2.0
@@ -33,11 +37,14 @@ jobs:
           key: ${{ runner.os }}-pico-sdk-${{ matrix.sdk_version }}
       - name: Set up the toolchain
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        # 미러 응답이 멈추면 단계를 끊고, 요청은 30초 시간 제한으로 3회까지 다시 시도한다.
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential
       - name: Set up the Pi Pico SDK and examples
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        timeout-minutes: 10
         run: |
           mkdir ~/pico
           cd ~/pico
