@@ -605,6 +605,48 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(CH0_CTR)).toBeGreaterThan(0);
       expect(rp2040.readUint32(CH1_CTR)).toBeGreaterThan(0);
     });
+
+    it('원자적 SET은 이미 켜진 phase-correct·에지 모드 채널의 방향과 분주 누적을 유지한다', () => {
+      // EN 쓰기는 8개 채널의 EN을 모두 다시 쓴다.
+      // 이미 켜진 채널은 같은 값을 다시 받으므로 카운트 상태가 그대로여야 한다.
+      const CH1_DIV = PWM_BASE + 0x18;
+      const CH1_CTR = PWM_BASE + 0x1c;
+      const GPIO3_CTRL = 0x40014000 + 3 * 8 + 4;
+      const FUNCSEL_PWM = 4;
+      const CSR_DIVMODE_RISING = 2 << 4;
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      // 채널 0: phase-correct, TOP 99. 150주기(125MHz에서 1200ns) 뒤에는 내려가는 중이다.
+      rp2040.writeUint32(CH0_TOP, 99);
+      rp2040.writeUint32(CH0_CSR, CSR_EN | CSR_PH_CORRECT);
+      // 채널 1: 상승 에지 모드, DIV 2. 상승 에지 두 번에 카운터가 1 오른다.
+      rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
+      rp2040.writeUint32(CH1_DIV, 2 << 4);
+      rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING | CSR_EN);
+      const pulse = () => {
+        rp2040.gpio[3].setInputValue(true);
+        rp2040.gpio[3].setInputValue(false);
+      };
+      clock.tick(1200);
+      // 에지 세 번: 카운터 1, 분주 누적 에지 1
+      pulse();
+      pulse();
+      pulse();
+      const ch0Before = rp2040.readUint32(CH0_CTR);
+      expect(ch0Before).toBe(49);
+      expect(rp2040.readUint32(CH1_CTR)).toBe(1);
+
+      rp2040.writeUint32(PWM_EN | ATOMIC_SET, 1 << 2);
+      expect(rp2040.readUint32(PWM_EN)).toEqual(0b111);
+      expect(rp2040.readUint32(CH0_CTR)).toBe(ch0Before);
+      expect(rp2040.readUint32(CH1_CTR)).toBe(1);
+
+      // 채널 0은 계속 내려가고, 채널 1은 남은 에지 하나로 카운터가 오른다
+      clock.tick(80);
+      expect(rp2040.readUint32(CH0_CTR)).toBe(ch0Before - 10);
+      pulse();
+      expect(rp2040.readUint32(CH1_CTR)).toBe(2);
+    });
   });
 
   describe('INTR 쓰기', () => {
