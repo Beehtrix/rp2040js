@@ -98,14 +98,10 @@ describe('RPPWM', () => {
     // IO_BANK0 GPIO3_CTRL. GPIO3은 채널 1의 B 핀이다.
     const GPIO3_CTRL = 0x40014000 + 3 * 8 + 4;
     const FUNCSEL_PWM = 4;
-    // PADS_BANK0 GPIO3. 이 에뮬레이터의 pad 리셋값은 IE(비트 6)가 0이라 입력을 켜야 한다.
-    const PADS_GPIO3 = 0x4001c000 + 0x04 + 3 * 4;
-    const PAD_IE = 1 << 6;
 
     function setupRisingEdgeOnChannel1() {
       const rp2040 = new RP2040(new MockClock());
       rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
-      rp2040.writeUint32(PADS_GPIO3, PAD_IE);
       rp2040.writeUint32(CH1_DIV, 1 << 4);
       rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING | CSR_EN);
       return rp2040;
