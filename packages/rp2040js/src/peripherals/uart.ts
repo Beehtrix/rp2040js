@@ -13,6 +13,7 @@ const UARTIMSC = 0x38;
 const UARTIRIS = 0x3c;
 const UARTIMIS = 0x40;
 const UARTICR = 0x44;
+const UARTDMACR = 0x48;
 const UARTPERIPHID0 = 0xfe0;
 const UARTPERIPHID1 = 0xfe4;
 const UARTPERIPHID2 = 0xfe8;
@@ -35,6 +36,12 @@ const RXE = 1 << 9;
 const TXE = 1 << 8;
 const UARTEN = 1 << 0;
 
+// UARTDMACR bits (데이터시트 §4.2.8 Table 460)
+const RXDMAE = 1 << 0;
+const TXDMAE = 1 << 1;
+const DMAONERR = 1 << 2;
+const DMACR_MASK = RXDMAE | TXDMAE | DMAONERR;
+
 // Interrupt bits
 const UARTTXINTR = 1 << 5;
 const UARTRXINTR = 1 << 4;
@@ -47,6 +54,7 @@ export interface IUARTDMAChannels {
 export class RPUART extends BasePeripheral implements Peripheral {
   private ctrlRegister = RXE | TXE;
   private lineCtrlRegister = 0;
+  private dmaControlRegister = 0;
   private rxFIFO = new FIFO(32);
   private interruptMask = 0;
   private interruptStatus = 0;
@@ -113,6 +121,31 @@ export class RPUART extends BasePeripheral implements Peripheral {
     }
   }
 
+  /**
+   * DMA 요청(DREQ)을 UART 상태에 맞춘다. 데이터시트 §4.2.5:
+   * - UARTRXDMASREQ: RXDMAE가 1이고 RX FIFO에 문자가 하나 이상 있을 때 켜진다.
+   * - UARTTXDMASREQ: TXDMAE가 1이고 TX FIFO에 빈 칸이 하나 이상 있을 때 켜진다.
+   *   이 모델의 TX는 FIFO 없이 즉시 내보내므로 항상 비어 있는 것으로 본다(FIFO는 #22).
+   * - UART가 꺼지면(UARTEN=0) 모든 요청이 꺼진다.
+   * 에뮬레이터의 DREQ는 단일 요청 하나뿐이라 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
+   * DMAONERR는 오류 인터럽트(UARTEINTR)가 없는 모델이라 저장만 한다.
+   */
+  private updateDMARequests() {
+    const { dma } = this.rp2040;
+    const rxRequest = this.enabled && !!(this.dmaControlRegister & RXDMAE) && !this.rxFIFO.empty;
+    const txRequest = this.enabled && !!(this.dmaControlRegister & TXDMAE);
+    if (rxRequest) {
+      dma.setDREQ(this.dreq.rx);
+    } else {
+      dma.clearDREQ(this.dreq.rx);
+    }
+    if (txRequest) {
+      dma.setDREQ(this.dreq.tx);
+    } else {
+      dma.clearDREQ(this.dreq.tx);
+    }
+  }
+
   get flags() {
     return (this.rxFIFO.full ? RXFF : 0) | (this.rxFIFO.empty ? RXFE : 0) | TXFE;
   }
@@ -128,6 +161,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     // TODO check if the FIFO has reached the threshold level
     this.interruptStatus |= UARTRXINTR;
     this.checkInterrupts();
+    this.updateDMARequests();
   }
 
   readUint32(offset: number) {
@@ -140,6 +174,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
           this.interruptStatus &= ~UARTRXINTR;
         }
         this.checkInterrupts();
+        this.updateDMARequests();
         return value;
       }
       case UARTFR:
@@ -152,6 +187,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
         return this.lineCtrlRegister;
       case UARTCR:
         return this.ctrlRegister;
+      case UARTDMACR:
+        return this.dmaControlRegister;
       case UARTIMSC:
         return this.interruptMask;
       case UARTIRIS:
@@ -200,11 +237,12 @@ export class RPUART extends BasePeripheral implements Peripheral {
 
       case UARTCR:
         this.ctrlRegister = value;
-        if (this.enabled) {
-          this.rp2040.dma.setDREQ(this.dreq.tx);
-        } else {
-          this.rp2040.dma.clearDREQ(this.dreq.tx);
-        }
+        this.updateDMARequests();
+        break;
+
+      case UARTDMACR:
+        this.dmaControlRegister = value & DMACR_MASK;
+        this.updateDMARequests();
         break;
 
       case UARTIMSC:
