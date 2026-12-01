@@ -34,14 +34,34 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/pico
-          key: ${{ runner.os }}-pico-sdk-${{ matrix.sdk_version }}
+          # 캐시에는 툴체인으로 빌드한 예제가 들어 있으므로 툴체인을 바꾸면 키도 바꾼다.
+          key: ${{ runner.os }}-pico-sdk-${{ matrix.sdk_version }}-arm-14.2.rel1-cmake-4.2.3
       - name: Set up the toolchain
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
-        # 미러 응답이 멈추면 단계를 끊고, 요청은 30초 시간 제한으로 3회까지 다시 시도한다.
+        # ubuntu-26.04 러너의 apt-get update가 미러 목록 단계에서 멈추고 재시도·시간 제한 옵션으로도 풀리지 않아 apt를 쓰지 않는다.
+        # 버전은 apt 설치 때(gcc-arm-none-eabi 14.2.rel1, cmake 4.2.3)와 맞춘다. newlib은 Arm 툴체인에 들어 있다.
+        # 호스트 gcc·make는 러너 이미지 기본 설치를 쓴다. SDK 캐시(~/pico)에 섞이지 않게 RUNNER_TEMP에 푼다.
         timeout-minutes: 5
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential
+          set -euo pipefail
+          curl_opts=(-fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180)
+          cd "$RUNNER_TEMP"
+          curl "${curl_opts[@]}" -o arm-toolchain.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+          echo "62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823  arm-toolchain.tar.xz" | sha256sum -c -
+          curl "${curl_opts[@]}" -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-linux-x86_64.tar.gz
+          echo "5bb505d5e0cca0480a330f7f27ccf52c2b8b5214c5bba97df08899f5ef650c23  cmake.tar.gz" | sha256sum -c -
+          tar -xJf arm-toolchain.tar.xz
+          tar -xzf cmake.tar.gz
+          arm_bin="$RUNNER_TEMP/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin"
+          cmake_bin="$RUNNER_TEMP/cmake-4.2.3-linux-x86_64/bin"
+          echo "$arm_bin" >> "$GITHUB_PATH"
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+          # GITHUB_PATH는 다음 단계부터 적용되므로 이 단계의 버전 출력에는 PATH를 직접 바꾼다.
+          export PATH="$arm_bin:$cmake_bin:$PATH"
+          arm-none-eabi-gcc --version
+          cmake --version
+          gcc --version
+          make --version
       - name: Set up the Pi Pico SDK and examples
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
         timeout-minutes: 10
