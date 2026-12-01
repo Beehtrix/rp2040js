@@ -53,7 +53,8 @@ WINDOWS[0xe0] = WINDOW_PPB;
 /**
  * 워드 접근만 받는 범위(0xd0000000~0xefffffff)인지 본다.
  * 데이터시트 §2.4.3.4: "The processor supports only word size accesses in the range
- * 0xd0000000 - 0xefffffff." §2.4.4.1은 PPB의 하프워드·바이트 접근을 Unpredictable로 둔다.
+ * 0xd0000000 - 0xefffffff." §2.4.4.1·§2.4.5.1은 시스템 제어·NVIC 레지스터의
+ * 하프워드·바이트 접근을 Unpredictable로 둔다.
  */
 function isWordOnly(address: number) {
   const top = address >>> 28;

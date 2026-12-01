@@ -581,12 +581,15 @@ describe('32비트 비정렬 접근', () => {
     const rp2040 = createRP2040();
     const sioRead = vi.spyOn(rp2040.sio, 'readUint32');
     const sioWrite = vi.spyOn(rp2040.sio, 'writeUint32');
+    const ppbRead = vi.spyOn(rp2040.ppb, 'readUint32');
     const ppbWrite = vi.spyOn(rp2040.ppb, 'writeUint32');
     rp2040.readUint32(0xd0000013);
     rp2040.writeUint32(0xd0000011, VALUE32);
+    rp2040.readUint32(0xe000ed0b);
     rp2040.writeUint32(0xe000ed09, VALUE32);
     expect(sioRead.mock.calls).toEqual([[0x10]]);
     expect(sioWrite.mock.calls).toEqual([[0x10, VALUE32]]);
+    expect(ppbRead.mock.calls).toEqual([[0xd08]]);
     expect(ppbWrite.mock.calls).toEqual([[0xd08, VALUE32]]);
   });
 
@@ -750,7 +753,7 @@ describe('좁은 접근의 부작용', () => {
   });
 
   // 데이터시트 §2.4.3.4: 0xd0000000~0xefffffff는 워드 접근만 지원한다.
-  // 읽기-수정-쓰기로 SPINLOCK0를 읽으면 잠금을 잡는 부작용이 생긴다.
+  // 읽기-수정-쓰기는 SPINLOCK0를 읽어 잠금을 잡은 뒤 다시 써서 풀었다.
   it.each([
     [8, (rp2040: RP2040) => rp2040.writeUint8(0xd0000100, 0)],
     [16, (rp2040: RP2040) => rp2040.writeUint16(0xd0000100, 0)],
@@ -766,7 +769,7 @@ describe('좁은 접근의 부작용', () => {
     expect(busWarnings(rp2040)).toEqual([narrowWriteWarning(width, 0xd0000100)]);
   });
 
-  // 데이터시트 §2.4.4.1: PPB의 하프워드·바이트 접근은 Unpredictable이다.
+  // 데이터시트 §2.4.4.1·§2.4.5.1: 시스템 제어·NVIC 레지스터의 하프워드·바이트 접근은 Unpredictable이다.
   it('PPB 8·16비트 쓰기는 레지스터를 읽거나 쓰지 않고 경고한다', () => {
     const rp2040 = createRP2040();
     const ppbRead = vi.spyOn(rp2040.ppb, 'readUint32');
