@@ -1,5 +1,6 @@
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { bitReverse } from '../utils/bit.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 export enum DREQChannel {
@@ -119,6 +120,70 @@ const EN = 1 << 0;
 const CHn_CTRL_TRIG_WRITE_MASK = 0xffffff;
 const CHn_CTRL_TRIG_WC_MASK = READ_ERROR | WRITE_ERROR;
 
+// SNIFF_CTRL 필드 (표 147). 비트 31:12는 예약이라 저장하지 않는다.
+const SNIFF_CTRL_MASK = 0xfff;
+const SNIFF_CTRL_EN = 1 << 0;
+const SNIFF_CTRL_DMACH_SHIFT = 1;
+const SNIFF_CTRL_DMACH_MASK = 0xf;
+const SNIFF_CTRL_CALC_SHIFT = 5;
+const SNIFF_CTRL_CALC_MASK = 0xf;
+const SNIFF_CTRL_BSWAP = 1 << 9;
+const SNIFF_CTRL_OUT_REV = 1 << 10;
+const SNIFF_CTRL_OUT_INV = 1 << 11;
+
+enum SniffCalc {
+  CRC32 = 0,
+  CRC32R = 1,
+  CRC16 = 2,
+  CRC16R = 3,
+  Even = 14,
+  Sum = 15,
+}
+
+const CRC32_POLY = 0x04c11db7; // IEEE 802.3
+const CRC16_POLY = 0x1021; // CCITT
+
+function swap16(value: number) {
+  return ((value & 0xff) << 8) | ((value >>> 8) & 0xff);
+}
+
+function swap32(value: number) {
+  return (
+    (((value & 0x000000ff) << 24) |
+      ((value & 0x0000ff00) << 8) |
+      ((value & 0x00ff0000) >>> 8) |
+      ((value >>> 24) & 0xff)) >>>
+    0
+  );
+}
+
+/** `bits`비트 폭 값의 비트 순서를 뒤집는다. */
+function reverseBits(value: number, bits: number) {
+  return bitReverse(value) >>> (32 - bits);
+}
+
+/** 상위 비트부터 `bits`비트를 CRC 레지스터(`width`비트)에 넣는다. */
+function crcFeed(register: number, data: number, bits: number, width: number, poly: number) {
+  const mask = width === 32 ? 0xffffffff : (1 << width) - 1;
+  for (let i = bits - 1; i >= 0; i--) {
+    const feedback = ((register >>> (width - 1)) ^ (data >>> i)) & 1;
+    register = (register << 1) & mask;
+    if (feedback) {
+      register ^= poly;
+    }
+  }
+  return register >>> 0;
+}
+
+function parity(value: number) {
+  value ^= value >>> 16;
+  value ^= value >>> 8;
+  value ^= value >>> 4;
+  value ^= value >>> 2;
+  value ^= value >>> 1;
+  return value & 1;
+}
+
 export class RPDMAChannel {
   private ctrl = 0;
   private readAddr = 0;
@@ -130,7 +195,8 @@ export class RPDMAChannel {
   private dataSize = 1;
   private chainTo = 0;
   private ringMask = 0;
-  private transferFn: () => void = () => 0;
+  /** 전송한 데이터(채널 BSWAP 적용 뒤)를 돌려준다. sniffer가 이 값을 본다. */
+  private transferFn: () => number = () => 0;
   private transferAlarm;
 
   constructor(
@@ -163,40 +229,45 @@ export class RPDMAChannel {
 
   transfer8 = () => {
     const { rp2040 } = this;
-    rp2040.writeUint8(this.writeAddr, rp2040.readUint8(this.readAddr));
+    const data = rp2040.readUint8(this.readAddr);
+    rp2040.writeUint8(this.writeAddr, data);
+    return data;
   };
 
   transfer16 = () => {
     const { rp2040 } = this;
-    rp2040.writeUint16(this.writeAddr, rp2040.readUint16(this.readAddr));
+    const data = rp2040.readUint16(this.readAddr);
+    rp2040.writeUint16(this.writeAddr, data);
+    return data;
   };
 
   transferSwap16 = () => {
     const { rp2040 } = this;
-    const input = rp2040.readUint16(this.readAddr);
-    rp2040.writeUint16(this.writeAddr, ((input & 0xff) << 8) | (input >> 8));
+    const data = swap16(rp2040.readUint16(this.readAddr));
+    rp2040.writeUint16(this.writeAddr, data);
+    return data;
   };
 
   transfer32 = () => {
     const { rp2040 } = this;
-    rp2040.writeUint32(this.writeAddr, rp2040.readUint32(this.readAddr));
+    const data = rp2040.readUint32(this.readAddr) >>> 0;
+    rp2040.writeUint32(this.writeAddr, data);
+    return data;
   };
 
   transferSwap32 = () => {
     const { rp2040 } = this;
-    const input = rp2040.readUint32(this.readAddr);
-    rp2040.writeUint32(
-      this.writeAddr,
-      ((input & 0x000000ff) << 24) |
-        ((input & 0x0000ff00) << 8) |
-        ((input & 0x00ff0000) >> 8) |
-        ((input >> 24) & 0xff),
-    );
+    const data = swap32(rp2040.readUint32(this.readAddr));
+    rp2040.writeUint32(this.writeAddr, data);
+    return data;
   };
 
   transfer = () => {
     const { ctrl, dataSize, ringMask } = this;
-    this.transferFn();
+    const data = this.transferFn();
+    if (ctrl & SNIFF_EN) {
+      this.dma.sniff(this.index, data, dataSize * 8);
+    }
     if (ctrl & INCR_READ) {
       if (ringMask && !(ctrl & RING_SEL)) {
         this.readAddr = (this.readAddr & ~ringMask) | ((this.readAddr + dataSize) & ringMask);
@@ -385,6 +456,8 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   private timer1 = 0;
   private timer2 = 0;
   private timer3 = 0;
+  private sniffCtrl = 0;
+  private sniffData = 0;
 
   readonly dreq: boolean[] = Array(DREQChannel.DREQ_MAX);
 
@@ -424,6 +497,19 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         return this.intForce1;
       case INTS1:
         return this.intStatus1;
+      case SNIFF_CTRL:
+        return this.sniffCtrl;
+      case SNIFF_DATA: {
+        // OUT_REV·OUT_INV는 읽는 값만 바꾼다. 내부 누산값은 그대로 둔다(표 147).
+        let value = this.sniffData;
+        if (this.sniffCtrl & SNIFF_CTRL_OUT_REV) {
+          value = bitReverse(value);
+        }
+        if (this.sniffCtrl & SNIFF_CTRL_OUT_INV) {
+          value = ~value >>> 0;
+        }
+        return value;
+      }
       case N_CHANNELS:
         return this.channels.length;
     }
@@ -471,6 +557,12 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         this.intForce1 = value & 0xffff;
         this.checkInterrupts();
         return;
+      case SNIFF_CTRL:
+        this.sniffCtrl = value & SNIFF_CTRL_MASK;
+        return;
+      case SNIFF_DATA:
+        this.sniffData = value >>> 0;
+        return;
       case MULTI_CHAN_TRIGGER:
         for (const chan of this.channels) {
           if (value & (1 << chan.index)) {
@@ -487,6 +579,53 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         return;
       default:
         super.writeUint32(offset, value);
+    }
+  }
+
+  /**
+   * 채널이 전송한 데이터를 sniffer에 넣는다(데이터시트 §2.5.5.2, 표 147·148).
+   * 호출하는 쪽이 채널 CTRL.SNIFF_EN을 확인한다. 여기서는 sniffer 켜짐과 관찰 채널을 확인한다.
+   *
+   * 데이터시트에 없어 정한 가정:
+   * - 8·16비트 전송은 전송한 크기(`bits`) 그대로 계산한다. 32비트로 넓히지 않는다.
+   * - CRC32·CRC16은 상위 비트부터 넣는다. "R"은 전송 크기 안에서 비트를 뒤집어 넣는다.
+   *   리틀 엔디언 바이트열을 전송 크기와 무관하게 같은 결과로 처리한다.
+   * - CRC16은 SNIFF_DATA 하위 16비트를 레지스터로 쓰고 결과 상위 16비트를 0으로 둔다.
+   * - EVEN은 시드의 비트 0에 데이터의 패리티를 더한다. 나머지 시드 비트는 버린다.
+   * - 정의되지 않은 CALC 값(4~13)은 누산값을 바꾸지 않는다.
+   */
+  sniff(channelIndex: number, data: number, bits: number) {
+    const ctrl = this.sniffCtrl;
+    if (
+      !(ctrl & SNIFF_CTRL_EN) ||
+      ((ctrl >>> SNIFF_CTRL_DMACH_SHIFT) & SNIFF_CTRL_DMACH_MASK) !== channelIndex
+    ) {
+      return;
+    }
+    if (ctrl & SNIFF_CTRL_BSWAP) {
+      // 채널 BSWAP은 이미 적용된 뒤의 데이터다. 둘을 함께 켜면 원래 순서로 돌아간다.
+      data = bits === 32 ? swap32(data) : bits === 16 ? swap16(data) : data;
+    }
+    const acc = this.sniffData;
+    switch ((ctrl >>> SNIFF_CTRL_CALC_SHIFT) & SNIFF_CTRL_CALC_MASK) {
+      case SniffCalc.CRC32:
+        this.sniffData = crcFeed(acc, data, bits, 32, CRC32_POLY);
+        break;
+      case SniffCalc.CRC32R:
+        this.sniffData = crcFeed(acc, reverseBits(data, bits), bits, 32, CRC32_POLY);
+        break;
+      case SniffCalc.CRC16:
+        this.sniffData = crcFeed(acc & 0xffff, data, bits, 16, CRC16_POLY);
+        break;
+      case SniffCalc.CRC16R:
+        this.sniffData = crcFeed(acc & 0xffff, reverseBits(data, bits), bits, 16, CRC16_POLY);
+        break;
+      case SniffCalc.Even:
+        this.sniffData = (acc & 1) ^ parity(data);
+        break;
+      case SniffCalc.Sum:
+        this.sniffData = (acc + data) >>> 0;
+        break;
     }
   }
 
