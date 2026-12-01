@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-
 import {
   PIO_COND_PIN,
   PIO_DEST_Y,

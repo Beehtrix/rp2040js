@@ -116,14 +116,14 @@ export class Interpolator {
       u32(result0) < u32(this.base0)
         ? this.base0
         : u32(result0) > u32(this.base1)
-        ? this.base1
-        : result0;
+          ? this.base1
+          : result0;
     const sclamp0 =
       s32(result0) < s32(this.base0)
         ? this.base0
         : s32(result0) > s32(this.base1)
-        ? this.base1
-        : result0;
+          ? this.base1
+          : result0;
     const clamp0 = ctrl0.signed ? sclamp0 : uclamp0;
 
     const alpha1 = result1 & 0xff;
