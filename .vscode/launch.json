@@ -9,11 +9,11 @@
       "type": "node",
       "request": "launch",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["--nolazy", "-r", "ts-node/register/transpile-only"],
+      "runtimeArgs": ["--nolazy", "--import", "tsx"],
 
-      "args": ["${workspaceFolder}/demo/emulator-run.ts"],
+      "args": ["${workspaceFolder}/apps/demo/emulator-run.ts"],
 
-      "cwd": "${workspaceRoot}",
+      "cwd": "${workspaceFolder}/apps/demo",
       "internalConsoleOptions": "openOnSessionStart",
       "skipFiles": ["<node_internals>/**", "node_modules/**"]
     }

@@ -1,88 +1,42 @@
 {
-  "name": "rp2040js",
-  "version": "1.4.3",
-  "description": "Raspberry Pi Pico (RP2040) Emulator",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/wokwi/rp2040js.git"
-  },
-  "keywords": [
-    "rp2040",
-    "raspberry pi pico",
-    "emulator"
-  ],
-  "files": [
-    "dist"
-  ],
-  "author": "Uri Shaked <uri@wokwi.com>",
-  "license": "MIT",
-  "type": "module",
-  "main": "./dist/cjs/index.js",
-  "module": "./dist/esm/index.js",
-  "typings": "./dist/cjs/index.d.ts",
-  "engines": {
-    "node": ">=18.0.0"
-  },
-  "exports": {
-    ".": {
-      "import": {
-        "types": "./dist/esm/index.d.ts",
-        "default": "./dist/esm/index.js"
-      },
-      "require": {
-        "types": "./dist/cjs/index.d.ts",
-        "default": "./dist/cjs/index.js"
-      }
-    },
-    "./gdb-tcp-server": {
-      "import": {
-        "types": "./dist/esm/gdb/gdb-tcp-server.d.ts",
-        "default": "./dist/esm/gdb/gdb-tcp-server.js"
-      },
-      "require": {
-        "types": "./dist/cjs/gdb/gdb-tcp-server.d.ts",
-        "default": "./dist/cjs/gdb/gdb-tcp-server.js"
-      }
-    }
-  },
+  "name": "rp2040js-workspace",
+  "private": true,
   "scripts": {
-    "build": "rimraf dist && tsc && tsc -p tsconfig.cjs.json && node build-scripts/dist-package-json",
-    "prepublish": "npm run build",
-    "prepare": "husky install",
-    "format:check": "prettier --check **/*.{ts,js} !**/dist/** !**/node_modules/**",
-    "lint": "eslint . --ext .ts",
-    "start": "tsx demo/emulator-run.ts",
-    "start:micropython": "tsx demo/micropython-run.ts",
-    "start:circuitpython": "tsx demo/micropython-run.ts --circuitpython",
-    "start:gdbdiff": "tsx debug/gdbdiff.ts",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:micropython-spi": "tsx test/micropython-spi-test.ts"
+    "build": "turbo run build",
+    "check-types": "turbo run check-types",
+    "test": "turbo run test",
+    "lint": "oxlint packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo scripts",
+    "lint:fix": "oxlint --fix packages/rp2040js/src packages/rp2040js/test-utils packages/rp2040js/debug packages/rp2040js/build-scripts apps/demo scripts",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "verify": "pnpm lint && pnpm format:check && turbo run check-types test build",
+    "clean": "turbo run clean",
+    "check:package": "node scripts/check-package.mjs",
+    "changeset": "changeset",
+    "prepare": "husky",
+    "start": "pnpm --filter @rp2040js/demo start",
+    "start:micropython": "pnpm --filter @rp2040js/demo start:micropython",
+    "start:circuitpython": "pnpm --filter @rp2040js/demo start:circuitpython",
+    "start:gdbdiff": "pnpm --filter @cp949/rp2040js start:gdbdiff",
+    "test:micropython-spi": "pnpm --filter @rp2040js/demo test:micropython-spi"
   },
   "devDependencies": {
-    "@types/minimist": "^1.2.2",
-    "@types/node": "^20",
-    "@typescript-eslint/eslint-plugin": "^6.7.3",
-    "@typescript-eslint/parser": "^6.7.3",
-    "eslint": "^8.50.0",
-    "husky": "^8.0.3",
-    "lint-staged": "^15.4.3",
-    "minimist": "^1.2.7",
-    "prettier": "^3.0.3",
-    "prettier-plugin-organize-imports": "^4.3.0",
-    "rimraf": "^5.0.5",
-    "tsx": "^4.19.3",
-    "typescript": "^5.7.3",
-    "uf2": "^1.0.0",
-    "vitest": "^4.1.9"
+    "@changesets/cli": "3.1.0",
+    "husky": "9.1.7",
+    "lint-staged": "17.6.3",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
+    "turbo": "2.11.13"
   },
   "lint-staged": {
-    "**/*.ts": [
-      "eslint --fix",
-      "prettier --write"
+    "{packages/rp2040js/{src,test-utils,debug,build-scripts},apps/demo,scripts}/**/*.{ts,js,mjs}": [
+      "oxlint --fix",
+      "oxfmt"
     ],
-    "**/*.js": [
-      "prettier --write"
-    ]
-  }
+    "**/*.{json,md,yml,yaml}": "oxfmt --no-error-on-unmatched-pattern"
+  },
+  "engines": {
+    "node": ">= 22.22.1"
+  },
+  "packageManager": "pnpm@12.15.0"
 }

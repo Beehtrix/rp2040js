@@ -1,0 +1,11 @@
+{
+  // spec, test-utils, debug까지 타입 검사한다. 빌드 산출물에는 영향이 없다.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "test-utils/**/*.ts", "debug/**/*.ts"],
+  "exclude": []
+}

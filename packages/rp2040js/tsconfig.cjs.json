@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    // TS 7에서 node10이 제거되어 CommonJS 출력에 쓸 수 있는 해석 방식은 bundler다.
+    "moduleResolution": "bundler",
+    "outDir": "./dist/cjs"
+  }
+}

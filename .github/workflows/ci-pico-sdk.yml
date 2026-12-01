@@ -1,13 +1,20 @@
 name: Test Pi Pico SDK
 on:
-  push:
   pull_request:
-    branches: [main]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
 jobs:
   test-pico-sdk:
     name: Test Pi Pico SDK
     runs-on: ubuntu-26.04
+    # apt·clone 단계가 멈추면 기본 360분까지 기다린다. 정상 작업은 2~5분이라 20분에서 끊는다.
+    timeout-minutes: 20
     strategy:
+      # 한 SDK 버전이 실패해도 다른 버전의 결과를 남긴다.
+      fail-fast: false
       matrix:
         sdk_version:
           - 1.2.0
@@ -19,7 +26,9 @@ jobs:
           - 2.2.0
           - 2.3.1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cache Pico SDK
         id: cache-pico-sdk
         uses: actions/cache@v6
@@ -28,11 +37,14 @@ jobs:
           key: ${{ runner.os }}-pico-sdk-${{ matrix.sdk_version }}
       - name: Set up the toolchain
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        # 미러 응답이 멈추면 단계를 끊고, 요청은 30초 시간 제한으로 3회까지 다시 시도한다.
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi build-essential
       - name: Set up the Pi Pico SDK and examples
         if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        timeout-minutes: 10
         run: |
           mkdir ~/pico
           cd ~/pico
@@ -46,10 +58,14 @@ jobs:
           # CMake 4 refuses the cmake_minimum_required(VERSION 2.8.12) in the mbedtls
           # bundled with SDK 2.0.0 (built by picotool); this restores compatibility.
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-      - name: Install NPM packages
-        run: npm ci
+          cache: pnpm
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Build library
+        run: pnpm build
       - name: Test "Hello World" example
-        run: timeout 10 npm run start:micropython -- --image ~/pico/pico-examples/build/hello_world/usb/hello_usb.uf2 --expect-text "Hello, world!"
+        run: timeout 10 pnpm start:micropython --image ~/pico/pico-examples/build/hello_world/usb/hello_usb.uf2 --expect-text "Hello, world!"

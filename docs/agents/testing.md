@@ -1,0 +1,92 @@
+# 테스트 작성과 유지
+
+라이브러리의 소스·테스트와 데모 통합 테스트에 적용한다. 실행 시점은 [공통 검증 게이트](./workflow-shared.md#검증-게이트)를 따른다.
+
+## 작성 판단
+
+- 외부에서 관찰하는 계약과 놓치기 쉬운 실패를 한 줄로 정한다. 이 문장을 한국어 테스트 제목으로 쓴다.
+- 변경한 API, 레지스터, 필드 이름으로 기존 테스트를 찾는다. 같은 결함을 검증하면 기존 테스트에 필요한 단언을 더한다.
+- 경계 조건은 같은 분기를 반복하지 않는다. 마지막 유효값과 첫 무효값을 쓴다.
+- 회귀 테스트는 수정 전 증상을 재현한다. 테스트를 먼저 실행할 수 없으면 이유와 대체 검증을 기록한다.
+- 타입이 차단하는 조합, 단순 위임, 외부 도구 자체의 동작은 생략한다. 기존 검증은 유지한다.
+
+## 대표 계약
+
+- Cortex-M0+ 명령어 실행 결과, 레지스터, 플래그, 사이클 수.
+- 주변장치 레지스터의 읽기·쓰기 마스크, 쓰기로 지우는 비트, 원자적 레지스터 접근.
+- 가상 시계 기준의 타이머 카운터, 알람, `clk_sys` 변경 뒤의 실행 시간.
+- UF2 적재, 파일시스템 이미지 적재, USB CDC 입출력. 이 계약은 [MicroPython 통합 테스트](#micropython-통합-테스트)가 확인한다.
+
+## 개발과 실행
+
+- 정해진 레지스터 동작, 사이클 계산, 재현한 버그는 RED와 GREEN을 확인한다.
+- 레지스터 동작의 기대값은 데이터시트 절·표 번호를 근거로 정한다. 근거 기록은 [데이터시트 근거](./extra-checks.md#데이터시트-근거)를 따른다.
+- 문서, 이름, 도구 설정은 동작을 보호하는 기존 검사를 사용한다. 패키지 경계처럼 기존 검사가 실행하지 않는 위험에는 그 경계만 검증하는 검사를 둔다.
+- 구현 중에는 고친 파일의 테스트를 돌린다. 공용 설정과 패키지 경계를 바꾸면 전체 검증을 실행한다.
+- 라이브러리 테스트는 `packages/rp2040js/src/**/*.spec.ts`에 인접 배치한다. Vitest는 이 경로만 찾는다. 공개 동작은 `RP2040`과 주변장치 API로 관찰한다. 테스트 데이터는 필요한 레지스터, 메모리, 핀 상태만 설정한다.
+- 호출 횟수·인자는 그 자체가 계약일 때 단언한다.
+
+## 테스트 보조 코드
+
+새 보조 코드를 만들기 전에 아래를 먼저 쓴다.
+
+| 위치                                                 | 용도                                                                                                                                   |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/rp2040js/test-utils/create-test-driver.ts` | `createTestDriver()`가 명령어 테스트용 `ICortexTestDriver`를 만든다. 기본값은 `RP2040TestDriver`다.                                    |
+| `packages/rp2040js/test-utils/test-driver-gdb.ts`    | `TEST_GDB_SERVER`에 호스트를 지정하면 `GDBTestDriver`가 포트 3333의 GDB 서버에서 같은 테스트를 실행한다. 이 경로는 실행해 보지 않았다. |
+| `packages/rp2040js/test-utils/gdbclient.ts`          | GDB 원격 프로토콜 클라이언트. `debug/gdbdiff.ts`도 쓴다.                                                                               |
+| `packages/rp2040js/src/clock/mock-clock.ts`          | `MockClock.advance()`가 가상 시계를 마이크로초 단위로 진행한다.                                                                        |
+| `packages/rp2040js/src/utils/assembler.ts`           | 테스트가 쓰는 Thumb 명령어 인코더.                                                                                                     |
+| `packages/rp2040js/src/utils/pio-assembler.ts`       | 테스트가 쓰는 PIO 명령어 인코더.                                                                                                       |
+
+`test-utils`는 배포하지 않는다. `src` 안의 보조 코드는 `dist`에 들어가지만 공개 진입점에서 내보내지 않는다.
+
+## MicroPython 통합 테스트
+
+데모가 공식 MicroPython UF2를 실행하고 USB CDC 출력에서 문자열을 기다린다. 데모는 `apps/demo`에서 실행되므로 이미지도 그 디렉터리에 둔다. 절차는 `.github/workflows/ci-micropython.yml`과 같다.
+
+1. 라이브러리를 빌드한다.
+
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm build
+   ```
+
+2. `littlefs-python`을 설치할 Python 3.10 가상 환경을 만든다. Python 3.12에서는 `apps/demo/test/requirements.txt`의 `littlefs-python` 설치가 실패했다. `setuptools<70`을 함께 설치한다.
+
+   ```sh
+   VENV="${TMPDIR:-/tmp}/rp2040js-littlefs"
+   uv venv --python 3.10 --seed "$VENV"
+   "$VENV/bin/pip" install 'setuptools<70' -r apps/demo/test/requirements.txt
+   ```
+
+3. 펌웨어를 받고 `main.py`를 담은 LittleFS 이미지를 만든 뒤 실행한다. 데모는 `littlefs.img`가 있으면 플래시에 적재한다.
+
+   ```sh
+   cd apps/demo
+   curl -o micropython.uf2 https://micropython.org/resources/firmware/RPI_PICO-20230426-v1.20.0.uf2
+   "$VENV/bin/python" test/mklittlefs.py littlefs.img test/micropython/main.py
+   timeout 10 pnpm start:micropython --image micropython.uf2 --expect-text "Hello, MicroPython!"
+   ```
+
+4. SPI 테스트는 `micropython.uf2`와 `littlefs-spi.img`를 고정 이름으로 읽는다.
+
+   ```sh
+   "$VENV/bin/python" test/mklittlefs.py littlefs-spi.img test/micropython/main-spi.py
+   timeout 10 pnpm test:micropython-spi "hello world" "h" "0123456789abcdef0123456789abcdef0123456789abcdef"
+   ```
+
+- `--expect-text`는 문자열을 찾으면 `TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다.
+- 3단계의 이미지 생성을 건너뛰면 펌웨어가 REPL에서 멈춰 `timeout`이 종료 코드 124로 끝난다.
+- `*.uf2`와 `*.img`는 Git에서 제외한다.
+
+## Pico SDK 통합 테스트
+
+`.github/workflows/ci-pico-sdk.yml`이 Pico SDK로 pico-examples의 `hello_world/usb`를 빌드한다. 만든 `hello_usb.uf2`를 `pnpm start:micropython --image <경로> --expect-text "Hello, world!"`로 실행한다. 로컬에서 재현하려면 `gcc-arm-none-eabi`와 CMake가 필요하다. 이 절차는 로컬에서 실행해 보지 않았다.
+
+## 완료 전 정리
+
+- 이번에 추가하거나 수정한 테스트만 검토한다. 중복, 탐색용, 구현 세부사항에만 의존하는 검사는 통합한다.
+- 재현한 버그와 중요한 실패 경로의 유일한 검증을 유지한다.
+- 기존 테스트를 약화하거나 제거할 경우 계약, 대체 검증, 이유를 함께 기록한다.
+- 커버리지 수치와 테스트 개수를 완료 기준으로 쓰지 않는다. 테스트가 보호하는 동작을 기록한다.
