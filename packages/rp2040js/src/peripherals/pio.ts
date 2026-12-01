@@ -933,6 +933,8 @@ export class StateMachine {
       return;
     }
 
+    // 멈췄던 OUT PC가 풀리며 PC를 바꿨는지 기록한다. 바꿨으면 풀릴 때 PC를 넘기지 않는다
+    let pcWritten = false;
     switch (this.waitType) {
       case WaitType.IRQ: {
         const irqValue = !!(this.pio.irq & (1 << this.waitIndex));
@@ -978,7 +980,11 @@ export class StateMachine {
       case WaitType.Out: {
         if (!this.txFIFO.empty) {
           this.outputShiftReg = this.txFIFO.pull();
+          // OUT PC만 updatePC를 내린다. 멈춤 동안 내려 둔 값은 바로 되돌린다
+          this.updatePC = true;
           this.outInstruction(this.waitIndex);
+          pcWritten = !this.updatePC;
+          this.updatePC = false;
           this.waiting = false;
           this.updateDMATx();
           this.pio.checkInterrupts();
@@ -988,13 +994,25 @@ export class StateMachine {
     }
 
     if (!this.waiting) {
-      if (this.advanceOnRelease) {
+      if (this.advanceOnRelease && !pcWritten) {
         this.nextPC();
       }
       this.cycles += this.waitDelay;
+      const execStalled = this.execCtrl & EXECCTRL_EXEC_STALLED;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
       // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
       this.clearStallLatches();
+      if (this.execValid) {
+        // 멈췄던 OUT EXEC가 풀려 명령 래치를 채웠다. 다음 프로그램 명령보다 대상 명령을 먼저 실행한다.
+        // PC는 위에서 OUT EXEC 몫으로 이미 넘겼으므로 대상 명령은 PC를 진행시키지 않는다(§3.5.7).
+        // SMx_INSTR로 주입한 OUT EXEC의 대상 명령이 멈추면 EXEC_STALLED를 다시 켠다.
+        this.execValid = false;
+        this.advanceOnRelease = false;
+        this.executeInstruction(this.execOpcode);
+        if (this.waiting && execStalled) {
+          this.execCtrl |= EXECCTRL_EXEC_STALLED;
+        }
+      }
     }
   }
 }

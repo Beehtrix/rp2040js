@@ -904,6 +904,94 @@ describe('PIO', () => {
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
       });
     });
+
+    it('프로그램의 OUT EXEC 대상이 JMP면 PC는 점프 대상이고 더 진행하지 않는다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(INSTR_MEM1, pioOUT(PIO_DEST_EXEC, 32));
+      await cpu.writeUint32(INSTR_MEM2, pioJMP(PIO_COND_ALWAYS, 2));
+      await cpu.writeUint32(INSTR_MEM5, pioJMP(PIO_COND_ALWAYS, 5));
+      await cpu.writeUint32(TXF0, pioJMP(PIO_COND_ALWAYS, 5));
+      await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+      await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
+      await cpu.writeUint32(CTRL, 1);
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+    });
+
+    it('WRAP_TOP의 OUT EXEC 대상이 멈추면 PC는 WRAP_BOTTOM으로 넘어간다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(
+        SM0_EXECCTRL,
+        (2 << EXECCTRL_WRAP_BOTTOM_SHIFT) | (4 << EXECCTRL_WRAP_TOP_SHIFT),
+      );
+      await cpu.writeUint32(INSTR_MEM2, pioJMP(PIO_COND_ALWAYS, 2));
+      await cpu.writeUint32(INSTR_MEM4, pioOUT(PIO_DEST_EXEC, 32));
+      await cpu.writeUint32(TXF0, pioPULL(false, true));
+      await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+      await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 4));
+      await cpu.writeUint32(CTRL, 1); // TX FIFO가 비어 EXEC로 실행한 PULL이 멈춘다
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(2);
+    });
+
+    describe('autopull로 멈춘 OUT이 풀리는 경우', () => {
+      // 빈 TX FIFO에서 autopull OUT이 멈춘다. CPU가 TX FIFO에 쓰면 그 자리에서 멈춤이 풀린다.
+      async function enableAutopull() {
+        await resetStateMachines();
+        await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR | SHIFTCTRL_AUTOPULL);
+      }
+
+      /** SM0을 멈춘 뒤 X를 RX FIFO로 내보내 읽는다. */
+      async function readX() {
+        await cpu.writeUint32(CTRL, 0);
+        await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_MOV_DEST_ISR, PIO_OP_NONE, PIO_SRC_X));
+        await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+        return cpu.readUint32(RXF0);
+      }
+
+      it('프로그램의 OUT EXEC가 풀리면 대상 명령을 다음 프로그램 명령보다 먼저 실행한다', async () => {
+        await enableAutopull();
+        // 1번: OUT EXEC, 2번: X <- Y, 3번: 제자리 점프. 대상 명령은 Y에 7을 넣는다
+        await cpu.writeUint32(INSTR_MEM1, pioOUT(PIO_DEST_EXEC, 32));
+        await cpu.writeUint32(INSTR_MEM2, pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_Y));
+        await cpu.writeUint32(INSTR_MEM3, pioJMP(PIO_COND_ALWAYS, 3));
+        await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_Y, 0));
+        await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
+        await cpu.writeUint32(CTRL, 1);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
+
+        await cpu.writeUint32(TXF0, pioSET(PIO_DEST_Y, 7));
+        // SM0을 껐다 켜서 남은 프로그램을 실행한다
+        await cpu.writeUint32(CTRL, 0);
+        await cpu.writeUint32(CTRL, 1);
+        expect(await readX()).toEqual(7);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(3);
+      });
+
+      it('SMx_INSTR로 주입한 OUT EXEC가 풀리면 대상 명령을 실행한다', async () => {
+        await enableAutopull();
+        await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 2));
+        await cpu.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_EXEC, 32));
+        expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+          EXECCTRL_EXEC_STALLED,
+        );
+
+        await cpu.writeUint32(TXF0, pioJMP(PIO_COND_ALWAYS, 5));
+        expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+      });
+
+      it('프로그램의 OUT PC가 풀리면 PC는 OSR에서 꺼낸 값이다', async () => {
+        await enableAutopull();
+        await cpu.writeUint32(INSTR_MEM1, pioOUT(PIO_DEST_PC, 5));
+        await cpu.writeUint32(INSTR_MEM3, pioJMP(PIO_COND_ALWAYS, 3));
+        await cpu.writeUint32(INSTR_MEM4, pioJMP(PIO_COND_ALWAYS, 4));
+        await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
+        await cpu.writeUint32(CTRL, 1);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
+
+        await cpu.writeUint32(TXF0, 3);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(3);
+      });
+    });
   });
 
   describe('SHIFTCTRL.FJOIN', () => {
