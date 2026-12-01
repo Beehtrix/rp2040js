@@ -97,6 +97,44 @@ describe('RPPWM', () => {
       clock.tick(1);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
     });
+
+    // 데이터시트 §4.5.2.8, 그림 114: PH_ADV는 카운트 enable 펄스를 하나 끼워 넣는다.
+    // 카운터가 wrap하면 일반 카운트와 같이 인터럽트 요청이 난다(§4.5.2.7).
+    it('일반 모드에서 카운터가 TOP일 때 PH_ADV를 쓰면 같은 쓰기에서 wrap 인터럽트가 난다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_TOP, 999);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(CH0_CTR, 999);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(0);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
+    });
+
+    it('phase-correct에서 카운터가 내려온 끝일 때 PH_ADV를 쓰면 같은 쓰기에서 wrap 인터럽트가 난다', () => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_TOP, 3);
+      rp2040.writeUint32(CH0_CSR, CSR_EN | CSR_PH_CORRECT);
+      // 주기는 8사이클이다. 7사이클째가 내려온 끝(카운터 0)이고 8사이클째에 0으로 돌아온다.
+      clock.tick(7 * 8);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(0);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(0);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
+    });
+
+    it('PH_RET으로 0에서 TOP으로 돌아가도 wrap 인터럽트는 나지 않는다', () => {
+      // wrap은 카운터가 TOP을 지나 0으로 돌아올 때의 이벤트다(§4.5.2.7). 뒤로 가는 경우는 wrap이 아니다.
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_TOP, 999);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(CH0_CTR, 0);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_RET);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(999);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+    });
   });
 
   describe('출력 파형', () => {
@@ -373,6 +411,80 @@ describe('RPPWM', () => {
       rp2040.writeUint32(CH0_CSR_ADDR, CSR_EN);
       rp2040.gpio[3].setInputValue(true);
       expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+    });
+
+    describe('상승 에지 모드의 wrap과 출력', () => {
+      // 채널 1의 A 핀은 GPIO2다(Table 525). B 핀은 GPIO3이고 입력이다.
+      const GPIO2_CTRL = 0x40014000 + 2 * 8 + 4;
+      const CH1_CC = PWM_BASE + 0x20;
+      const INTR_CH1 = 1 << 1;
+
+      /** TOP=3, CC A=2로 채널 1을 상승 에지 모드로 켠다. */
+      function setupEdgeMode() {
+        const rp2040 = new RP2040(new MockClock());
+        rp2040.writeUint32(GPIO2_CTRL, FUNCSEL_PWM);
+        rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
+        rp2040.writeUint32(CH1_DIV, 1 << 4);
+        rp2040.writeUint32(CH1_TOP, 3);
+        rp2040.writeUint32(CH1_CC, 2);
+        rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING | CSR_EN);
+        const pulse = () => {
+          rp2040.gpio[3].setInputValue(true);
+          rp2040.gpio[3].setInputValue(false);
+        };
+        const outputA = () => rp2040.gpio[2].value === GPIOPinState.High;
+        return { rp2040, pulse, outputA };
+      }
+
+      // 데이터시트 §4.5.2.5: 에지 모드에서 카운터는 B 핀 에지마다 1씩 센다.
+      // §4.5.2.7: 카운터가 wrap할 때마다 인터럽트 요청이 난다. 카운트 근원에 따른 예외가 없다.
+      it('카운터가 TOP에서 0으로 돌아오는 에지에서 wrap 인터럽트가 난다', () => {
+        const { rp2040, pulse } = setupEdgeMode();
+        for (let i = 0; i < 3; i++) {
+          pulse();
+        }
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(3);
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(0);
+        pulse();
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(0);
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(INTR_CH1);
+      });
+
+      it('A 출력은 카운터 < CC이면 high다(CC A=2)', () => {
+        const { pulse, outputA, rp2040 } = setupEdgeMode();
+        // 카운터 0~3과 wrap 뒤 0·1을 차례로 본다.
+        const levels = [outputA()];
+        for (let i = 0; i < 5; i++) {
+          pulse();
+          levels.push(outputA());
+        }
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+        expect(levels).toEqual([true, true, false, false, true, true]);
+      });
+
+      it('EN 레지스터(0xa0)로 켜도 A 출력이 카운터 < CC를 따른다', () => {
+        const rp2040 = new RP2040(new MockClock());
+        rp2040.writeUint32(GPIO2_CTRL, FUNCSEL_PWM);
+        rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
+        rp2040.writeUint32(CH1_DIV, 1 << 4);
+        rp2040.writeUint32(CH1_CC, 2);
+        rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING);
+        rp2040.writeUint32(PWM_BASE + 0xa0, 1 << 1);
+        expect(rp2040.gpio[2].value).toBe(GPIOPinState.High);
+      });
+
+      it('CC 변경은 wrap 때 반영된다', () => {
+        const { rp2040, pulse, outputA } = setupEdgeMode();
+        rp2040.writeUint32(CH1_CC, 1);
+        pulse(); // 카운터 1: 아직 CC=2가 적용 중이라 high
+        expect(outputA()).toBe(true);
+        for (let i = 0; i < 3; i++) {
+          pulse(); // 카운터 2, 3, 0(wrap)
+        }
+        expect(outputA()).toBe(true); // 카운터 0 < 1
+        pulse(); // 카운터 1: 새 CC=1이라 low
+        expect(outputA()).toBe(false);
+      });
     });
   });
 

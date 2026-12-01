@@ -140,10 +140,10 @@ class PWMChannel {
         this.csr = value & ~(CSR_PH_ADV | CSR_PH_RET);
         if (value & CSR_EN) {
           if (value & CSR_PH_ADV) {
-            this.timer.advance(1);
+            this.advanceCounter(1);
           }
           if (value & CSR_PH_RET) {
-            this.timer.advance(-1);
+            this.advanceCounter(-1);
           }
         }
         this.divMode = (this.csr >> CSR_DIVMODE_SHIFT) & CSR_DIVMODE_MASK;
@@ -202,6 +202,16 @@ class PWMChannel {
   }
 
   /**
+   * 시간 흐름이 아니라 직접 카운터를 옮긴다(PH_ADV·PH_RET, 에지 모드의 B 핀 에지).
+   * 이 경로로 카운터가 0으로 돌아오면 알람이 오지 않으므로 여기서 wrap을 처리한다(§4.5.2.7, §4.5.2.8).
+   */
+  private advanceCounter(delta: number) {
+    if (this.timer.advance(delta)) {
+      this.wrap();
+    }
+  }
+
+  /**
    * 카운터가 0으로 돌아올 때 호출한다. phase-correct에서도 카운터가 TOP에서 방향을 바꿀 때는
    * 호출하지 않는다(데이터시트 §4.5.2.7).
    */
@@ -214,11 +224,12 @@ class PWMChannel {
   }
 
   /**
-   * 실행 중인 채널의 출력을 현재 카운터와 적용 중인 CC의 비교(카운터 < CC이면 high)로 맞춘다.
+   * EN이 켜진 채널의 출력을 현재 카운터와 적용 중인 CC의 비교(카운터 < CC이면 high)로 맞춘다.
    * enable 직후나 카운터를 직접 옮긴 직후에는 알람이 오기 전까지 출력이 낡은 값으로 남기 때문이다.
    */
   private refreshOutputs() {
-    if (!this.timer.enable) {
+    // 에지 모드와 B 게이트 모드에서는 EN이 켜져 있어도 timer.enable이 꺼져 있다. 카운터는 계속 의미가 있다.
+    if (!(this.csr & CSR_EN)) {
       return;
     }
     const { counter } = this.timer;
@@ -284,7 +295,7 @@ class PWMChannel {
     }
 
     if (this.tickCounter >= this.timer.prescaler) {
-      this.timer.advance(1);
+      this.advanceCounter(1);
       this.tickCounter -= this.timer.prescaler;
     }
   }
@@ -307,6 +318,8 @@ class PWMChannel {
       this.csr &= ~CSR_EN;
     }
     this.updateEnable();
+    // 에지 모드처럼 timer.enable이 바뀌지 않는 경우에도 켜는 순간 출력을 맞춘다
+    this.refreshOutputs();
   }
 }
 

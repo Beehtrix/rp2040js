@@ -46,16 +46,23 @@ export class Timer32 {
    * decrease the counter if the timer is running in Decrement mode.
    *
    * @param delta The value to add to the counter. Can be negative.
+   * @returns 카운터가 앞으로 가다 한 주기를 넘어 raw 0으로 돌아왔으면 true. 시간이 흘러 생기는 wrap은
+   *   알람이 알리지만, advance()로 건너뛴 wrap은 알람이 놓치므로 호출자가 직접 처리해야 한다.
+   *   뒤로 가서 0을 지나 TOP으로 돌아가는 경우는 wrap이 아니다.
    */
   advance(delta: number) {
+    const before = this.rawCounter;
     this.baseValue += delta;
+    let wrapped = false;
     if (this.topValue !== 0xffffffff) {
       // Keep the base value in range, so that retarding past 0 wraps around to the top
       const topModulo =
         this.timerMode === TimerMode.ZigZag ? zigZagPeriod(this.topValue) : this.topValue + 1;
       this.baseValue = ((this.baseValue % topModulo) + topModulo) % topModulo;
+      wrapped = delta > 0 && before + delta >= topModulo;
     }
     this.updated();
+    return wrapped;
   }
 
   get rawCounter() {
