@@ -64,6 +64,22 @@ class PWMChannel {
   readonly alarmB = new Timer32PeriodicAlarm(this.timer, () => {
     this.setB(false);
   });
+  // phase-correct 모드에서 카운터가 내려가다 CC보다 작아지면 출력이 다시 high가 된다.
+  // 데이터시트 §4.5.2.1, 그림 107: 출력은 일반 모드와 같이 카운터 < CC이면 high다.
+  readonly alarmARise = new Timer32PeriodicAlarm(
+    this.timer,
+    () => {
+      this.setA(true);
+    },
+    true,
+  );
+  readonly alarmBRise = new Timer32PeriodicAlarm(
+    this.timer,
+    () => {
+      this.setB(true);
+    },
+    true,
+  );
   readonly alarmBottom = new Timer32PeriodicAlarm(this.timer, () => this.wrap());
 
   csr: number = 0;
@@ -90,7 +106,11 @@ class PWMChannel {
   ) {
     this.alarmA.enable = true;
     this.alarmB.enable = true;
+    this.alarmARise.enable = true;
+    this.alarmBRise.enable = true;
     this.alarmBottom.enable = true;
+    // 카운터가 바뀌면(enable, CTR 쓰기, PH_ADV·PH_RET, 모드 전환) 출력을 카운터와 CC의 비교 결과에 맞춘다.
+    this.timer.listeners.push(() => this.refreshOutputs());
   }
 
   readRegister(offset: number) {
@@ -166,8 +186,8 @@ class PWMChannel {
 
   private updateDoubleBuffered() {
     if (this.ccUpdated) {
-      this.alarmB.target = this.cc >>> 16;
-      this.alarmA.target = this.cc & 0xffff;
+      this.alarmB.target = this.alarmBRise.target = this.cc >>> 16;
+      this.alarmA.target = this.alarmARise.target = this.cc & 0xffff;
       this.ccUpdated = false;
     }
     if (this.topUpdated) {
@@ -176,13 +196,29 @@ class PWMChannel {
     }
   }
 
+  /**
+   * 카운터가 0으로 돌아올 때 호출한다. phase-correct에서도 카운터가 TOP에서 방향을 바꿀 때는
+   * 호출하지 않는다(데이터시트 §4.5.2.7).
+   */
   private wrap() {
     this.pwm.channelInterrupt(this.index);
     this.updateDoubleBuffered();
-    if (!(this.csr & CSR_PH_CORRECT)) {
-      this.setA(this.alarmA.target > 0);
-      this.setB(this.alarmB.target > 0);
+    // 카운터 0에서는 CC > 0이면 카운터 < CC이므로 high다
+    this.setA(this.alarmA.target > 0);
+    this.setB(this.alarmB.target > 0);
+  }
+
+  /**
+   * 실행 중인 채널의 출력을 현재 카운터와 적용 중인 CC의 비교(카운터 < CC이면 high)로 맞춘다.
+   * enable 직후나 카운터를 직접 옮긴 직후에는 알람이 오기 전까지 출력이 낡은 값으로 남기 때문이다.
+   */
+  private refreshOutputs() {
+    if (!this.timer.enable) {
+      return;
     }
+    const { counter } = this.timer;
+    this.setA(counter < this.alarmA.target);
+    this.setB(counter < this.alarmB.target);
   }
 
   setA(value: boolean) {

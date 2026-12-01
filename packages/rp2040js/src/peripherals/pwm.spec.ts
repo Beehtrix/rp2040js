@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { GPIOPinState } from '../gpio-pin.js';
 import { RP2040 } from '../rp2040.js';
 
 const PWM_BASE = 0x40050000;
 const CH0_CSR = PWM_BASE + 0x00;
 const CH0_CTR = PWM_BASE + 0x08;
+const CH0_CC = PWM_BASE + 0x0c;
 const CH0_TOP = PWM_BASE + 0x10;
 const CH1_CSR = PWM_BASE + 0x14;
 const CH1_TOP = PWM_BASE + 0x24;
@@ -18,6 +20,9 @@ const ATOMIC_CLEAR = 0x3000;
 const CSR_PH_ADV = 1 << 7;
 const CSR_PH_RET = 1 << 6;
 const CSR_EN = 1 << 0;
+const CSR_PH_CORRECT = 1 << 1;
+const CSR_A_INV = 1 << 2;
+const CSR_B_INV = 1 << 3;
 
 describe('RPPWM', () => {
   describe('PH_ADV / PH_RET', () => {
@@ -90,6 +95,171 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
       clock.tick(1);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
+    });
+  });
+
+  describe('출력 파형', () => {
+    // 채널 0의 A·B 출력은 GPIO0·GPIO1이다(데이터시트 Table 525). 시스템 클럭은 125MHz라 1사이클이 8ns다.
+    const GPIO0_CTRL = 0x40014000 + 4;
+    const GPIO1_CTRL = 0x40014000 + 1 * 8 + 4;
+    const FUNCSEL_PWM = 4;
+    const NANOS_PER_CYCLE = 8;
+    const TOP = 1000;
+    const CC_A = 100;
+    const CC_B = 250;
+
+    interface Edge {
+      cycle: number;
+      high: boolean;
+    }
+
+    /** TOP=1000, CC A=100·B=250, DIV=1로 채널 0을 켜고 A·B 핀의 변화 시각(사이클)을 기록한다. */
+    function setupChannel0(csr: number) {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(GPIO0_CTRL, FUNCSEL_PWM);
+      rp2040.writeUint32(GPIO1_CTRL, FUNCSEL_PWM);
+      rp2040.writeUint32(CH0_TOP, TOP);
+      rp2040.writeUint32(CH0_CC, (CC_B << 16) | CC_A);
+      const start = clock.nanos;
+      const edgesA: Edge[] = [];
+      const edgesB: Edge[] = [];
+      const record = (edges: Edge[]) => (state: GPIOPinState) => {
+        edges.push({
+          cycle: (clock.nanos - start) / NANOS_PER_CYCLE,
+          high: state === GPIOPinState.High,
+        });
+      };
+      rp2040.gpio[0].addListener(record(edgesA));
+      rp2040.gpio[1].addListener(record(edgesB));
+      rp2040.writeUint32(CH0_CSR, csr | CSR_EN);
+      const run = (cycles: number) => clock.tick(cycles * NANOS_PER_CYCLE);
+      return { rp2040, edgesA, edgesB, run };
+    }
+
+    /** 변화 목록에서 지정한 사이클의 출력 레벨을 구한다. 첫 변화 전에는 low다. */
+    function levelAt(edges: Edge[], cycle: number) {
+      let level = false;
+      for (const edge of edges) {
+        if (edge.cycle > cycle) break;
+        level = edge.high;
+      }
+      return level;
+    }
+
+    function highCycles(edges: Edge[], from: number, to: number) {
+      let count = 0;
+      for (let cycle = from; cycle < to; cycle++) {
+        if (levelAt(edges, cycle)) count++;
+      }
+      return count;
+    }
+
+    function toTuples(edges: Edge[]) {
+      return edges.map(({ cycle, high }) => [cycle, high]);
+    }
+
+    describe('phase-correct', () => {
+      it('주기가 (TOP+1)×2 = 2002 사이클이다', () => {
+        // 데이터시트 §4.5.2.6: period = (TOP + 1) × (PH_CORRECT + 1) × DIV
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        // 카운터는 TOP까지 올라간 뒤 TOP에서 한 사이클 더 머물고 0까지 내려오며, 2002사이클째에 다시 0에서 올라간다.
+        const checkpoints = [1000, 1001, 1002, 2001, 2002, 2003, 4004];
+        let elapsed = 0;
+        const counters = checkpoints.map((cycle) => {
+          run(cycle - elapsed);
+          elapsed = cycle;
+          return rp2040.readUint32(CH0_CTR);
+        });
+        expect(counters).toEqual([1000, 1000, 999, 0, 0, 1, 0]);
+      });
+
+      it('올라갈 때와 내려갈 때 모두 카운터 < CC이면 A·B가 high다', () => {
+        // 데이터시트 §4.5.2.1, 그림 107: 출력은 일반 모드와 같은 비교를 쓴다.
+        const { edgesA, edgesB, run } = setupChannel0(CSR_PH_CORRECT);
+        run(8008);
+        // 카운터 0에서 high, 올라가며 CC에서 low, 내려오며 CC 아래(2002-CC 사이클째)에서 high
+        expect(toTuples(edgesA)).toEqual([
+          [0, true],
+          [100, false],
+          [1902, true],
+          [2102, false],
+          [3904, true],
+          [4104, false],
+          [5906, true],
+          [6106, false],
+          [7908, true],
+        ]);
+        expect(toTuples(edgesB)).toEqual([
+          [0, true],
+          [250, false],
+          [1752, true],
+          [2252, false],
+          [3754, true],
+          [4254, false],
+          [5756, true],
+          [6256, false],
+          [7758, true],
+        ]);
+      });
+
+      it('한 주기 동안 high 사이클 수가 2×CC다', () => {
+        const { edgesA, edgesB, run } = setupChannel0(CSR_PH_CORRECT);
+        run(4004);
+        expect(highCycles(edgesA, 2002, 4004)).toEqual(2 * CC_A);
+        expect(highCycles(edgesB, 2002, 4004)).toEqual(2 * CC_B);
+      });
+
+      it('A_INV·B_INV는 출력 레벨을 뒤집는다', () => {
+        const { edgesA, edgesB, run } = setupChannel0(CSR_PH_CORRECT | CSR_A_INV | CSR_B_INV);
+        run(4004);
+        expect(highCycles(edgesA, 2002, 4004)).toEqual(2002 - 2 * CC_A);
+        expect(highCycles(edgesB, 2002, 4004)).toEqual(2002 - 2 * CC_B);
+        expect(levelAt(edgesA, 0)).toBe(false);
+        expect(levelAt(edgesA, 100)).toBe(true);
+      });
+
+      it('wrap 인터럽트는 카운터가 0으로 돌아올 때만 난다(8008 사이클 동안 4회)', () => {
+        // 데이터시트 §4.5.2.7: phase-correct에서는 카운터가 0으로 돌아올 때 인터럽트 요청이 난다.
+        const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
+        let count = 0;
+        const clearAndCount = () => {
+          if (rp2040.readUint32(PWM_INTR) & 1) {
+            count++;
+            rp2040.writeUint32(PWM_INTR, 1);
+          }
+        };
+        for (let cycle = 0; cycle < 8008; cycle++) {
+          run(1);
+          clearAndCount();
+          // TOP에서 방향이 바뀌는 1001·1002사이클째(2002 주기 안)에는 인터럽트가 없어야 한다.
+          if (cycle % 2002 === 1001 || cycle % 2002 === 1002) {
+            expect(rp2040.readUint32(PWM_INTR) & 1).toBe(0);
+          }
+        }
+        expect(count).toBe(4);
+      });
+    });
+
+    describe('일반 모드', () => {
+      it('enable 직후 CC > 0이면 카운터 0에서 출력이 high다', () => {
+        // 데이터시트 §4.5.2.1: 카운터 < CC이면 high이므로 카운터 0에서 high다.
+        const { edgesA, edgesB, run } = setupChannel0(0);
+        // 2002사이클째의 두 번째 wrap 직전까지 본다.
+        run(2001);
+        expect(toTuples(edgesA)).toEqual([
+          [0, true],
+          [100, false],
+          [1001, true],
+          [1101, false],
+        ]);
+        expect(toTuples(edgesB)).toEqual([
+          [0, true],
+          [250, false],
+          [1001, true],
+          [1251, false],
+        ]);
+      });
     });
   });
 

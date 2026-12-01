@@ -6,6 +6,15 @@ export enum TimerMode {
   ZigZag,
 }
 
+/**
+ * ZigZag 모드의 한 주기에 해당하는 raw 카운터 값의 개수.
+ * 데이터시트 §4.5.2.6: phase-correct 주기는 (TOP + 1) × 2 사이클이다.
+ * raw 0..TOP은 올라가는 구간, TOP+1..2*TOP+1은 내려가는 구간이다. TOP과 0은 각각 두 사이클씩 머문다.
+ */
+function zigZagPeriod(top: number) {
+  return (top + 1) * 2;
+}
+
 export class Timer32 {
   private baseValue = 0;
   private baseNanos = 0;
@@ -27,7 +36,7 @@ export class Timer32 {
   }
 
   set(value: number, zigZagDown = false) {
-    this.baseValue = zigZagDown ? this.topValue * 2 - value : value;
+    this.baseValue = zigZagDown ? this.topValue * 2 + 1 - value : value;
     this.baseNanos = this.clock.nanos;
     this.updated();
   }
@@ -42,7 +51,8 @@ export class Timer32 {
     this.baseValue += delta;
     if (this.topValue !== 0xffffffff) {
       // Keep the base value in range, so that retarding past 0 wraps around to the top
-      const topModulo = this.timerMode === TimerMode.ZigZag ? this.topValue * 2 : this.topValue + 1;
+      const topModulo =
+        this.timerMode === TimerMode.ZigZag ? zigZagPeriod(this.topValue) : this.topValue + 1;
       this.baseValue = ((this.baseValue % topModulo) + topModulo) % topModulo;
     }
     this.updated();
@@ -55,7 +65,7 @@ export class Timer32 {
     }
     const zigzag = timerMode == TimerMode.ZigZag;
     const ticks = ((this.clock.nanos - baseNanos) / 1e9) * (baseFreq / prescalerValue);
-    const topModulo = zigzag ? this.topValue * 2 : this.topValue + 1;
+    const topModulo = zigzag ? zigZagPeriod(this.topValue) : this.topValue + 1;
     const delta = timerMode == TimerMode.Decrement ? topModulo - (ticks % topModulo) : ticks;
     let currentValue = Math.round(baseValue + delta);
     if (this.topValue != 0xffffffff) {
@@ -67,7 +77,7 @@ export class Timer32 {
   get counter() {
     let currentValue = this.rawCounter;
     if (this.timerMode == TimerMode.ZigZag && currentValue > this.topValue) {
-      currentValue = this.topValue * 2 - currentValue;
+      currentValue = this.topValue * 2 + 1 - currentValue;
     }
     return currentValue >>> 0;
   }
@@ -150,9 +160,14 @@ export class Timer32PeriodicAlarm {
   private enabled = false;
   private clockAlarm;
 
+  /**
+   * @param zigZagDown true이면 ZigZag 모드에서 카운터가 내려가다 target보다 작아지는 시점(카운터 = target - 1)에
+   *   알람을 낸다. false이면 카운터가 올라가다 target과 같아지는 시점에 낸다. 다른 모드에서는 무시한다.
+   */
   constructor(
     readonly timer: Timer32,
     readonly callback: () => void,
+    readonly zigZagDown = false,
   ) {
     this.clockAlarm = this.timer.clock.createAlarm(this.handleAlarm);
     timer.listeners.push(this.update);
@@ -206,14 +221,21 @@ export class Timer32PeriodicAlarm {
     const { timer, targetValue } = this;
     const { top, mode, rawCounter } = timer;
     let cycleDelta = targetValue - rawCounter;
-    if (mode === TimerMode.ZigZag && cycleDelta < 0) {
-      if (cycleDelta < -top) {
-        cycleDelta += 2 * top;
-      } else {
-        cycleDelta = top * 2 - targetValue - rawCounter;
-      }
+    if (this.zigZagDown && mode !== TimerMode.ZigZag) {
+      return;
     }
-    if (top != 0xffffffff) {
+    if (mode === TimerMode.ZigZag) {
+      if (targetValue > top || (this.zigZagDown && targetValue === 0)) {
+        // 카운터가 target에 닿거나 그 아래로 내려가는 일이 없으므로 알람을 건너뛴다
+        return;
+      }
+      const period = zigZagPeriod(top);
+      const rawTarget = this.zigZagDown ? period - targetValue : targetValue;
+      cycleDelta = rawTarget - rawCounter;
+      if (cycleDelta <= 0) {
+        cycleDelta += period;
+      }
+    } else if (top != 0xffffffff) {
       if (cycleDelta <= 0) {
         cycleDelta += top + 1;
       }
