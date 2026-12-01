@@ -92,6 +92,11 @@ class PWMChannel {
   topUpdated = false;
   tickCounter = 0;
   divMode = PWMDivMode.FreeRunning;
+  /**
+   * PH_RET이 카운터를 wrap 지점 뒤로 되돌렸는지 여부.
+   * 이때 다음에 wrap 지점을 다시 넘는 것은 하드웨어에 없는 두 번째 wrap이다.
+   */
+  private retardedPastWrap = false;
 
   // GPIO pin indices: Table 525. Mapping of PWM channels to GPIO pins on RP2040
   readonly pinA1 = this.index * 2;
@@ -138,6 +143,12 @@ class PWMChannel {
         }
         // PH_ADV and PH_RET are self-clearing, so they never appear in the stored csr value
         this.csr = value & ~(CSR_PH_ADV | CSR_PH_RET);
+        this.divMode = (this.csr >> CSR_DIVMODE_SHIFT) & CSR_DIVMODE_MASK;
+        this.setBDirection(this.divMode === PWMDivMode.FreeRunning);
+        this.updateEnable();
+        this.lastBValue = this.gpioBValue;
+        this.timer.mode = value & CSR_PH_CORRECT ? TimerMode.ZigZag : TimerMode.Increment;
+        // 끼워 넣거나 지운 펄스는 같은 쓰기로 바뀐 모드(PH_CORRECT, DIVMODE)에서 센다
         if (value & CSR_EN) {
           if (value & CSR_PH_ADV) {
             this.advanceCounter(1);
@@ -146,11 +157,6 @@ class PWMChannel {
             this.advanceCounter(-1);
           }
         }
-        this.divMode = (this.csr >> CSR_DIVMODE_SHIFT) & CSR_DIVMODE_MASK;
-        this.setBDirection(this.divMode === PWMDivMode.FreeRunning);
-        this.updateEnable();
-        this.lastBValue = this.gpioBValue;
-        this.timer.mode = value & CSR_PH_CORRECT ? TimerMode.ZigZag : TimerMode.Increment;
         // A_INV·B_INV 변경은 다음 알람을 기다리지 않고 바로 출력에 반영한다
         this.refreshOutputs();
         break;
@@ -164,6 +170,7 @@ class PWMChannel {
       case CHn_CTR: {
         // phase-correct에서 내려가는 중이면 방향을 유지한다. TOP보다 큰 값은 올라가는 구간으로 둔다.
         const counter = value & 0xffff;
+        this.retardedPastWrap = false;
         this.timer.set(counter, this.timer.countingDown && counter <= this.timer.top);
         break;
       }
@@ -206,6 +213,12 @@ class PWMChannel {
    * 이 경로로 카운터가 0으로 돌아오면 알람이 오지 않으므로 여기서 wrap을 처리한다(§4.5.2.7, §4.5.2.8).
    */
   private advanceCounter(delta: number) {
+    // 하드웨어의 PH_RET은 다음 count enable 펄스를 지울 뿐이다(§4.5.2.8, 그림 114).
+    // raw 0(방금 wrap한 지점)에서 지우면 카운터는 0에 한 칸 더 머물고 wrap은 다시 나지 않는다.
+    // 이 구현은 카운터를 한 칸 되돌리므로, 되돌린 뒤 다시 0으로 넘어가는 wrap 한 번을 건너뛴다.
+    if (delta < 0 && this.timer.rawCounter === 0) {
+      this.retardedPastWrap = true;
+    }
     if (this.timer.advance(delta)) {
       this.wrap();
     }
@@ -216,8 +229,13 @@ class PWMChannel {
    * 호출하지 않는다(데이터시트 §4.5.2.7).
    */
   private wrap() {
-    this.pwm.channelInterrupt(this.index);
-    this.updateDoubleBuffered();
+    if (this.retardedPastWrap) {
+      // PH_RET으로 되돌린 wrap 지점을 다시 넘는 경우다. 하드웨어에서는 이 wrap이 나지 않는다.
+      this.retardedPastWrap = false;
+    } else {
+      this.pwm.channelInterrupt(this.index);
+      this.updateDoubleBuffered();
+    }
     // 카운터 0에서는 CC > 0이면 카운터 < CC이므로 high다
     this.setA(this.alarmA.target > 0);
     this.setB(this.alarmB.target > 0);
@@ -276,6 +294,10 @@ class PWMChannel {
       return;
     }
     this.lastBValue = value;
+    // EN이 꺼져 있으면 이벤트 선택 단계에서 카운트 펄스가 막힌다(§4.5.2.5, 그림 113)
+    if (!(this.csr & CSR_EN)) {
+      return;
+    }
     switch (this.divMode) {
       case PWMDivMode.BGated:
         this.updateEnable();

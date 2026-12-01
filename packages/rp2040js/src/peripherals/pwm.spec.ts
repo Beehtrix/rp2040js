@@ -135,6 +135,38 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(CH0_CTR)).toEqual(999);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
     });
+
+    // 데이터시트 §4.5.2.8, 그림 114: PH_RET은 다음 count enable 펄스를 지운다.
+    // wrap 직후에 쓰면 카운터가 0에 한 칸 더 머물 뿐이고 wrap은 TOP + 1칸 뒤에 한 번 난다.
+    it('wrap 직후 PH_RET을 쓰면 한 칸 뒤에 wrap 인터럽트가 다시 나지 않는다', () => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_TOP, 9);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      // 125MHz에서 한 칸은 8ns다. 10칸 뒤에 첫 wrap이 난다.
+      clock.tick(10 * 8);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
+      rp2040.writeUint32(PWM_INTR, 1);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_RET);
+      clock.tick(8);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(0);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+      clock.tick(9 * 8);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+      clock.tick(8);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
+    });
+
+    it('PH_CORRECT와 PH_ADV를 같이 쓰면 바뀐 모드로 센다', () => {
+      // 일반 모드에서 TOP이면 PH_ADV가 wrap을 낸다. phase-correct에서는 TOP에서 방향만 바뀐다.
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_TOP, 9);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(CH0_CTR, 9);
+      rp2040.writeUint32(CH0_CSR, CSR_EN | CSR_PH_CORRECT | CSR_PH_ADV);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(9);
+      expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
+    });
   });
 
   describe('출력 파형', () => {
@@ -471,6 +503,36 @@ describe('RPPWM', () => {
         rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING);
         rp2040.writeUint32(PWM_BASE + 0xa0, 1 << 1);
         expect(rp2040.gpio[2].value).toBe(GPIOPinState.High);
+      });
+
+      it('EN이 꺼져 있으면 B 핀 에지를 세지 않고 wrap 인터럽트도 내지 않는다', () => {
+        // 데이터시트 §4.5.2.5, 그림 113: EN이 이벤트 선택 출력을 막는다.
+        const { rp2040, pulse } = setupEdgeMode();
+        pulse();
+        rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING);
+        for (let i = 0; i < 4; i++) {
+          pulse();
+        }
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(0);
+      });
+
+      it('wrap 직후 PH_RET을 쓰면 다음 에지가 wrap 인터럽트를 다시 내지 않는다', () => {
+        // 데이터시트 §4.5.2.8: PH_RET은 다음 count enable 펄스를 지운다. 다음 에지에서 카운터는 0에 머문다.
+        const { rp2040, pulse } = setupEdgeMode();
+        for (let i = 0; i < 4; i++) {
+          pulse();
+        }
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(INTR_CH1);
+        rp2040.writeUint32(PWM_INTR, INTR_CH1);
+        rp2040.writeUint32(CH1_CSR | ATOMIC_SET, CSR_PH_RET);
+        pulse();
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(0);
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(0);
+        for (let i = 0; i < 4; i++) {
+          pulse();
+        }
+        expect(rp2040.readUint32(PWM_INTR) & INTR_CH1).toEqual(INTR_CH1);
       });
 
       it('CC 변경은 wrap 때 반영된다', () => {
