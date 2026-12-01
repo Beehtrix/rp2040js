@@ -446,6 +446,42 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
     });
 
+    describe('B 입력으로 선택된 핀만 읽는다', () => {
+      // 채널 1의 B 핀은 GPIO3과 GPIO19다(Table 525). GPIO19_CTRL의 FUNCSEL 기본값은 31(NULL)이다.
+      const GPIO19_CTRL = 0x40014000 + 19 * 8 + 4;
+      const CSR_DIVMODE_GATED = 1 << 4;
+
+      it('PWM이 아닌 다른 B 핀이 high여도 선택된 B 핀의 에지를 센다', () => {
+        const rp2040 = setupRisingEdgeOnChannel1();
+        rp2040.gpio[19].setInputValue(true);
+        for (let i = 0; i < 5; i++) {
+          rp2040.gpio[3].setInputValue(true);
+          rp2040.gpio[3].setInputValue(false);
+        }
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(5);
+      });
+
+      it('B 핀이 하나도 PWM으로 선택되지 않으면 B 게이트 모드는 카운트하지 않는다', () => {
+        const clock = new MockClock();
+        const rp2040 = new RP2040(clock);
+        rp2040.gpio[3].setInputValue(true);
+        rp2040.writeUint32(CH1_DIV, 1 << 4);
+        rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_GATED | CSR_EN);
+        clock.tick(800);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(0);
+      });
+
+      it('두 B 핀이 모두 PWM이면 OR로 본다', () => {
+        const rp2040 = setupRisingEdgeOnChannel1();
+        rp2040.writeUint32(GPIO19_CTRL, FUNCSEL_PWM);
+        rp2040.gpio[19].setInputValue(true);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+        // GPIO19가 high인 동안 GPIO3의 상승은 OR 결과를 바꾸지 않는다
+        rp2040.gpio[3].setInputValue(true);
+        expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+      });
+    });
+
     describe('상승 에지 모드의 wrap과 출력', () => {
       // 채널 1의 A 핀은 GPIO2다(Table 525). B 핀은 GPIO3이고 입력이다.
       const GPIO2_CTRL = 0x40014000 + 2 * 8 + 4;

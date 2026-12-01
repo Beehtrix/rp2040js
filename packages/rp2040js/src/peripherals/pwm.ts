@@ -1,4 +1,5 @@
 import { IClock } from '../clock/clock.js';
+import { FUNCTION_PWM } from '../gpio-pin.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
@@ -277,7 +278,7 @@ class PWMChannel {
 
   get gpioBValue() {
     return (
-      this.pwm.gpioRead(this.pinB1) || (this.pinB2 > 0 ? this.pwm.gpioRead(this.pinB2) : false)
+      this.pwm.gpioRead(this.pinB1) || (this.pinB2 >= 0 ? this.pwm.gpioRead(this.pinB2) : false)
     );
   }
 
@@ -481,8 +482,13 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     }
   }
 
+  /**
+   * PWM B 입력으로 선택된(FUNCSEL이 PWM인) 핀의 입력 레벨만 돌려준다.
+   * 선택되지 않은 핀은 PWM 입력에 연결되지 않으므로 low로 본다(§2.19.2, §4.5.2 Table 536).
+   */
   gpioRead(index: number) {
-    return this.rp2040.gpio[index].inputValue;
+    const pin = this.rp2040.gpio[index];
+    return pin.functionSelect === FUNCTION_PWM && pin.inputValue;
   }
 
   gpioOnInput(index: number) {
