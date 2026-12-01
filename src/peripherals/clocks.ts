@@ -45,6 +45,8 @@ const CLK_REF_CTRL_AUXSRC_PLL_USB = 0x0;
 
 // CLK_REF_DIV has no fractional part, only INT (bits 9:8)
 const CLK_REF_DIV_INT_BITS = 0x300;
+// CLK_ADC_DIV도 INT(비트 9:8)만 있다 (데이터시트 표 233)
+const CLK_ADC_DIV_INT_BITS = 0x300;
 
 // CLK_SYS_CTRL
 const CLK_SYS_CTRL_SRC_MASK = 0x1;
@@ -202,7 +204,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case CLK_REF_CTRL:
         return this.refCtrl & 0b000001100011;
       case CLK_REF_DIV:
-        return this.refDiv & 0x30; // b8..9 = int divisor. no frac divisor present
+        return this.refDiv & CLK_REF_DIV_INT_BITS; // b8..9 = int divisor. no frac divisor present
       case CLK_REF_SELECTED:
         return 1 << (this.refCtrl & 0x03);
       case CLK_SYS_CTRL:
@@ -226,13 +228,13 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case CLK_ADC_CTRL:
         return this.adcCtrl & 0b100110000110011100000;
       case CLK_ADC_DIV:
-        return this.adcDiv & 0x30;
+        return this.adcDiv & CLK_ADC_DIV_INT_BITS;
       case CLK_ADC_SELECTED:
         return 1;
       case CLK_RTC_CTRL:
         return this.rtcCtrl & 0b100110000110011100000;
       case CLK_RTC_DIV:
-        return this.rtcDiv & 0x30;
+        return this.rtcDiv >>> 0; // INT 31:8, FRAC 7:0 모두 읽기 가능
       case CLK_RTC_SELECTED:
         return 1;
       case CLK_SYS_RESUS_CTRL:
