@@ -3,7 +3,12 @@ import { ConsoleLogger, LogLevel, Simulator, USBCDC } from '@cp949/rp2040js';
 import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 import minimist from 'minimist';
 import { bootromB1 } from './bootrom.js';
-import { loadCircuitpythonFlashImage, loadMicropythonFlashImage, loadUF2 } from './load-flash.js';
+import {
+  bootFromFlash,
+  loadCircuitpythonFlashImage,
+  loadMicropythonFlashImage,
+  loadUF2,
+} from './load-flash.js';
 
 const args = minimist(process.argv.slice(2), {
   string: [
@@ -88,5 +93,5 @@ process.stdin.on('data', (chunk) => {
   }
 });
 
-simulator.rp2040.core.PC = 0x10000000;
+bootFromFlash(simulator.rp2040);
 simulator.execute();

@@ -9,6 +9,7 @@ import { RPBUSCTRL } from './peripherals/busctrl.js';
 import { type ClockListener, RPClocks } from './peripherals/clocks.js';
 import { DREQChannel, RPDMA } from './peripherals/dma.js';
 import { RPI2C } from './peripherals/i2c.js';
+import { RPIOQSPI } from './peripherals/io-qspi.js';
 import { RPIO } from './peripherals/io.js';
 import { RPPADS } from './peripherals/pads.js';
 import { Peripheral, UnimplementedPeripheral } from './peripherals/peripheral.js';
@@ -185,15 +186,18 @@ export class RP2040 {
 
   public logger: Logger = new ConsoleLogger(LogLevel.Debug, true);
 
+  readonly ssi = new RPSSI(this, 'SSI');
+  readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
+
   readonly peripherals: { [index: number]: Peripheral } = {
-    0x18000: new RPSSI(this, 'SSI'),
+    0x18000: this.ssi,
     0x40000: new RP2040SysInfo(this, 'SYSINFO_BASE'),
     0x40004: new RP2040SysCfg(this, 'SYSCFG'),
     0x40008: this.clocks,
     0x4000c: new RPReset(this, 'RESETS_BASE'),
     0x40010: new RPPSM(this, 'PSM_BASE'),
     0x40014: new RPIO(this, 'IO_BANK0_BASE'),
-    0x40018: new UnimplementedPeripheral(this, 'IO_QSPI_BASE'),
+    0x40018: this.ioQspi,
     0x4001c: new RPPADS(this, 'PADS_BANK0_BASE', 'bank0'),
     0x40020: new RPPADS(this, 'PADS_QSPI_BASE', 'qspi'),
     0x40024: new RPXOSC(this, 'XOSC_BASE'),

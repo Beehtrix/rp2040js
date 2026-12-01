@@ -4,7 +4,7 @@ import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 import minimist from 'minimist';
 import { bootromB1 } from './bootrom.js';
 import { loadHex } from './intelhex.js';
-import { loadUF2 } from './load-flash.js';
+import { bootFromFlash, loadUF2 } from './load-flash.js';
 
 const args = minimist(process.argv.slice(2), {
   string: [
@@ -108,5 +108,5 @@ if (wakeGpio !== undefined) {
   }, 1);
 }
 
-simulator.rp2040.core.PC = 0x10000000;
+bootFromFlash(simulator.rp2040);
 simulator.execute();

@@ -17,7 +17,7 @@ export const FUNCTION_PIO1 = 7;
 
 export type GPIOPinListener = (state: GPIOPinState, oldState: GPIOPinState) => void;
 
-function applyOverride(value: boolean, overrideType: number) {
+export function applyOverride(value: boolean, overrideType: number) {
   switch (overrideType) {
     case 0:
       return value;

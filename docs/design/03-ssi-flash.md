@@ -1,0 +1,30 @@
+# SSI와 flash 쓰기
+
+`RPSSI`(`packages/rp2040js/src/peripherals/ssi.ts`)는 DR0 프레임을 `SPIFlash`(`spi-flash.ts`)에 전달한다. `RPIOQSPI`(`io-qspi.ts`)는 QSPI SS 핀의 레벨을 정한다. `RP2040.ssi`와 `RP2040.ioQspi`가 두 객체를 가진다.
+
+- `SPIFlash`는 `RP2040.flash` 배열을 직접 바꾼다. XIP 읽기(`RPBus`)는 같은 배열을 읽는다.
+- 쓰기·지우기는 즉시 끝난다. 전송 시간과 WIP는 모델링하지 않는다.
+
+## CS 레벨
+
+`RPIOQSPI.ssPadHigh`가 SS pad 레벨을 계산하고, 값이 바뀔 수 있는 시점마다 `RPSSI.updateChipSelect()`가 flash에 알린다. 호출 시점은 IO_QSPI CTRL 쓰기, SSI `SER`·`SSIENR` 쓰기, DR0 쓰기, SR 읽기다.
+
+| 조건                        | SS pad                                           |
+| --------------------------- | ------------------------------------------------ |
+| FUNCSEL 0(`xip_ss_n`)       | SSI가 구동한다. OUTOVER·OEOVER를 적용한다.       |
+| FUNCSEL 0이 아님(리셋 0x1f) | 구동하는 쪽이 없다. pad의 pull-up 때문에 high다. |
+
+- SSI가 내리는 CS는 `SER` 비트 0과 `SSIENR`이 켜져 있고 첫 프레임을 쓴 뒤부터 low다.
+- 펌웨어가 SR을 읽으면 CS가 올라간다. 하드웨어는 송신 FIFO가 빌 때 CS를 올린다. 전송이 즉시 끝나는 모델에서는 SR로 유휴를 확인한 시점과 같다고 본다. 이 해석은 데이터시트에 없는 가정이다.
+- bootrom의 `flash_range_*`는 OUTOVER로 CS를 직접 내리고 올린다. 이 경로는 위 가정을 쓰지 않는다.
+
+## flash 명령
+
+- 명령은 CS가 내려갈 때 시작하고 올라갈 때 확정한다. 주소를 다 받지 못한 erase는 무시한다.
+- page program은 256바이트 페이지 버퍼에 모았다가 CS가 올라갈 때 기존 값과 AND로 쓴다.
+- 지원하지 않는 명령은 응답 0을 돌려주고 flash를 바꾸지 않는다.
+- RDSR2의 QE는 켜진 채로 시작한다. 부트 2단계가 QE를 확인하고 꺼져 있을 때만 상태 레지스터를 쓴다.
+
+## bootrom을 건너뛰는 경우
+
+bootrom은 부트 2단계 전에 FUNCSEL 0과 `SER`=1을 쓴다. bootrom 없이 `0x10000000`부터 시작하면 호출자가 두 값을 먼저 써야 한다. 쓰지 않으면 SS가 high라 부트 2단계의 상태 레지스터 확인이 `0xff`를 읽는다. 데모는 `bootFromFlash()`로 같은 설정을 한다.

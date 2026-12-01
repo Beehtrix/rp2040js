@@ -8,6 +8,7 @@
     "start:micropython": "tsx micropython-run.ts",
     "start:circuitpython": "tsx micropython-run.ts --circuitpython",
     "test:micropython-spi": "tsx test/micropython-spi-test.ts",
+    "test:flash-write": "tsx test/flash-write-test.ts",
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
