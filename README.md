@@ -5,6 +5,7 @@ JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에
 [![CI](https://github.com/cp949/rp2040js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci.yml)
 [![MicroPython](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml)
 [![Pico SDK](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml)
+[![Pico dormant](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml)
 
 ## 개요
 
@@ -41,6 +42,8 @@ pnpm start
 - UART0에 쓴 데이터를 콘솔에 출력한다.
 - 포트 3333에 GDB 서버를 연다.
 - `--image`로 다른 hex 또는 UF2 파일을 지정한다.
+- `--expect-text <문자열>`은 UART0 출력의 한 줄에서 문자열을 찾는다. `--expect-count <n>`(기본값 1)번 찾으면 `TEST PASSED.`를 출력한다. 그 뒤 종료 코드 0으로 끝난다. 못 찾으면 종료하지 않으므로 `timeout`과 함께 쓴다.
+- `--wake-gpio <n>`은 칩이 dormant에 있는 동안 GPIO n 입력을 올려 깨운다(`sleep_goto_dormant_until_edge_high`용). 사용 예는 [Pico dormant CI](.github/workflows/ci-pico-dormant.yml)에 있다.
 
 ```sh
 pnpm start --image ./my-pico-project.uf2

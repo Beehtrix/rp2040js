@@ -57,7 +57,7 @@ export class CortexM0Core {
   eventRegistered = false;
   waiting = false;
   // chip dormant 상태(§2.11.3). WFI 대기(waiting)와 별개이고 인터럽트로 풀리지 않는다.
-  // 내부용이며 RPClocks만 바꾼다. waiting처럼 reset()은 지우지 않는다.
+  // 바꾸는 쪽은 RPClocks뿐이고 다른 코드는 읽기만 한다. waiting처럼 reset()은 지우지 않는다.
   dormant = false;
 
   // APSR fields

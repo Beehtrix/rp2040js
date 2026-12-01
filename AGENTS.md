@@ -9,20 +9,20 @@
 
 저장소 루트에서 실행한다.
 
-| 명령                                                 | 동작                                                                                                               |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `pnpm install --frozen-lockfile`                     | lockfile 그대로 의존성을 설치한다.                                                                                 |
-| `pnpm build`                                         | 라이브러리의 ESM·CommonJS 산출물을 `packages/rp2040js/dist`에 만든다.                                              |
-| `pnpm verify`                                        | lint, 서식 검사, 타입 검사, 테스트, 빌드를 차례로 실행한다.                                                        |
-| `pnpm test`                                          | 라이브러리의 Vitest 테스트를 실행한다.                                                                             |
-| `pnpm lint`, `pnpm lint:fix`                         | Oxlint를 실행한다.                                                                                                 |
-| `pnpm format`, `pnpm format:check`                   | Oxfmt를 실행한다.                                                                                                  |
-| `pnpm check:package`                                 | 빌드한 `dist`로 tarball을 만들어 설치·진입점·타입을 검사한다.                                                      |
-| `pnpm changeset`                                     | 변경 기록을 `.changeset/`에 추가한다.                                                                              |
-| `pnpm start`                                         | 데모가 `hello_uart.hex` 또는 `--image`의 hex·UF2를 실행한다. UART0 출력을 콘솔에 쓰고 포트 3333에 GDB 서버를 연다. |
-| `pnpm start:micropython`, `pnpm start:circuitpython` | 데모가 MicroPython·CircuitPython UF2를 실행하고 USB CDC REPL을 연결한다.                                           |
-| `pnpm test:micropython-spi`                          | 데모가 MicroPython SPI 통합 테스트를 실행한다.                                                                     |
-| `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                             |
+| 명령                                                 | 동작                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pnpm install --frozen-lockfile`                     | lockfile 그대로 의존성을 설치한다.                                                                                                                                                   |
+| `pnpm build`                                         | 라이브러리의 ESM·CommonJS 산출물을 `packages/rp2040js/dist`에 만든다.                                                                                                                |
+| `pnpm verify`                                        | lint, 서식 검사, 타입 검사, 테스트, 빌드를 차례로 실행한다.                                                                                                                          |
+| `pnpm test`                                          | 라이브러리의 Vitest 테스트를 실행한다.                                                                                                                                               |
+| `pnpm lint`, `pnpm lint:fix`                         | Oxlint를 실행한다.                                                                                                                                                                   |
+| `pnpm format`, `pnpm format:check`                   | Oxfmt를 실행한다.                                                                                                                                                                    |
+| `pnpm check:package`                                 | 빌드한 `dist`로 tarball을 만들어 설치·진입점·타입을 검사한다.                                                                                                                        |
+| `pnpm changeset`                                     | 변경 기록을 `.changeset/`에 추가한다.                                                                                                                                                |
+| `pnpm start`                                         | 데모가 `hello_uart.hex` 또는 `--image`의 hex·UF2를 실행한다. UART0 출력을 콘솔에 쓰고 포트 3333에 GDB 서버를 연다. `--expect-text`·`--expect-count`·`--wake-gpio`는 README를 따른다. |
+| `pnpm start:micropython`, `pnpm start:circuitpython` | 데모가 MicroPython·CircuitPython UF2를 실행하고 USB CDC REPL을 연결한다.                                                                                                             |
+| `pnpm test:micropython-spi`                          | 데모가 MicroPython SPI 통합 테스트를 실행한다.                                                                                                                                       |
+| `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                                                                                               |
 
 - 데모 명령은 `apps/demo`를 작업 디렉터리로 실행한다. 기본 이미지, `--image`, `littlefs.img`, `fat12.img` 같은 상대 경로는 `apps/demo` 기준이다.
 - 데모 명령은 라이브러리를 빌드하지 않는다. 라이브러리 소스를 바꾼 뒤에는 `pnpm build`를 먼저 실행한다.

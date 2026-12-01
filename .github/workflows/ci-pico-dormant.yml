@@ -1,0 +1,91 @@
+name: Test Pi Pico dormant
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+jobs:
+  test-pico-dormant:
+    name: Test Pi Pico dormant wake
+    runs-on: ubuntu-26.04
+    # 내려받기나 빌드가 멈추면 20분에서 끊는다. ci-pico-sdk.yml과 같은 제한이다.
+    timeout-minutes: 20
+    env:
+      # SDK, pico-extras, pico-playground는 같은 태그를 쓴다. 한 릴리스에서 함께 나온 조합이라 sleep API가 맞는다.
+      # 태그는 움직일 수 있으므로 해시도 확인한다. hello_dormant_gpio가 쓰는 hardware_sleep은 pico-extras에 있다.
+      SDK_TAG: 2.3.1
+      EXTRAS_TAG: sdk-2.3.1
+      PLAYGROUND_TAG: sdk-2.3.1
+      SDK_COMMIT: 079c6f39023649b154152db30f1d781e884879bc
+      EXTRAS_COMMIT: 52fd7a786ce47c989afeaee67e0c6aebee56ed2d
+      PLAYGROUND_COMMIT: 6bc667facd6ef3bc948cebaf5e70f96d6691c430
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache dormant example
+        id: cache-dormant
+        uses: actions/cache@v6
+        with:
+          path: ~/pico-dormant
+          # 캐시에는 툴체인으로 빌드한 펌웨어가 들어 있다. 커밋, 툴체인, 빌드 옵션(이 파일)이 바뀌면 키도 바뀐다.
+          key: ${{ runner.os }}-pico-dormant-${{ env.SDK_COMMIT }}-${{ env.EXTRAS_COMMIT }}-${{ env.PLAYGROUND_COMMIT }}-arm-14.2.rel1-cmake-4.2.3-${{ hashFiles('.github/workflows/ci-pico-dormant.yml') }}
+      - name: Set up the toolchain
+        if: steps.cache-dormant.outputs.cache-hit != 'true'
+        # ci-pico-sdk.yml과 같은 툴체인(Arm 14.2.rel1, cmake 4.2.3)이다. apt를 쓰지 않는 이유는 그 파일의 주석을 따른다.
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl_opts=(-fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180)
+          cd "$RUNNER_TEMP"
+          curl "${curl_opts[@]}" -o arm-toolchain.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+          echo "62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823  arm-toolchain.tar.xz" | sha256sum -c -
+          curl "${curl_opts[@]}" -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-linux-x86_64.tar.gz
+          echo "5bb505d5e0cca0480a330f7f27ccf52c2b8b5214c5bba97df08899f5ef650c23  cmake.tar.gz" | sha256sum -c -
+          tar -xJf arm-toolchain.tar.xz
+          tar -xzf cmake.tar.gz
+          arm_bin="$RUNNER_TEMP/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin"
+          cmake_bin="$RUNNER_TEMP/cmake-4.2.3-linux-x86_64/bin"
+          echo "$arm_bin" >> "$GITHUB_PATH"
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+          export PATH="$arm_bin:$cmake_bin:$PATH"
+          arm-none-eabi-gcc --version
+          cmake --version
+      - name: Build hello_dormant_gpio
+        if: steps.cache-dormant.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir ~/pico-dormant
+          cd ~/pico-dormant
+          git clone --quiet --depth 1 --branch "$SDK_TAG" https://github.com/raspberrypi/pico-sdk.git
+          git clone --quiet --depth 1 --branch "$EXTRAS_TAG" https://github.com/raspberrypi/pico-extras.git
+          git clone --quiet --depth 1 --branch "$PLAYGROUND_TAG" https://github.com/raspberrypi/pico-playground.git
+          # 태그가 다른 커밋으로 옮겨지면 여기서 멈춘다.
+          echo "$SDK_COMMIT  $(git -C pico-sdk rev-parse HEAD)" | awk '$1 != $2 { print "pico-sdk 커밋 불일치: " $2; exit 1 }'
+          echo "$EXTRAS_COMMIT  $(git -C pico-extras rev-parse HEAD)" | awk '$1 != $2 { print "pico-extras 커밋 불일치: " $2; exit 1 }'
+          echo "$PLAYGROUND_COMMIT  $(git -C pico-playground rev-parse HEAD)" | awk '$1 != $2 { print "pico-playground 커밋 불일치: " $2; exit 1 }'
+          # UF2 대신 hex를 쓰므로 picotool을 받지 않는다(PICO_NO_PICOTOOL). USB를 쓰지 않아 tinyusb 서브모듈도 필요 없다.
+          cmake -S pico-playground -B build \
+            -DPICO_SDK_PATH="$HOME/pico-dormant/pico-sdk" \
+            -DPICO_EXTRAS_PATH="$HOME/pico-dormant/pico-extras" \
+            -DPICO_BOARD=pico \
+            -DPICO_NO_PICOTOOL=1
+          make -C build hello_dormant_gpio -j4
+          test -f build/sleep/hello_dormant/hello_dormant_gpio.hex
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Build library
+        run: pnpm build
+      - name: Test dormant wake by GPIO 10
+        # 펌웨어는 깨어날 때마다 "Now awake for 10s"를 출력한다. GPIO10을 올려 세 번 깨우고 그 줄이 세 번 나오면 통과한다.
+        # sleep_ms(10000)은 가상 시계로 지난다. 로컬 실행은 1초 미만이었다.
+        working-directory: apps/demo
+        run: timeout 60 pnpm start --image ~/pico-dormant/build/sleep/hello_dormant/hello_dormant_gpio.hex --wake-gpio 10 --expect-text "Now awake for 10s" --expect-count 3
