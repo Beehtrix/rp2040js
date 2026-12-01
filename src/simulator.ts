@@ -17,8 +17,10 @@ export class Simulator implements IGDBTarget {
 
     this.executeTimer = null;
     this.stopped = false;
-    const cycleNanos = 1e9 / 125_000_000; // 125 MHz
     for (let i = 0; i < 1000000 && !this.stopped; i++) {
+      // CPU는 clk_sys로 동작한다. 펌웨어나 알람이 클럭을 바꾸면 다음 명령부터 반영되도록 매번 읽는다.
+      // 명령 실행 전에 읽어서, 클럭을 바꾸는 명령 자체는 이전 주기로 계산한다.
+      const cycleNanos = 1e9 / rp2040.clkSys;
       if (rp2040.core.waiting) {
         const { nanosToNextAlarm } = clock;
         clock.tick(nanosToNextAlarm);
