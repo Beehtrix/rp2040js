@@ -3,6 +3,8 @@ import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
+const TIMEHW = 0x00;
+const TIMELW = 0x04;
 const TIMEHR = 0x08;
 const TIMELR = 0x0c;
 const TIMERAWH = 0x24;
@@ -43,6 +45,13 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   private intEnable = 0;
   private intForce = 0;
   private paused = false;
+  // 타이머 카운터(µs)는 시계(clock)와 분리해 관리한다. PAUSE로 멈출 수 있어야 하기 때문이다.
+  // 실행 중: 카운터 = timeBaseMicros + (시계 µs - clockBaseMicros)
+  // 정지 중: 카운터 = timeBaseMicros
+  private timeBaseMicros = 0;
+  private clockBaseMicros = 0;
+  // TIMELW에 쓴 값. TIMEHW를 쓸 때 카운터에 함께 반영된다.
+  private pendingTimeLow = 0;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
@@ -71,8 +80,19 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     return (this.intRaw & this.intEnable) | this.intForce;
   }
 
+  private get clockMicros() {
+    return this.clock.nanos / 1000;
+  }
+
+  private get timeMicros() {
+    if (this.paused) {
+      return this.timeBaseMicros;
+    }
+    return this.timeBaseMicros + (this.clockMicros - this.clockBaseMicros);
+  }
+
   readUint32(offset: number) {
-    const time = this.clock.nanos / 1000;
+    const time = this.timeMicros;
 
     switch (offset) {
       case TIMEHR:
@@ -122,16 +142,21 @@ export class RPTimer extends BasePeripheral implements Peripheral {
 
   writeUint32(offset: number, value: number) {
     switch (offset) {
+      case TIMELW:
+        this.pendingTimeLow = value >>> 0;
+        break;
+      case TIMEHW:
+        this.setTime((value >>> 0) * 2 ** 32 + this.pendingTimeLow);
+        break;
       case ALARM0:
       case ALARM1:
       case ALARM2:
       case ALARM3: {
         const alarmIndex = (offset - ALARM0) / 4;
         const alarm = this.alarms[alarmIndex];
-        const deltaMicros = (value - this.clock.nanos / 1000) >>> 0;
         alarm.armed = true;
         alarm.targetMicros = value;
-        alarm.clockAlarm.schedule(deltaMicros * 1000);
+        this.scheduleAlarm(alarm);
         break;
       }
       case ARMED:
@@ -142,11 +167,7 @@ export class RPTimer extends BasePeripheral implements Peripheral {
         }
         break;
       case PAUSE:
-        this.paused = !!(value & 1);
-        if (this.paused) {
-          this.warn('Unimplemented Timer Pause');
-        }
-        // TODO actually pause the timer
+        this.setPaused(!!(value & 1));
         break;
       case INTR:
         this.intRaw &= ~this.rawWriteValue;
@@ -163,6 +184,43 @@ export class RPTimer extends BasePeripheral implements Peripheral {
       default:
         super.writeUint32(offset, value);
     }
+  }
+
+  // 카운터를 주어진 값으로 바꾸고 무장된 알람을 새 카운터 기준으로 다시 건다.
+  // 주의: number 정밀도 때문에 2^53 µs 이상(TIMEHW >= 2^21)은 정확히 표현되지 않는다.
+  private setTime(micros: number) {
+    this.timeBaseMicros = micros;
+    this.clockBaseMicros = this.clockMicros;
+    this.rescheduleAlarms();
+  }
+
+  private setPaused(paused: boolean) {
+    if (paused === this.paused) {
+      return;
+    }
+    // 현재 카운터 값을 기준점으로 고정한 뒤 상태를 바꾼다.
+    this.timeBaseMicros = this.timeMicros;
+    this.clockBaseMicros = this.clockMicros;
+    this.paused = paused;
+    this.rescheduleAlarms();
+  }
+
+  private rescheduleAlarms() {
+    for (const alarm of this.alarms) {
+      this.scheduleAlarm(alarm);
+    }
+  }
+
+  // 무장된 알람을 현재 카운터 기준으로 시계 알람에 다시 건다.
+  // 정지 중에는 카운터가 변하지 않으므로 시계 알람을 걸지 않는다.
+  private scheduleAlarm(alarm: RPTimerAlarm) {
+    alarm.clockAlarm.cancel();
+    if (!alarm.armed || this.paused) {
+      return;
+    }
+    // 알람은 카운터 하위 32비트와 비교된다.
+    const deltaMicros = (alarm.targetMicros - this.timeMicros) >>> 0;
+    alarm.clockAlarm.schedule(deltaMicros * 1000);
   }
 
   private fireAlarm(index: number) {
