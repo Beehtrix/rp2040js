@@ -729,6 +729,49 @@ describe('PIO', () => {
       await cpu.writeUint32(FDEBUG, 0xffffffff);
       expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(0);
     });
+
+    // 멈춤이 이어지는 동안에는 W1C 뒤에도 STALL 플래그가 다시 서고, 풀린 뒤에만 지워진다.
+    // 풀림 경로에서 래치를 지우는 변경이 멈춤 중 재설정을 깨지 않는지 고정한다.
+    it('멈춘 blocking PUSH의 RXSTALL은 W1C 뒤 다시 서고 RX를 읽어 풀린 뒤에만 지워진다 (FDEBUG 표)', async () => {
+      await resetStateMachines();
+      for (let i = 0; i < 4; i++) {
+        await cpu.writeUint32(SM0_INSTR, pioPUSH(false, true));
+      }
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      // RX FIFO 4칸이 가득 차 다섯 번째 PUSH가 멈춘다
+      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, true));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(FDEBUG_RXSTALL);
+
+      await cpu.readUint32(RXF0);
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(0);
+    });
+
+    it('멈춘 autopull OUT의 TXSTALL은 W1C 뒤 다시 서고 TX 쓰기로 풀린 뒤에만 지워진다 (FDEBUG 표)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(
+        SM0_SHIFTCTRL,
+        SHIFTCTRL_AUTOPULL | (8 << SHIFTCTRL_PULL_THRESH_SHIFT) | OUT_SHIFTDIR,
+      );
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      // 재시작 뒤 OSR 카운트가 32라 autopull이 필요하지만 TX FIFO가 비어 OUT이 멈춘다
+      await cpu.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_NULL, 8));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(FDEBUG_TXSTALL);
+
+      await cpu.writeUint32(TXF0, 1);
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+      await cpu.writeUint32(FDEBUG, 0xffffffff);
+      expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(0);
+    });
   });
 
   it('autopull이 켜져 있고 OSR이 가득 차면 IfEmpty 0 PULL도 no-op이다 (§3.4.7.2 Note, §3.5.4.2)', async () => {
