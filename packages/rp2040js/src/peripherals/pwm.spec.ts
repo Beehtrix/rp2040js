@@ -88,4 +88,41 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
     });
   });
+
+  describe('B 핀 입력', () => {
+    const CH0_CSR_ADDR = PWM_BASE + 0x00;
+    const CH1_CSR = PWM_BASE + 0x14;
+    const CH1_DIV = PWM_BASE + 0x18;
+    const CH1_CTR = PWM_BASE + 0x1c;
+    const CSR_DIVMODE_RISING = 2 << 4;
+    // IO_BANK0 GPIO3_CTRL. GPIO3은 채널 1의 B 핀이다.
+    const GPIO3_CTRL = 0x40014000 + 3 * 8 + 4;
+    const FUNCSEL_PWM = 4;
+    // PADS_BANK0 GPIO3. 이 에뮬레이터의 pad 리셋값은 IE(비트 6)가 0이라 입력을 켜야 한다.
+    const PADS_GPIO3 = 0x4001c000 + 0x04 + 3 * 4;
+    const PAD_IE = 1 << 6;
+
+    function setupRisingEdgeOnChannel1() {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PWM);
+      rp2040.writeUint32(PADS_GPIO3, PAD_IE);
+      rp2040.writeUint32(CH1_DIV, 1 << 4);
+      rp2040.writeUint32(CH1_CSR, CSR_DIVMODE_RISING | CSR_EN);
+      return rp2040;
+    }
+
+    it('상승 에지 모드에서 B 핀이 올라가면 카운터가 1 증가한다', () => {
+      const rp2040 = setupRisingEdgeOnChannel1();
+      rp2040.gpio[3].setInputValue(true);
+      expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+    });
+
+    it('다른 채널의 B 핀이 출력이어도 입력 채널의 B 핀 에지를 센다', () => {
+      const rp2040 = setupRisingEdgeOnChannel1();
+      // 채널 0을 free-running으로 켜면 GPIO1·GPIO17이 출력 방향이 된다.
+      rp2040.writeUint32(CH0_CSR_ADDR, CSR_EN);
+      rp2040.gpio[3].setInputValue(true);
+      expect(rp2040.readUint32(CH1_CTR)).toEqual(1);
+    });
+  });
 });

@@ -402,7 +402,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
   }
 
   gpioOnInput(index: number) {
-    if (this.gpioDirection && 1 << index) {
+    if (this.gpioDirection & (1 << index)) {
       return;
     }
     for (const channel of this.channels) {
