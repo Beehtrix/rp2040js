@@ -141,6 +141,7 @@
 | `docs/adr/`                     | 방향. 되돌리기 비싼 큰 결정과 대안. 결정 근거의 원천                        |
 | `docs/rp2040-hardware-audit.md` | 기준 커밋과 데이터시트 판을 밝힌 하드웨어 정확도 검토 기록                  |
 | `docs/agents/`                  | 에이전트 작업 규칙                                                          |
+| `docs/release.md`               | 인증·배포 전 검증·배포 절차                                                 |
 | `README.md`                     | 라이브러리 소개, 저장소 구성과 명령                                         |
 | `CONTRIBUTING.md`               | 기여 절차. 검사, 같이 고칠 곳, 변경 기록, 커밋, pull request                |
 | `packages/rp2040js/README.md`   | 설치, 공개 API, 사용 예, 지원 범위                                          |
