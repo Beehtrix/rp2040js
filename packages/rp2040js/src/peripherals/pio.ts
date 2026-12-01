@@ -61,6 +61,13 @@ const FDEBUG_RXSTALL = 1 << 0;
 
 // SHIFTCTRL bits
 const SHIFTCTRL_AUTOPUSH = 1 << 16;
+// 표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX
+const SHIFTCTRL_FJOIN_TX = 1 << 30;
+const SHIFTCTRL_FJOIN_RX = 1 << 31;
+const SHIFTCTRL_FJOIN_MASK = (SHIFTCTRL_FJOIN_TX | SHIFTCTRL_FJOIN_RX) >>> 0;
+// FIFO 하나는 4칸이다. FJOIN하면 상대 FIFO의 저장소를 가져와 8칸이 된다(§3.5.3).
+const FIFO_DEPTH = 4;
+const FIFO_JOINED_DEPTH = FIFO_DEPTH * 2;
 const SHIFTCTRL_AUTOPULL = 1 << 17;
 const SHIFTCTRL_IN_SHIFTDIR = 1 << 18; // 1 = shift input shift register to right (data enters from left). 0 = to left
 const SHIFTCTRL_OUT_SHIFTDIR = 1 << 19; // 1 = shift out of output shift register to right. 0 = to left
@@ -141,8 +148,8 @@ export class StateMachine {
   execCtrl = 0x1f << 12;
   shiftCtrl = 0b11 << 18;
   pinCtrl = 0x5 << 26;
-  readonly rxFIFO = new FIFO(4);
-  readonly txFIFO = new FIFO(4);
+  readonly rxFIFO = new FIFO(FIFO_JOINED_DEPTH);
+  readonly txFIFO = new FIFO(FIFO_JOINED_DEPTH);
 
   outPinValues: number = 0;
   outPinDirection: number = 0;
@@ -161,6 +168,8 @@ export class StateMachine {
     readonly pio: RPPIO,
     readonly index: number,
   ) {
+    this.txFIFO.capacity = FIFO_DEPTH;
+    this.rxFIFO.capacity = FIFO_DEPTH;
     this.updateDMARx();
     this.updateDMATx();
   }
@@ -179,6 +188,25 @@ export class StateMachine {
     } else {
       this.rp2040.dma.setDREQ(this.dreqRx);
     }
+  }
+
+  /**
+   * SHIFTCTRL의 FJOIN 비트에 맞춰 FIFO 깊이를 바꾼다.
+   * 합쳐진 쪽은 8칸이 되고 상대 쪽은 0칸이 된다. 둘 다 켜면 둘 다 0칸이다.
+   * 비트가 바뀌면 두 FIFO의 내용을 버린다(§3.5.3 Caution).
+   */
+  private updateFifoJoin(oldShiftCtrl: number) {
+    if (((oldShiftCtrl ^ this.shiftCtrl) & SHIFTCTRL_FJOIN_MASK) === 0) {
+      return;
+    }
+    const joinTx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_TX);
+    const joinRx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_RX);
+    this.txFIFO.capacity = joinRx ? 0 : joinTx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
+    this.rxFIFO.capacity = joinTx ? 0 : joinRx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
+    this.updateDMATx();
+    this.updateDMARx();
+    this.checkWait();
+    this.pio.checkInterrupts();
   }
 
   writeFIFO(value: number) {
@@ -813,7 +841,11 @@ export class StateMachine {
         this.execCtrl = ((value & 0x7fffffff) | (this.execCtrl & 0x80000000)) >>> 0;
         break;
       case SM0_SHIFTCTRL:
-        this.shiftCtrl = value;
+        {
+          const oldShiftCtrl = this.shiftCtrl;
+          this.shiftCtrl = value;
+          this.updateFifoJoin(oldShiftCtrl);
+        }
         break;
       case SM0_ADDR:
         /* read-only */

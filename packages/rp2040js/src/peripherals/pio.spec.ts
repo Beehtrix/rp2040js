@@ -40,6 +40,7 @@ import {
 } from '../utils/pio-assembler.js';
 
 const CTRL = 0x50200000;
+const FSTAT = 0x50200004;
 const FLEVEL = 0x5020000c;
 const TXF0 = 0x50200010;
 const RXF0 = 0x50200020;
@@ -73,8 +74,15 @@ const INTR_SM0_TXNFULL = 1 << 4;
 const TX0_SHIFT = 0;
 const RX0_SHIFT = 4;
 
-// SM0_SHIFTCTRL bits:
-const FJOIN_RX = 1 << 30;
+// FSTAT bits (SM0)
+const FSTAT_RXFULL = 1 << 0;
+const FSTAT_RXEMPTY = 1 << 8;
+const FSTAT_TXFULL = 1 << 16;
+const FSTAT_TXEMPTY = 1 << 24;
+
+// SM0_SHIFTCTRL bits (표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX)
+const FJOIN_RX = (1 << 31) >>> 0;
+const FJOIN_TX = 1 << 30;
 const IN_SHIFTDIR = 1 << 18;
 const OUT_SHIFTDIR = 1 << 19;
 const SHIFTCTRL_AUTOPULL = 1 << 17;
@@ -115,7 +123,7 @@ describe('PIO', () => {
     await cpu.writeUint32(CTRL, 0xf0);
     await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 0)); // Jump machine 0 to address 0
     // Clear FIFOs
-    await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_RX);
+    await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX);
     // Values at reset
     await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
     await cpu.writeUint32(SM0_PINCTRL, 5 << SET_COUNT_SHIFT);
@@ -632,5 +640,108 @@ describe('PIO', () => {
     await cpu.writeUint32(NVIC_ICPR, PIO_IRQ0);
     expect((await cpu.readUint32(INTR)) & INTR_SM0_RXNEMPTY).toEqual(0);
     expect((await cpu.readUint32(NVIC_ISPR)) & PIO_IRQ0).toEqual(0);
+  });
+
+  describe('SHIFTCTRL.FJOIN', () => {
+    const SM0_FSTAT_MASK = FSTAT_RXFULL | FSTAT_RXEMPTY | FSTAT_TXFULL | FSTAT_TXEMPTY;
+    const RX0_LEVEL_MASK = 0xf << RX0_SHIFT;
+    const TX0_LEVEL_MASK = 0xf << TX0_SHIFT;
+
+    async function pushRx(count: number) {
+      for (let i = 0; i < count; i++) {
+        await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      }
+    }
+
+    it('FJOIN_TX를 켜면 TX FIFO가 8칸이 되고 RX FIFO는 FULL이면서 EMPTY가 된다 (표 392, §3.5.3)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      for (let i = 1; i <= 7; i++) {
+        await cpu.writeUint32(TXF0, i);
+      }
+      expect((await cpu.readUint32(FSTAT)) & FSTAT_TXFULL).toEqual(0);
+      await cpu.writeUint32(TXF0, 8);
+      await cpu.writeUint32(TXF0, 9); // 가득 찬 FIFO에 쓴 값은 버려진다
+      expect((await cpu.readUint32(FLEVEL)) & TX0_LEVEL_MASK).toEqual(8 << TX0_SHIFT);
+      expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(
+        FSTAT_TXFULL | FSTAT_RXFULL | FSTAT_RXEMPTY,
+      );
+      // RX가 없으므로 PUSH는 멈춘다
+      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      expect((await cpu.readUint32(FLEVEL)) & RX0_LEVEL_MASK).toEqual(0);
+    });
+
+    it('FJOIN_RX를 켜면 RX FIFO가 8칸이 되고 TX FIFO는 FULL이면서 EMPTY가 된다 (표 392, §3.5.3)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_RX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      await pushRx(7);
+      expect((await cpu.readUint32(FSTAT)) & FSTAT_RXFULL).toEqual(0);
+      await pushRx(1);
+      expect((await cpu.readUint32(FLEVEL)) & RX0_LEVEL_MASK).toEqual(8 << RX0_SHIFT);
+      expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(
+        FSTAT_RXFULL | FSTAT_TXFULL | FSTAT_TXEMPTY,
+      );
+      // TX가 없으므로 쓴 값이 들어가지 않는다
+      await cpu.writeUint32(TXF0, 1);
+      expect((await cpu.readUint32(FLEVEL)) & TX0_LEVEL_MASK).toEqual(0);
+    });
+
+    it('두 비트를 모두 켜면 두 FIFO 모두 쓸 수 없다 (§3.5.3)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | FJOIN_RX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      await cpu.writeUint32(TXF0, 1);
+      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      expect(await cpu.readUint32(FLEVEL)).toEqual(0);
+      expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(SM0_FSTAT_MASK);
+    });
+
+    it('FJOIN 비트가 바뀌면 두 FIFO를 비우고, 같은 값을 다시 쓰면 비우지 않는다 (§3.5.3)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(TXF0, 1);
+      await cpu.writeUint32(TXF0, 2);
+      await pushRx(3);
+      expect(await cpu.readUint32(FLEVEL)).toEqual((2 << TX0_SHIFT) | (3 << RX0_SHIFT));
+
+      // 비트가 그대로면 FIFO 내용을 유지한다
+      await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(await cpu.readUint32(FLEVEL)).toEqual((2 << TX0_SHIFT) | (3 << RX0_SHIFT));
+
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(await cpu.readUint32(FLEVEL)).toEqual(0);
+    });
+
+    it('FJOIN_TX에서 FJOIN_TX|FJOIN_RX로 바꿔도 FIFO를 비운다 (깊이가 같아도)', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      for (let i = 1; i <= 5; i++) {
+        await cpu.writeUint32(TXF0, i);
+      }
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | FJOIN_RX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      // 다시 TX만 join하면 이전 항목이 남아 있지 않아야 한다
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect(await cpu.readUint32(FLEVEL)).toEqual(0);
+      expect((await cpu.readUint32(FSTAT)) & FSTAT_TXEMPTY).toEqual(FSTAT_TXEMPTY);
+    });
+
+    it('FJOIN 변경 직후 INTR과 NVIC가 새 FIFO 상태를 반영한다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(IRQ0_INTE, INTR_SM0_TXNFULL | INTR_SM0_RXNEMPTY);
+      // TX를 가득 채우면 TXNFULL이 꺼진다
+      for (let i = 1; i <= 4; i++) {
+        await cpu.writeUint32(TXF0, i);
+      }
+      await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+      await cpu.writeUint32(NVIC_ICPR, PIO_IRQ0);
+      expect((await cpu.readUint32(INTR)) & (INTR_SM0_TXNFULL | INTR_SM0_RXNEMPTY)).toEqual(
+        INTR_SM0_RXNEMPTY,
+      );
+
+      // FJOIN_TX로 FIFO가 비워지고 TX가 8칸이 되므로 TXNFULL이 켜지고 RXNEMPTY는 꺼진다
+      await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+      expect((await cpu.readUint32(INTR)) & (INTR_SM0_TXNFULL | INTR_SM0_RXNEMPTY)).toEqual(
+        INTR_SM0_TXNFULL,
+      );
+      expect((await cpu.readUint32(NVIC_ISPR)) & PIO_IRQ0).toEqual(PIO_IRQ0);
+    });
   });
 });
