@@ -26,11 +26,12 @@ const CS_START_MANY = 1 << 3;
 const CS_START_ONE = 1 << 2;
 const CS_TS_EN = 1 << 1;
 const CS_EN = 1 << 0;
+// START_ONE(데이터시트 이름 START_ONCE)은 저장하지 않는다. 데이터시트 §4.9.6 표 589에서 self-clearing(SC)이다.
+// 쓰기에서 시작 판정에만 쓰고, 읽으면 0이다. 저장하면 원자적 쓰기가 남은 1을 다시 써서 변환을 시작한다.
 const CS_WRITE_MASK =
   (CS_RROBIN_MASK << CS_RROBIN_SHIFT) |
   (CS_AINSEL_MASK << CS_AINSEL_SHIFT) |
   CS_START_MANY |
-  CS_START_ONE |
   CS_TS_EN |
   CS_EN;
 
@@ -194,6 +195,10 @@ export class RPADC extends BasePeripheral implements Peripheral {
     this.inOnADCRead = true;
     try {
       this.onADCRead(this.activeChannel);
+    } catch (e) {
+      // 변환이 시작되지 않았다. busy가 남으면 READY가 0으로 굳고 다음 변환도 시작하지 않는다.
+      this.busy = false;
+      throw e;
     } finally {
       this.inOnADCRead = false;
     }
@@ -258,12 +263,12 @@ export class RPADC extends BasePeripheral implements Peripheral {
       const { divider } = this;
       const waitCycles = Math.ceil(CONVERSION_CYCLES / divider) * divider - CONVERSION_CYCLES;
       const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
-      if (waitCycles > 0) {
+      if (this.inOnADCRead) {
+        // onADCRead 안에서 바로 완료했다. 완료 시각이 시작 시각과 같아 변환의 96주기가 지나지 않았다.
+        // 그래서 waitCycles에 96주기를 더해 예약한다. waitCycles가 0일 때 바로 다시 시작하면 재귀가 끝나지 않는다.
+        this.multiShotAlarm.schedule(((waitCycles + CONVERSION_CYCLES) / clockMHZ) * 1000);
+      } else if (waitCycles > 0) {
         this.multiShotAlarm.schedule((waitCycles / clockMHZ) * 1000);
-      } else if (this.inOnADCRead) {
-        // onADCRead 안에서 바로 완료했다. 여기서 다시 시작하면 재귀가 끝나지 않는다.
-        // waitCycles가 0이면 시작 간격은 96주기다. 완료 시각이 시작 시각과 같으므로 96주기 뒤로 예약한다.
-        this.multiShotAlarm.schedule((CONVERSION_CYCLES / clockMHZ) * 1000);
       } else {
         this.startADCRead();
       }
@@ -273,6 +278,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
   readUint32(offset: number) {
     switch (offset) {
       case CS:
+        // EN이 0이어도 변환 중이 아니면 READY는 1이다. 데이터시트에 EN=0일 때의 READY 값이 없다.
+        // 0으로 두면 EN을 켜기 전에 READY를 기다리는 펌웨어가 멈출 수 있어 지금 동작을 유지한다(가정).
         return this.cs | (this.err ? CS_ERR : 0) | (this.busy ? 0 : CS_READY);
       case RESULT:
         return this.result;
@@ -310,13 +317,20 @@ export class RPADC extends BasePeripheral implements Peripheral {
     switch (offset) {
       case CS: {
         const wasMultiShot = this.multiShotEnabled;
-        this.cs &= ~(value & CS_ERR_STICKY); // Write-clear bits
+        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다. 원자적 쓰기의 value는 읽은 값을 섞어 1이 남아 있다.
+        this.cs &= ~(this.rawWriteValue & CS_ERR_STICKY);
         this.cs = (this.cs & ~CS_WRITE_MASK) | (value & CS_WRITE_MASK);
         const multiShot = this.multiShotEnabled;
         if (!multiShot) {
           // EN이나 START_MANY를 끄면 예약한 다음 변환을 취소한다.
+          // 방어 코드다. 남은 알람은 완료 때 재예약에 덮이거나 변환 중 발화해 busy 조건에 막힌다(코드 읽기 해석).
+          // 임의 연산 9000회로 비교한 결과, 취소 여부가 달라지는 경로는 하나였다. 끄는 쓰기 뒤 다중 변환을 다시 켜는
+          // 쓰기에서 onADCRead가 예외를 던지면 busy가 false이고 새 알람이 없다. 이때 취소하지 않았다면 이전 알람이
+          // 나중에 발화해 변환을 다시 시작한다. 이 경로는 테스트로 고정하지 않았다.
           this.multiShotAlarm.cancel();
         }
+        // EN을 꺼도 진행 중인 변환은 끝까지 진행해 FIFO와 DREQ에 반영한다.
+        // 하드웨어 동작은 데이터시트에 없고 실물로 확인하지 않았다(가정).
         // 다중 변환은 조건이 꺼짐에서 켜짐으로 바뀔 때만 시작한다. START_MANY는 레벨 비트다(§4.9.6 표 589).
         // START_ONE은 다중 변환 조건이 켜져 있으면 무시한다. 표 589: "Ignored if start_many is asserted".
         const start = multiShot ? !wasMultiShot : value & CS_EN && value & CS_START_ONE;
@@ -326,7 +340,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
         break;
       }
       case FCS:
-        this.fcs &= ~(value & (FCS_OVER | FCS_UNDER)); // Write-clear bits
+        // WC 비트는 쓴 원래 값으로 지운다. CS의 ERR_STICKY와 같다.
+        this.fcs &= ~(this.rawWriteValue & (FCS_OVER | FCS_UNDER));
         this.fcs = (this.fcs & ~FCS_WRITE_MASK) | (value & FCS_WRITE_MASK);
         this.checkInterrupts();
         break;

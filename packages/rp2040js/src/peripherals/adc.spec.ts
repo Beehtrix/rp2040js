@@ -7,6 +7,9 @@ const CS = ADC_BASE + 0x00;
 const FCS = ADC_BASE + 0x08;
 const FIFO = ADC_BASE + 0x0c;
 const DIV = ADC_BASE + 0x10;
+/** 원자적 set·clear 별칭(데이터시트 §2.1.2). 레지스터 주소에 더한다. */
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLEAR = 0x3000;
 
 const CLOCKS_BASE = 0x40008000;
 const CLK_ADC_CTRL = CLOCKS_BASE + 0x60;
@@ -15,6 +18,7 @@ const CLK_ADC_XOSC = (1 << 11) | (0x3 << 5);
 
 const CS_EN = 1 << 0;
 const CS_START_ONE = 1 << 2;
+const CS_TS_EN = 1 << 1;
 const CS_START_MANY = 1 << 3;
 const CS_READY = 1 << 8;
 const CS_ERR_STICKY = 1 << 10;
@@ -22,6 +26,7 @@ const CS_AINSEL_SHIFT = 12;
 const CS_RROBIN_SHIFT = 16;
 
 const FCS_EN = 1 << 0;
+const FCS_SHIFT = 1 << 1;
 const FCS_FULL = 1 << 9;
 const FCS_UNDER = 1 << 10;
 const FCS_OVER = 1 << 11;
@@ -291,16 +296,121 @@ describe('RPADC: CS 제어 비트와 다중 변환', () => {
     expect(starts).toEqual([0, 20]);
   });
 
-  it('onADCRead가 completeADCRead()를 바로 불러도 DIV 0 다중 변환이 96 clk_adc 주기마다 이어진다', () => {
+  it.each([
+    // DIV 0은 바로 다시 시작하면 재귀가 끝나지 않는 경로다. 간격은 96 clk_adc 주기다.
+    { div: 0, periodUs: SAMPLE_US },
+    // divider가 96의 약수가 아니면 waitCycles가 0보다 크다. 기본 onADCRead와 같은 간격이어야 한다.
+    { div: 959, periodUs: 20 },
+    { div: 4, periodUs: 100 / 48 },
+  ])(
+    'onADCRead가 completeADCRead()를 바로 불러도 DIV INT $div 다중 변환이 $periodUs µs마다 시작한다',
+    ({ div, periodUs }) => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      const starts: number[] = [];
+      rp2040.adc.onADCRead = () => {
+        starts.push(clock.micros);
+        rp2040.adc.completeADCRead(0, false);
+      };
+      rp2040.writeUint32(DIV, div << 8);
+      rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+      clock.advance(periodUs * 2.5);
+      const near = (us: number) => expect.closeTo(us, 6);
+      expect(starts).toEqual([0, near(periodUs), near(periodUs * 2)]);
+    },
+  );
+});
+
+describe('RPADC: 원자적 쓰기와 onADCRead 예외', () => {
+  it('START_ONE은 읽으면 0이라 단일 변환 뒤 원자적 clear가 변환을 다시 시작하지 않는다', () => {
+    // pico-sdk adc_read()는 원자적 set으로 START_ONCE를 쓴다. 데이터시트 §4.9.6 표 589: START_ONCE는 self-clearing이다.
     const clock = new MockClock();
     const rp2040 = new RP2040(clock);
     const starts: number[] = [];
-    rp2040.adc.onADCRead = () => {
+    const onADCRead = rp2040.adc.onADCRead;
+    rp2040.adc.onADCRead = (channel) => {
       starts.push(clock.micros);
-      rp2040.adc.completeADCRead(0, false);
+      onADCRead(channel);
     };
-    rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
-    clock.advance(SAMPLE_US * 2.5);
-    expect(starts).toEqual([0, SAMPLE_US, SAMPLE_US * 2]);
+    rp2040.writeUint32(CS, CS_EN);
+    rp2040.writeUint32(CS + ATOMIC_SET, CS_START_ONE);
+    expect(rp2040.readUint32(CS) & CS_START_ONE).toBe(0);
+    clock.advance(SAMPLE_US * 2);
+    rp2040.writeUint32(CS + ATOMIC_CLEAR, CS_START_MANY);
+    clock.advance(SAMPLE_US + 1);
+    expect(starts).toEqual([0]);
+  });
+
+  it.each([
+    {
+      flag: 'CS.ERR_STICKY',
+      setup: (rp2040: RP2040) => rp2040.adc.completeADCRead(0, true),
+      address: CS + ATOMIC_SET,
+      value: CS_TS_EN,
+      read: (rp2040: RP2040) => rp2040.readUint32(CS) & CS_ERR_STICKY,
+    },
+    {
+      flag: 'FCS.OVER',
+      setup: (rp2040: RP2040) => {
+        rp2040.writeUint32(FCS, FCS_EN);
+        for (let i = 0; i < 9; i++) rp2040.adc.completeADCRead(0, false);
+      },
+      address: FCS + ATOMIC_SET,
+      value: FCS_SHIFT,
+      read: (rp2040: RP2040) => rp2040.readUint32(FCS) & FCS_OVER,
+    },
+    {
+      flag: 'FCS.UNDER',
+      setup: (rp2040: RP2040) => {
+        rp2040.writeUint32(FCS, FCS_EN | FCS_SHIFT);
+        rp2040.readUint32(FIFO); // 빈 FIFO 읽기로 UNDER 설정
+      },
+      address: FCS + ATOMIC_CLEAR,
+      value: FCS_SHIFT,
+      read: (rp2040: RP2040) => rp2040.readUint32(FCS) & FCS_UNDER,
+    },
+  ])(
+    '원자적 쓰기로 다른 비트를 바꿔도 $flag 비트는 지워지지 않는다',
+    ({ setup, address, value, read }) => {
+      // WC 비트는 쓴 값에 1이 있을 때만 지운다. 원자적 쓰기는 읽은 값을 다시 쓰므로 쓴 원래 값으로 판정한다.
+      const rp2040 = new RP2040(new MockClock());
+      setup(rp2040);
+      expect(read(rp2040)).toBeTruthy();
+      rp2040.writeUint32(address, value);
+      expect(read(rp2040)).toBeTruthy();
+    },
+  );
+
+  it('원자적 clear로 CS.ERR_STICKY에 1을 쓰면 그 비트가 지워진다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.adc.completeADCRead(0, true);
+    rp2040.writeUint32(CS + ATOMIC_CLEAR, CS_ERR_STICKY);
+    expect(rp2040.readUint32(CS) & CS_ERR_STICKY).toBeFalsy();
+  });
+
+  it('일반 쓰기로 FCS.OVER·UNDER에 1을 쓰면 그 비트가 지워진다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(FCS, FCS_EN);
+    rp2040.readUint32(FIFO); // 빈 FIFO 읽기로 UNDER 설정
+    for (let i = 0; i < 9; i++) rp2040.adc.completeADCRead(0, false);
+    expect(rp2040.readUint32(FCS) & (FCS_OVER | FCS_UNDER)).toBe(FCS_OVER | FCS_UNDER);
+    rp2040.writeUint32(FCS, FCS_EN | FCS_OVER | FCS_UNDER);
+    expect(rp2040.readUint32(FCS) & (FCS_OVER | FCS_UNDER)).toBe(0);
+  });
+
+  it('onADCRead가 예외를 던지면 그 예외를 전달하고 ADC는 다음 변환을 받는다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const onADCRead = rp2040.adc.onADCRead;
+    rp2040.adc.onADCRead = () => {
+      throw new Error('채널 읽기 실패');
+    };
+    expect(() => rp2040.writeUint32(CS, CS_START_ONE | CS_EN)).toThrow('채널 읽기 실패');
+    expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+    rp2040.adc.onADCRead = onADCRead;
+    rp2040.writeUint32(CS, CS_START_ONE | CS_EN);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeFalsy();
+    clock.advance(SAMPLE_US + 0.01);
+    expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
   });
 });
