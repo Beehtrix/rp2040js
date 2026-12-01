@@ -199,7 +199,9 @@ export class GPIOPin {
     const irqToProc = this.irqValue ? 1 << 26 : 0;
     const irqFromPad = this.rawInterrupt ? 1 << 24 : 0;
     const inToPeri = this.inputValue ? 1 << 19 : 0;
-    const inFromPad = this.padLevel ? 1 << 17 : 0;
+    // IE는 pad의 입력 버퍼를 끈다(그림 37). INFROMPAD는 IE를 적용한 pad 입력이다.
+    // INTOPERI는 여기에 INOVER를 적용한 값이다(표 285).
+    const inFromPad = this.padLevel && this.inputEnable ? 1 << 17 : 0;
     const oeToPad = this.outputEnable ? 1 << 13 : 0;
     const oeFromPeri = this.rawOutputEnable ? 1 << 12 : 0;
     const outToPad = this.outputValue ? 1 << 9 : 0;

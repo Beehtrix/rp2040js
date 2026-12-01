@@ -81,12 +81,13 @@ describe('GPIO 입력: pull', () => {
     expect(status & (1 << 19)).toBeGreaterThan(0);
   });
 
-  it('IE가 꺼진 핀은 pull이 high여도 입력이 0이고 INFROMPAD만 high다', () => {
+  // IE는 pad의 입력 버퍼를 끈다(그림 37). INOVER가 0이면 INTOPERI는 INFROMPAD와 같아야 한다(표 285).
+  it('IE가 꺼진 핀은 pull이 high여도 입력, INFROMPAD, INTOPERI가 모두 0이다', () => {
     const rp2040 = new RP2040(new MockClock());
     setPad(rp2040, 5, PAD_PUE);
     expect(readIn(rp2040, 5)).toBe(false);
     const status = rp2040.readUint32(IO_BANK0_BASE + 5 * 8);
-    expect(status & (1 << 17)).toBeGreaterThan(0);
+    expect(status & (1 << 17)).toBe(0);
     expect(status & (1 << 19)).toBe(0);
   });
 
