@@ -35,12 +35,19 @@ describe('pio-assembler', () => {
     expect(pioOUT(PIO_DEST_Y, 30)).toEqual(0x605e);
   });
 
-  it('should correctly encode an `push iffull noblock` pio instruction', () => {
+  it('should correctly encode an `push iffull block` pio instruction', () => {
     expect(pioPUSH(true, true, 12)).toEqual(0x8c60);
   });
 
-  it('should correctly encode an `pull block` pio instruction', () => {
+  it('should correctly encode an `pull ifempty noblock` pio instruction', () => {
     expect(pioPULL(true, false)).toEqual(0x80c0);
+  });
+
+  it('block 인자가 true일 때만 PUSH·PULL의 Blk 비트(bit 5)를 세운다 (§3.4.6.1, §3.4.7.1)', () => {
+    expect(pioPUSH(false, true)).toEqual(0x8020);
+    expect(pioPUSH(false, false)).toEqual(0x8000);
+    expect(pioPULL(false, true)).toEqual(0x80a0);
+    expect(pioPULL(false, false)).toEqual(0x8080);
   });
 
   it('should correctly encode an `mov X, !STATUS` pio instruction', () => {

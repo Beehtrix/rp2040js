@@ -101,6 +101,7 @@ const EXECCTRL_STATUS_N_SHIFT = 0;
 
 // FDEBUG bits
 const FDEBUG_TXSTALL = 1 << 24;
+const FDEBUG_RXSTALL = 1 << 0;
 const FDEBUG_TXOVER = 1 << 16;
 const FDEBUG_RXUNDER = 1 << 8;
 
@@ -603,8 +604,8 @@ describe('PIO', () => {
     // Make sure TX FIFO is empty
     expect(await cpu.readUint32(FLEVEL)).toEqual(0 << TX0_SHIFT);
 
-    // Attempt to pull from an empty TX FIFO
-    await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+    // 빈 TX FIFO에서 blocking PULL을 실행한다. block 인자 true가 Blk 비트다(§3.4.7.1).
+    await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
 
     // Check that the TXSTALL flag is set
     expect((await cpu.readUint32(FDEBUG)) & (FDEBUG_TXSTALL << 0)).toEqual(FDEBUG_TXSTALL << 0);
@@ -623,6 +624,34 @@ describe('PIO', () => {
 
     // Now the flag should be cleared
     expect((await cpu.readUint32(FDEBUG)) & (FDEBUG_TXSTALL << 0)).toEqual(0);
+  });
+
+  it('non-blocking PULL은 TX FIFO가 비어도 멈추지 않고 X를 OSR에 복사한다 (§3.4.7.2)', async () => {
+    await resetStateMachines();
+    await cpu.writeUint32(SM0_PINCTRL, 32 << OUT_COUNT_SHIFT);
+    await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_X, 9));
+    await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+    expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+    await cpu.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 32));
+    expect(await cpu.readUint32(DBG_PADOUT)).toBe(9);
+  });
+
+  it('non-blocking PUSH는 RX FIFO가 가득 차도 멈추지 않고 ISR을 비우며 RXSTALL을 세운다 (§3.4.6.2)', async () => {
+    await resetStateMachines();
+    // FJOIN_TX로 RX FIFO를 0칸으로 만들어 항상 가득 찬 상태로 둔다(표 392)
+    await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);
+    await cpu.writeUint32(FDEBUG, 0xffffffff);
+    await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_X, 9));
+    await cpu.writeUint32(SM0_INSTR, pioIN(PIO_SRC_X, 32));
+    await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+    expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+    expect((await cpu.readUint32(FDEBUG)) & FDEBUG_RXSTALL).toEqual(FDEBUG_RXSTALL);
+
+    // FJOIN을 풀어 RX를 되살린 뒤 다시 PUSH하면 ISR이 0이다(버려진 값이 ISR에 남지 않았다)
+    await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
+    await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+    expect((await cpu.readUint32(FLEVEL)) & (0xf << RX0_SHIFT)).toEqual(1 << RX0_SHIFT);
+    expect(await cpu.readUint32(RXF0)).toBe(0);
   });
 
   it('should update RXFNEMPTY flag in INTR according to the level of the RX FIFO (issue #73)', async () => {
@@ -708,6 +737,7 @@ describe('PIO', () => {
       await resetStateMachines();
       await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | FJOIN_RX | IN_SHIFTDIR | OUT_SHIFTDIR);
       await cpu.writeUint32(TXF0, 1);
+      // non-blocking PUSH라 멈추지 않고 값을 버린다
       await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
       expect(await cpu.readUint32(FLEVEL)).toEqual(0);
       expect((await cpu.readUint32(FSTAT)) & SM0_FSTAT_MASK).toEqual(SM0_FSTAT_MASK);
