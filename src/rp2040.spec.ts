@@ -89,6 +89,64 @@ describe('RP2040', () => {
     });
   });
 
+  describe('SRAM 비스트라이프 미러', () => {
+    // 0x20000000의 시스템 워드 n은 뱅크 n%4의 n/4번째 워드이고(표 154),
+    // 0x21000000 + 뱅크*0x10000의 미러는 그 뱅크를 순서대로 본다(§2.6.2).
+    function createRP2040() {
+      const rp2040 = new RP2040();
+      rp2040.logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      return rp2040;
+    }
+
+    it('스트라이프 주소에 쓴 32비트 값을 뱅크 0 미러에서 읽는다', () => {
+      const rp2040 = createRP2040();
+      rp2040.writeUint32(0x20000010, 0x12345678);
+      expect(rp2040.readUint32(0x21000004)).toEqual(0x12345678);
+    });
+
+    it('뱅크 1 미러에 쓴 32비트 값을 스트라이프 주소에서 읽는다', () => {
+      const rp2040 = createRP2040();
+      rp2040.writeUint32(0x21010000, 0xcafebabe);
+      expect(rp2040.readUint32(0x20000004)).toEqual(0xcafebabe);
+      expect(rp2040.readUint32(0x21000000)).toEqual(0);
+    });
+
+    it('미러에서 8비트 읽기·쓰기는 같은 바이트를 가리킨다', () => {
+      const rp2040 = createRP2040();
+      // 뱅크 2, 워드 0, 바이트 1 → 시스템 워드 2, 바이트 1
+      rp2040.writeUint8(0x21020001, 0xab);
+      expect(rp2040.readUint8(0x20000009)).toEqual(0xab);
+      rp2040.writeUint8(0x20000008, 0xcd);
+      expect(rp2040.readUint8(0x21020000)).toEqual(0xcd);
+    });
+
+    it('미러에서 16비트 읽기·쓰기는 같은 하프워드를 가리킨다', () => {
+      const rp2040 = createRP2040();
+      // 뱅크 3, 워드 1, 상위 하프워드 → 시스템 워드 7, 상위 하프워드
+      rp2040.writeUint16(0x21030006, 0xbeef);
+      expect(rp2040.readUint16(0x2000001e)).toEqual(0xbeef);
+      rp2040.writeUint16(0x2000001c, 0x1234);
+      expect(rp2040.readUint16(0x21030004)).toEqual(0x1234);
+    });
+
+    it('미러 주소에서 명령을 페치해 실행한다', () => {
+      const rp2040 = createRP2040();
+      // 시스템 워드 1은 뱅크 1의 워드 0 → 미러 0x21010000
+      rp2040.writeUint16(0x20000004, opcodeMOVS(r0, 42));
+      rp2040.core.PC = 0x21010000;
+      rp2040.step();
+      expect(rp2040.core.registers[r0]).toEqual(42);
+      expect(rp2040.core.PC).toEqual(0x21010002);
+    });
+
+    it('0x21040000 이상은 SRAM에 매핑하지 않는다', () => {
+      const rp2040 = createRP2040();
+      rp2040.writeUint32(0x21040000, 0x12345678);
+      expect(rp2040.readUint32(0x21040000)).toEqual(0xffffffff);
+      expect(rp2040.sram.every((byte) => byte === 0)).toBe(true);
+    });
+  });
+
   describe('exceptionEntry and exceptionReturn', () => {
     it('should execute an exception handler and return from it correctly', () => {
       const INT1 = 1 << 1;

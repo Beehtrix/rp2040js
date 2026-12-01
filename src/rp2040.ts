@@ -34,11 +34,26 @@ import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
 export const FLASH_START_ADDRESS = 0x10000000;
 export const FLASH_END_ADDRESS = 0x14000000;
 export const RAM_START_ADDRESS = 0x20000000;
+/** SRAM 뱅크 0~3을 64KB씩 스트라이프 없이 보는 미러의 시작 주소 */
+export const SRAM_NONSTRIPED_START_ADDRESS = 0x21000000;
+export const SRAM_NONSTRIPED_END_ADDRESS = 0x21040000;
 export const APB_START_ADDRESS = 0x40000000;
 export const DPRAM_START_ADDRESS = 0x50100000;
 export const SIO_START_ADDRESS = 0xd0000000;
 
 const LOG_NAME = 'RP2040';
+
+/**
+ * 비스트라이프 미러 주소를 sram 배열 오프셋으로 바꾼다.
+ * sram 배열은 0x20000000 기준 스트라이프 순서이고, 뱅크 b의 워드 w는
+ * 시스템 워드 w*4+b에 해당한다(데이터시트 표 154).
+ */
+function nonStripedSramOffset(address: number) {
+  const offset = address - SRAM_NONSTRIPED_START_ADDRESS;
+  const bank = offset >>> 16;
+  const wordInBank = (offset & 0xffff) >>> 2;
+  return (((wordInBank << 2) | bank) << 2) | (offset & 0x3);
+}
 
 /**
  * Notified after clk_sys changes. Listeners that cache a frequency derived from clk_sys
@@ -236,6 +251,9 @@ export class RP2040 {
       }
     } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
       return this.sramView.getUint32(address - RAM_START_ADDRESS, true);
+    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
+      // 8/16비트 접근과 명령 페치도 readUint32로 내려와 이 경로를 쓴다
+      return this.sramView.getUint32(nonStripedSramOffset(address), true);
     } else if (
       address >= DPRAM_START_ADDRESS &&
       address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
@@ -344,6 +362,9 @@ export class RP2040 {
       this.flashView.setUint32(address - FLASH_START_ADDRESS, value, true);
     } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
       this.sramView.setUint32(address - RAM_START_ADDRESS, value, true);
+    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
+      // 8/16비트 쓰기는 readUint32/writeUint32 읽기-수정-쓰기로 이 경로를 쓴다
+      this.sramView.setUint32(nonStripedSramOffset(address), value, true);
     } else if (
       address >= DPRAM_START_ADDRESS &&
       address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
