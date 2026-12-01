@@ -43,7 +43,7 @@ export class GPIOPin {
 
   ctrl: number = 0x1f;
   // 데이터시트 §2.19.6.3 표 346: GPIO0~29 pad 리셋값은 0x56(IE=1, DRIVE=4 mA, PDE=1, SCHMITT=1)이다.
-  // QSPI pad도 이 값으로 시작한다. 하드웨어는 SD0~3이 0x52(표 352), SS가 0x5a(표 356)다.
+  // QSPI pad 리셋값은 RPPADS가 데이터시트 표 351~356 값으로 덮어쓴다.
   padValue: number = 0x56;
   irqEnableMask = 0;
   irqForceMask = 0;

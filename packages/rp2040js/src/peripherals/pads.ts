@@ -8,6 +8,13 @@ const GPIO_LAST = 0x78;
 const QSPI_FIRST = 0x4;
 const QSPI_LAST = 0x18;
 
+// 데이터시트 §2.19.6.4 표 351~356: PADS_QSPI 레지스터 순서는 SCLK, SD0~3, SS다.
+// rp2040.qspi 배열은 SIO GPIO_HI_IN 비트 순서(SCLK, SS, SD0~3)를 따르므로 인덱스를 바꿔 찾는다.
+const QSPI_PAD_TO_PIN = [0, 2, 3, 4, 5, 1];
+
+// 레지스터 순서와 같은 QSPI pad 리셋값. SCLK 0x56(PDE=1), SD0~3 0x52(풀 없음), SS 0x5a(PUE=1).
+const QSPI_PAD_RESET = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
+
 export type IIOBank = 'qspi' | 'bank0';
 
 export class RPPADS extends BasePeripheral implements Peripheral {
@@ -22,14 +29,20 @@ export class RPPADS extends BasePeripheral implements Peripheral {
     readonly bank: IIOBank,
   ) {
     super(rp2040, name);
+    if (bank === 'qspi') {
+      // GPIOPin 기본 padValue는 GPIO 리셋값(0x56)이라 QSPI pad만 여기서 덮어쓴다.
+      QSPI_PAD_RESET.forEach((reset, padIndex) => {
+        rp2040.qspi[QSPI_PAD_TO_PIN[padIndex]].padValue = reset;
+      });
+    }
   }
 
   getPinFromOffset(offset: number) {
-    const gpioIndex = (offset - this.firstPadRegister) >>> 2;
+    const padIndex = (offset - this.firstPadRegister) >>> 2;
     if (this.bank === 'qspi') {
-      return this.rp2040.qspi[gpioIndex];
+      return this.rp2040.qspi[QSPI_PAD_TO_PIN[padIndex]];
     } else {
-      return this.rp2040.gpio[gpioIndex];
+      return this.rp2040.gpio[padIndex];
     }
   }
 
