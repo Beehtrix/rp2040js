@@ -129,7 +129,8 @@ export class StateMachine {
   inputShiftCount = 0;
   outputShiftReg = 0;
   outputShiftCount = 0;
-  cycles = 0;
+  /** 명령이 끝난 뒤 남은 delay 사이클. 0보다 크면 상태 머신은 이 사이클을 아무것도 실행하지 않고 보낸다. */
+  delayCounter = 0;
 
   execOpcode: number = 0;
   execValid = false;
@@ -137,6 +138,8 @@ export class StateMachine {
 
   clockDivInt: number = 1;
   clockDivFrac: number = 0;
+  /** 분주기 누산값. 단위는 CLKDIV.FRAC과 같은 1/256 clk_sys 사이클이다. */
+  private dividerAcc = 0;
   execCtrl = 0x1f << 12;
   shiftCtrl = 0b11 << 18;
   pinCtrl = 0x5 << 26;
@@ -157,8 +160,8 @@ export class StateMachine {
    * OUT/MOV EXEC로 실행한 명령은 EXEC 사이클에 PC를 이미 넘겼다(§3.5.7).
    */
   private advanceOnRelease = false;
-  /** 직전에 실행한 명령이 멈춤을 시작했는지 기록한다. EXEC 대상 명령의 PC 처리에 쓴다. */
-  private waitStarted = false;
+  /** SMx_INSTR 쓰기로 명령을 실행하는 중이다. 주입한 명령은 delay를 무시한다(§3.5.7). */
+  private injecting = false;
 
   readonly dreqRx = this.pio.dreqRx[this.index];
   readonly dreqTx = this.pio.dreqTx[this.index];
@@ -680,38 +683,26 @@ export class StateMachine {
       }
     }
 
-    this.cycles++;
-
     const { sidesetCount, execCtrl } = this;
     const delaySideset = (opcode >> 8) & 0x1f;
     const sideEn = !!(execCtrl & EXECCTRL_SIDE_EN);
-    const delay = delaySideset & ((1 << (5 - sidesetCount)) - 1);
+    // SMx_INSTR로 주입한 명령은 delay를 무시한다(§3.5.7).
+    // OUT/MOV EXEC 자체의 delay도 무시한다. 대상 명령의 delay만 적용한다(§3.4.5.2).
+    const delay =
+      this.injecting || this.execValid ? 0 : delaySideset & ((1 << (5 - sidesetCount)) - 1);
 
     if (sidesetCount && (!sideEn || delaySideset & 0x10)) {
       const sideset = delaySideset >> (5 - sidesetCount);
       this.setSideset(sideset, sideEn ? sidesetCount - 1 : sidesetCount);
     }
 
-    if (this.execValid) {
-      this.execValid = false;
-      // OUT/MOV EXEC는 이 사이클에 PC를 이미 다음 명령으로 넘긴다(§3.5.7).
-      // 대상 명령이 멈추면 지금 넘기고, 풀릴 때나 취소될 때 다시 건드리지 않는다.
-      // 대상 명령이 JMP 등으로 PC를 바꾸면 그 값을 그대로 쓴다.
-      // SMx_INSTR로 주입한 OUT/MOV EXEC는 PC를 진행시키지 않는다.
-      const fromProgram = this.advanceOnRelease;
-      this.advanceOnRelease = false;
-      this.waitStarted = false;
-      this.executeInstruction(this.execOpcode);
-      if (fromProgram && this.waitStarted) {
-        this.nextPC();
-      }
-    } else if (this.waiting) {
+    if (this.waiting) {
       if (this.waitDelay < 0) {
         this.waitDelay = delay;
       }
       this.checkWait();
     } else {
-      this.cycles += delay;
+      this.delayCounter = delay;
     }
   }
 
@@ -722,7 +713,6 @@ export class StateMachine {
     this.waitIndex = index;
     this.waitDelay = -1;
     this.updatePC = false;
-    this.waitStarted = true;
   }
 
   nextPC() {
@@ -733,12 +723,28 @@ export class StateMachine {
     }
   }
 
+  /**
+   * 상태 머신 한 사이클을 실행한다. 분주기가 클록 인에이블을 낸 사이클에만 부른다.
+   * 사이클 하나는 delay 대기, 멈춘 명령의 해제 확인, EXEC 대상 명령, 프로그램 명령 중 하나만 처리한다.
+   */
   step() {
+    if (this.delayCounter > 0) {
+      this.delayCounter--;
+      return;
+    }
     if (this.waiting) {
+      // 멈춤이 풀린 사이클이 그 명령의 마지막 사이클이다. 다음 명령은 다음 사이클에 실행한다(§3.2.4).
       this.checkWait();
-      if (this.waiting) {
-        return;
-      }
+      return;
+    }
+    if (this.execValid) {
+      // OUT/MOV EXEC의 대상 명령은 EXEC 다음 사이클에 프로그램 명령 대신 실행한다(§3.4.5.2).
+      // PC는 EXEC 사이클에 이미 넘겼으므로 대상 명령은 PC를 진행시키지 않는다.
+      // 대상 명령이 JMP 등으로 PC를 바꾸면 그 값을 쓴다.
+      this.execValid = false;
+      this.advanceOnRelease = false;
+      this.executeInstruction(this.execOpcode);
+      return;
     }
 
     this.updatePC = true;
@@ -850,6 +856,8 @@ export class StateMachine {
       case SM0_CLKDIV:
         this.clockDivFrac = (value >>> 8) & 0xff;
         this.clockDivInt = value >>> 16;
+        // 분주기는 멈추지 않고 이어서 돈다. 누산값이 새 분주비를 넘으면 다음 사이클에 한 번 낸다.
+        this.dividerAcc = Math.min(this.dividerAcc, this.divisor - 1);
         break;
       case SM0_EXECCTRL:
         this.execCtrl = ((value & 0x7fffffff) | (this.execCtrl & 0x80000000)) >>> 0;
@@ -869,7 +877,14 @@ export class StateMachine {
         // 프로그램 메모리 명령이 멈춘 경우 PC가 그대로라서 다음 step()에서 다시 실행된다.
         this.cancelWait();
         this.advanceOnRelease = false;
+        this.injecting = true;
         this.executeInstruction(value & 0xffff);
+        if (this.execValid) {
+          // 주입한 OUT/MOV EXEC의 대상 명령도 바로 실행한다(§3.5.7)
+          this.execValid = false;
+          this.executeInstruction(this.execOpcode);
+        }
+        this.injecting = false;
         if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
         }
@@ -892,7 +907,8 @@ export class StateMachine {
   }
 
   restart() {
-    this.cycles = 0;
+    this.delayCounter = 0;
+    this.execValid = false;
     this.inputShiftCount = 0;
     this.outputShiftCount = 32;
     this.inputShiftReg = 0;
@@ -916,8 +932,35 @@ export class StateMachine {
     this.pio.rxStall &= ~(FDEBUG_RXSTALL << this.index);
   }
 
+  /** CLKDIV를 1/256 사이클 단위로 환산한 값. INT=0은 65536이다(표 390). */
+  get divisor() {
+    return (this.clockDivInt || 65536) * 256 + this.clockDivFrac;
+  }
+
+  /** 분주기 위상을 0으로 되돌린다(CTRL.CLKDIV_RESTART). */
   clkDivRestart() {
-    this.pio.warn('clkDivRestart not implemented');
+    this.dividerAcc = 0;
+  }
+
+  /**
+   * clk_sys를 `cycles` 사이클 진행시키고 그동안 분주기가 낸 클록 인에이블 수를 돌려준다.
+   * 사이클마다 256을 더하고 CLKDIV에 닿으면 빼며 한 번 낸다. 1차 델타-시그마 분주기와 같다(§3.5.5).
+   */
+  advanceDivider(cycles: number) {
+    const total = this.dividerAcc + 256 * cycles;
+    const divisor = this.divisor;
+    const ticks = Math.floor(total / divisor);
+    this.dividerAcc = total - ticks * divisor;
+    return ticks;
+  }
+
+  /**
+   * 다음에 이 상태 머신이 상태를 바꾸는 사이클까지 필요한 clk_sys 사이클 수.
+   * delay 중이면 남은 delay를 건너뛰고, 멈춘 명령은 해제 조건을 매 틱 확인한다.
+   */
+  cyclesUntilAction() {
+    const ticks = this.delayCounter + 1;
+    return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
   }
 
   checkWait() {
@@ -989,26 +1032,32 @@ export class StateMachine {
       if (this.advanceOnRelease && !pcWritten) {
         this.nextPC();
       }
-      this.cycles += this.waitDelay;
       const execStalled = this.execCtrl & EXECCTRL_EXEC_STALLED;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
       // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
       this.clearStallLatches();
-      if (this.execValid) {
-        // 멈췄던 OUT EXEC가 풀려 명령 래치를 채웠다. 다음 프로그램 명령보다 대상 명령을 먼저 실행한다.
-        // PC는 위에서 OUT EXEC 몫으로 이미 넘겼으므로 대상 명령은 PC를 진행시키지 않는다(§3.5.7).
-        // SMx_INSTR로 주입한 OUT EXEC의 대상 명령이 멈추면 EXEC_STALLED를 다시 켠다.
+      if (this.execValid && execStalled) {
+        // SMx_INSTR로 주입한 OUT EXEC가 풀렸다. 주입한 명령은 분주기와 delay를 무시하므로 대상 명령도 바로 실행한다(§3.5.7).
+        // PC는 주입한 명령이 진행시키지 않는다. 대상 명령이 멈추면 EXEC_STALLED를 다시 켠다.
         this.execValid = false;
         this.advanceOnRelease = false;
+        this.delayCounter = 0;
+        this.injecting = true;
         this.executeInstruction(this.execOpcode);
-        if (this.waiting && execStalled) {
+        this.injecting = false;
+        if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
         }
+      } else if (this.execValid) {
+        // 프로그램의 OUT EXEC가 풀렸다. 대상 명령은 다음 사이클에 실행한다. OUT EXEC 자체의 delay는 무시한다(§3.4.5.2).
+        this.delayCounter = 0;
+      } else {
+        // delay는 멈춤이 풀린 사이클 뒤에 시작한다(§3.2.4)
+        this.delayCounter = Math.max(0, this.waitDelay);
       }
     }
   }
 }
-
 export class RPPIO extends BasePeripheral implements Peripheral {
   readonly instructions = new Uint32Array(32);
   readonly dreqRx = this.index ? dreqRx1 : dreqRx0;
@@ -1020,7 +1069,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     new StateMachine(this.rp2040, this, 3),
   ];
 
-  stopped = true;
   fdebug = 0;
   txStall = 0;
   rxStall = 0;
@@ -1030,7 +1078,15 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   pinDirections = 0;
   oldPinValues = 0;
   oldPinDirections = 0;
-  private runTimer: NodeJS.Timeout | null = null;
+  /** 다음 상태 머신 동작 시각까지 거는 가상 시계 알람 */
+  private readonly alarm = this.rp2040.clock.createAlarm(() => {
+    this.advance();
+    this.schedule();
+  });
+  /** 분주기와 상태 머신에 반영한 마지막 clk_sys 사이클 경계의 가상 시각(ns) */
+  private syncedNanos = this.rp2040.clock.nanos;
+  /** `syncedNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
+  private sysFreq = 0;
 
   irq0IntEnable = 0;
   irq0IntForce = 0;
@@ -1044,6 +1100,15 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     readonly index: number,
   ) {
     super(rp2040, name);
+    this.sysFreq = rp2040.clocks.frequency('sys');
+    rp2040.clocks.onChange('sys', (hz) => {
+      // 바뀌기 전 주파수로 지금까지의 사이클을 반영한 뒤 새 주파수로 이어간다.
+      // 사이클 중간에 바뀌면 남은 부분은 버린다.
+      this.advance();
+      this.sysFreq = hz;
+      this.syncedNanos = this.rp2040.clock.nanos;
+      this.schedule();
+    });
   }
 
   get intRaw() {
@@ -1150,6 +1215,13 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    // 쓰기가 상태 머신 상태를 바꾸기 전에 지금 시각까지 진행해 두고, 쓴 뒤에 다음 동작 시각을 다시 건다.
+    this.advance();
+    this.writeRegister(offset, value);
+    this.schedule();
+  }
+
+  private writeRegister(offset: number, value: number) {
     if (offset >= INSTR_MEM0 && offset <= INSTR_MEM31) {
       const index = (offset - INSTR_MEM0) >> 2;
       this.instructions[index] = value & 0xffff;
@@ -1181,14 +1253,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
           if (value & (1 << (8 + index))) {
             this.machines[index].clkDivRestart();
           }
-        }
-        const shouldRun = value & 0xf;
-        if (this.stopped && shouldRun) {
-          this.stopped = false;
-          this.run();
-        }
-        if (!shouldRun) {
-          this.stopped = true;
         }
         break;
       }
@@ -1284,6 +1348,10 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     }
   }
 
+  /**
+   * 분주기를 거치지 않고 켜진 상태 머신마다 한 사이클을 실행한다. 사이클 규칙을 단위로 확인하는 데 쓴다.
+   * 실행 중에는 가상 시계 알람이 분주기 틱에 맞춰 상태 머신을 실행한다.
+   */
   step() {
     for (const machine of this.machines) {
       // CTRL.SM_ENABLE이 꺼진 머신은 명령 메모리를 실행하지 않는다.
@@ -1295,23 +1363,62 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.checkChangedPins();
   }
 
-  run() {
-    for (let i = 0; i < 1000 && !this.stopped; i++) {
-      this.step();
+  /**
+   * 가상 시계의 현재 시각까지 clk_sys 사이클을 진행한다.
+   * 분주기는 SM_ENABLE과 무관하게 돌고, 켜진 상태 머신은 분주기가 낸 틱마다 한 사이클을 실행한다(§3.5.5).
+   */
+  private advance() {
+    const { sysFreq } = this;
+    const nanos = this.rp2040.clock.nanos;
+    if (sysFreq <= 0) {
+      this.syncedNanos = nanos;
+      return;
     }
-    if (!this.stopped) {
-      this.runTimer = setTimeout(() => this.run(), 0);
+    const cycleNanos = 1e9 / sysFreq;
+    // 알람은 사이클 경계 시각에 불려서 나눗셈 결과가 정수에 가깝다. 부동소수점 오차만 흡수한다.
+    const cycles = Math.floor((nanos - this.syncedNanos) / cycleNanos + 1e-6);
+    if (cycles <= 0) {
+      return;
     }
+    this.syncedNanos += cycles * cycleNanos;
+    let executed = false;
+    for (const machine of this.machines) {
+      let ticks = machine.advanceDivider(cycles);
+      if (machine.enabled) {
+        for (; ticks > 0; ticks--) {
+          machine.step();
+          executed = true;
+        }
+      }
+    }
+    if (executed) {
+      this.checkChangedPins();
+    }
+  }
+
+  /** 켜진 상태 머신 중 가장 이른 동작 시각에 알람을 건다. 켜진 머신이 없으면 알람을 걸지 않는다. */
+  private schedule() {
+    this.alarm.cancel();
+    if (this.sysFreq <= 0) {
+      return;
+    }
+    let cycles = Infinity;
+    for (const machine of this.machines) {
+      if (machine.enabled) {
+        cycles = Math.min(cycles, machine.cyclesUntilAction());
+      }
+    }
+    if (cycles === Infinity) {
+      return;
+    }
+    const target = this.syncedNanos + (cycles * 1e9) / this.sysFreq;
+    this.alarm.schedule(Math.max(0, target - this.rp2040.clock.nanos));
   }
 
   stop() {
     for (const machine of this.machines) {
       machine.enabled = false;
     }
-    this.stopped = true;
-    if (this.runTimer) {
-      clearTimeout(this.runTimer);
-      this.runTimer = null;
-    }
+    this.alarm.cancel();
   }
 }

@@ -97,6 +97,11 @@ export class GDBTestDriver implements ICortexTestDriver {
     await this.gdbClient.writeRegister(index, value);
   }
 
+  async advanceClock(cycles: number) {
+    // 실물 칩은 PIO가 스스로 진행한다. clk_sys 125MHz 기준 같은 시간을 기다린다.
+    await new Promise((resolve) => setTimeout(resolve, Math.ceil(cycles / 125e3)));
+  }
+
   async singleStep() {
     await this.gdbClient.singleStep();
   }

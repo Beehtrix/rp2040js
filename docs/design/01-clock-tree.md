@@ -129,4 +129,4 @@
 - 깨우기: IO_BANK0의 dormant_wake INTS가 하나라도 켜지면 dormant인 발진기를 모두 깨운다. INTE·INTF 쓰기와 입력 변화에서 `checkDormantWake()`를 부른다. IO_BANK0은 `registerDormantWakeSource()`로 판정 함수를 등록한다.
 - 근원 변경: `CLK_REF_CTRL`·`CLK_SYS_CTRL`을 쓰면 `update()`보다 먼저 `oscillatorDormantChanged()`를 불러 정지 여부를 다시 판단한다.
 - 가정: 데이터시트는 "DORMANT does not halt PLLs"라고 쓴다. 에뮬레이터는 PLL이 XOSC에서 나오므로 XOSC가 dormant이면 PLL 근원도 멈춘 것으로 본다. SDK는 PLL을 끈 뒤에 dormant에 들어가므로 준수 펌웨어에는 영향이 없다.
-- 한계: 정지 중에는 DMA와 PIO도 진행하지 않는다. `RP2040.reset()`은 `core.dormant`를 지우지 않는다.
+- 한계: 정지 중에는 DMA와 PIO도 진행하지 않는다. PIO는 가상 시계 알람으로 진행하므로 시계가 멈추면 같이 멈춘다([PIO 타이밍](04-pio-timing.md)). `RP2040.reset()`은 `core.dormant`를 지우지 않는다.

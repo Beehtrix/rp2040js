@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../../test-utils/test-driver.js';
+import { SimulationClock } from '../clock/simulation-clock.js';
 import { RP2040 } from '../rp2040.js';
+import { Simulator } from '../simulator.js';
 import {
   PIO_COND_ALWAYS,
   PIO_COND_NOTEMPTYOSR,
@@ -16,6 +18,7 @@ import {
   PIO_DEST_PINS,
   PIO_DEST_X,
   PIO_DEST_Y,
+  PIO_MOV_DEST_EXEC,
   PIO_MOV_DEST_ISR,
   PIO_MOV_DEST_OSR,
   PIO_MOV_DEST_PC,
@@ -125,6 +128,12 @@ describe('PIO', () => {
   afterEach(async () => {
     await cpu.tearDown();
   });
+
+  // 이전 구현은 CTRL 쓰기가 상태 머신을 최대 1000스텝 동기 실행했다. 같은 만큼 가상 시계를 진행한다(분주비 1).
+  async function enableSM0() {
+    await cpu.writeUint32(CTRL, 1);
+    await cpu.advanceClock(1000);
+  }
 
   async function resetStateMachines() {
     await cpu.writeUint32(CTRL, 0xf0);
@@ -380,7 +389,7 @@ describe('PIO', () => {
     await cpu.writeUint32(INSTR_MEM0, pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_X));
     await cpu.writeUint32(INSTR_MEM1, pioWAIT(true, PIO_WAIT_SRC_IRQ, 7));
     await cpu.writeUint32(INSTR_MEM2, pioJMP(PIO_COND_ALWAYS, 2));
-    await cpu.writeUint32(CTRL, 1); // Starts State Machine #0
+    await enableSM0(); // Starts State Machine #0
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
     await cpu.writeUint32(SM2_INSTR, pioIRQ(false, false, 5)); // Set IRQ 5
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
@@ -396,7 +405,7 @@ describe('PIO', () => {
     await cpu.writeUint32(INSTR_MEM0, pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_X));
     await cpu.writeUint32(INSTR_MEM1, pioWAIT(false, PIO_WAIT_SRC_IRQ, 7));
     await cpu.writeUint32(INSTR_MEM2, pioJMP(PIO_COND_ALWAYS, 2));
-    await cpu.writeUint32(CTRL, 1); // Starts State Machine #0
+    await enableSM0(); // Starts State Machine #0
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
     await cpu.writeUint32(IRQ, 1 << 7); // Clear IRQ 7
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(2);
@@ -443,7 +452,7 @@ describe('PIO', () => {
     await cpu.writeUint32(INSTR_MEM2, pioMOV(PIO_DEST_X, PIO_OP_NONE, PIO_SRC_X));
     await cpu.writeUint32(INSTR_MEM3, pioJMP(PIO_COND_ALWAYS, 3)); // infinite loop
 
-    await cpu.writeUint32(CTRL, 1); // Starts State Machine #0
+    await enableSM0(); // Starts State Machine #0
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
   });
 
@@ -452,7 +461,7 @@ describe('PIO', () => {
     await cpu.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_ALWAYS, 1));
     await cpu.writeUint32(INSTR_MEM1, pioJMP(PIO_COND_ALWAYS, 1));
 
-    await cpu.writeUint32(CTRL, 1); // SM0만 활성화
+    await enableSM0(); // SM0만 활성화
 
     expect([
       await cpu.readUint32(SM0_ADDR),
@@ -847,7 +856,7 @@ describe('PIO', () => {
       await cpu.writeUint32(IRQ, 0xff);
       await cpu.writeUint32(INSTR_MEM0, pioWAIT(true, PIO_WAIT_SRC_IRQ, 7));
       await cpu.writeUint32(INSTR_MEM1, pioJMP(PIO_COND_ALWAYS, 1));
-      await cpu.writeUint32(CTRL, 1); // SM0 시작: 0번 WAIT에서 멈춘다
+      await enableSM0(); // SM0 시작: 0번 WAIT에서 멈춘다
       expect(await cpu.readUint32(SM0_ADDR)).toEqual(0);
 
       await cpu.writeUint32(SM0_INSTR, pioWAIT(true, PIO_WAIT_SRC_IRQ, 6)); // 주입한 명령도 멈춘다
@@ -858,7 +867,7 @@ describe('PIO', () => {
       // IRQ 7을 올리고 SM0을 껐다 켜서 프로그램을 다시 실행한다. 건너뛰지 않았다면 0번 WAIT가 IRQ 7을 소비한다
       await cpu.writeUint32(SM2_INSTR, pioIRQ(false, false, 7));
       await cpu.writeUint32(CTRL, 0);
-      await cpu.writeUint32(CTRL, 1);
+      await enableSM0();
       expect((await cpu.readUint32(IRQ)) & (1 << 7)).toEqual(0);
       expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
     });
@@ -875,7 +884,7 @@ describe('PIO', () => {
         await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
         await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 4));
         await cpu.writeUint32(FDEBUG, 0xffffffff);
-        await cpu.writeUint32(CTRL, 1); // SM0 시작
+        await enableSM0(); // SM0 시작
         // 5번이 제자리 점프라 PC만으로는 멈춤을 구별할 수 없다. TXSTALL 래치로 멈춤을 확인한다
         expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(FDEBUG_TXSTALL);
       }
@@ -894,7 +903,7 @@ describe('PIO', () => {
         await cpu.writeUint32(CTRL, SM0_RESTART); // SM0 정지와 함께 재시작
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
 
-        await cpu.writeUint32(CTRL, 1);
+        await enableSM0();
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
       });
 
@@ -913,7 +922,7 @@ describe('PIO', () => {
       await cpu.writeUint32(TXF0, pioJMP(PIO_COND_ALWAYS, 5));
       await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
       await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
-      await cpu.writeUint32(CTRL, 1);
+      await enableSM0();
       expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
     });
 
@@ -928,7 +937,7 @@ describe('PIO', () => {
       await cpu.writeUint32(TXF0, pioPULL(false, true));
       await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
       await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 4));
-      await cpu.writeUint32(CTRL, 1); // TX FIFO가 비어 EXEC로 실행한 PULL이 멈춘다
+      await enableSM0(); // TX FIFO가 비어 EXEC로 실행한 PULL이 멈춘다
       expect(await cpu.readUint32(SM0_ADDR)).toEqual(2);
     });
 
@@ -955,13 +964,13 @@ describe('PIO', () => {
         await cpu.writeUint32(INSTR_MEM3, pioJMP(PIO_COND_ALWAYS, 3));
         await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_Y, 0));
         await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
-        await cpu.writeUint32(CTRL, 1);
+        await enableSM0();
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
 
         await cpu.writeUint32(TXF0, pioSET(PIO_DEST_Y, 7));
         // SM0을 껐다 켜서 남은 프로그램을 실행한다
         await cpu.writeUint32(CTRL, 0);
-        await cpu.writeUint32(CTRL, 1);
+        await enableSM0();
         expect(await readX()).toEqual(7);
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(3);
       });
@@ -985,7 +994,7 @@ describe('PIO', () => {
         await cpu.writeUint32(INSTR_MEM3, pioJMP(PIO_COND_ALWAYS, 3));
         await cpu.writeUint32(INSTR_MEM4, pioJMP(PIO_COND_ALWAYS, 4));
         await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 1));
-        await cpu.writeUint32(CTRL, 1);
+        await enableSM0();
         expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
 
         await cpu.writeUint32(TXF0, 3);
@@ -1141,6 +1150,285 @@ describe('PIO', () => {
       expect(dreqRx()).toBe(false);
       expect(dreqTx()).toBe(true);
       rp2040.pio[0].stop();
+    });
+  });
+  // 상태 머신 한 사이클을 `pio.step()` 한 번으로 진행한다. CTRL을 쓰면 실행 루프가 돌아 사이클 수를 셀 수 없으므로
+  // SM_ENABLE 대신 `enabled`를 직접 켠다.
+  describe('명령 사이클 규칙 (§3.2.2, §3.2.4, §3.4.5.2)', () => {
+    function createMachine(program: number[]) {
+      const rp2040 = new RP2040();
+      const pio = rp2040.pio[0];
+      program.forEach((opcode, index) => {
+        rp2040.writeUint32(INSTR_MEM0 + index * 4, opcode);
+      });
+      const sm = pio.machines[0];
+      sm.enabled = true;
+      const step = (count = 1) => {
+        for (let i = 0; i < count; i++) {
+          pio.step();
+        }
+      };
+      return { rp2040, pio, sm, step };
+    }
+
+    it('delay가 있는 명령은 delay 사이클만큼 다음 명령 실행을 늦춘다', () => {
+      const { sm, step } = createMachine([pioSET(PIO_DEST_X, 1, 2), pioSET(PIO_DEST_Y, 1)]);
+      step();
+      expect(sm.x).toBe(1);
+      step(2); // delay 2사이클
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('side-set이 있으면 delay 필드는 남은 비트만 쓴다', () => {
+      // sideset_count=1이면 delay는 4비트이고 bit 12는 side-set 값이다
+      const { rp2040, sm, step } = createMachine([
+        pioSET(PIO_DEST_X, 1, 3) | (1 << 12),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      rp2040.writeUint32(SM0_PINCTRL, (1 << 29) | (5 << SET_COUNT_SHIFT));
+      step();
+      step(3); // delay 3사이클
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('멈췄던 명령은 풀린 사이클이 마지막 사이클이고 delay는 그 뒤에 시작한다', () => {
+      const { pio, sm, step } = createMachine([
+        pioWAIT(true, PIO_WAIT_SRC_IRQ, 7, 2),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      step(3); // WAIT가 IRQ 7을 기다린다
+      expect(sm.y).toBe(0);
+      pio.irq |= 1 << 7;
+      step(); // 조건이 맞는 사이클. 다음 명령은 아직 실행하지 않는다
+      expect(sm.y).toBe(0);
+      expect(pio.irq & (1 << 7)).toBe(0);
+      step(2); // delay 2사이클
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('SMx_INSTR로 주입한 명령은 delay를 무시하고 프로그램의 다음 명령을 늦추지 않는다', () => {
+      const { rp2040, sm, step } = createMachine([pioSET(PIO_DEST_Y, 1)]);
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_X, 1, 5));
+      expect(sm.x).toBe(1);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('OUT EXEC는 한 사이클에 실행하고 OSR의 명령은 다음 사이클에 실행한다', () => {
+      const { rp2040, sm, step } = createMachine([
+        pioPULL(false, false),
+        pioOUT(PIO_DEST_EXEC, 32),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      rp2040.writeUint32(TXF0, pioSET(PIO_DEST_X, 5));
+      step(2); // PULL, OUT EXEC
+      expect(sm.x).toBe(0);
+      step(); // OSR의 SET X, 5
+      expect(sm.x).toBe(5);
+      expect(sm.y).toBe(0);
+      step(); // 프로그램의 다음 명령
+      expect(sm.y).toBe(1);
+    });
+
+    it('MOV EXEC도 대상 명령을 다음 사이클에 실행한다', () => {
+      const { sm, step } = createMachine([
+        pioMOV(PIO_MOV_DEST_EXEC, PIO_OP_NONE, PIO_SRC_X),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      sm.x = pioSET(PIO_DEST_X, 6);
+      step();
+      expect(sm.x).toBe(pioSET(PIO_DEST_X, 6));
+      step();
+      expect(sm.x).toBe(6);
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('OUT EXEC 자체의 delay는 무시하고 대상 명령의 delay는 적용한다', () => {
+      const { rp2040, sm, step } = createMachine([
+        pioPULL(false, false),
+        pioOUT(PIO_DEST_EXEC, 32, 3),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      rp2040.writeUint32(TXF0, pioSET(PIO_DEST_X, 1, 1));
+      step(3); // PULL, OUT EXEC, 대상 명령
+      expect(sm.x).toBe(1);
+      step(); // 대상 명령의 delay 1사이클
+      expect(sm.y).toBe(0);
+      step();
+      expect(sm.y).toBe(1);
+    });
+
+    it('SM_RESTART는 남은 delay 사이클을 지운다', () => {
+      const { sm, step } = createMachine([pioSET(PIO_DEST_X, 1, 5), pioSET(PIO_DEST_Y, 1)]);
+      step();
+      sm.restart();
+      step();
+      expect(sm.y).toBe(1);
+    });
+  });
+  // 가상 시계를 clk_sys 사이클 단위로 진행해 분주기를 확인한다. 상태 머신은 `JMP X--` 제자리 루프를 돌아
+  // 틱 수를 X의 감소량으로 센다.
+  describe('분주기와 가상 시계 구동 (§3.5.5)', () => {
+    const SM0_CLKDIV = 0x502000c8;
+    const SM1_CLKDIV = 0x502000e0;
+    const CLK_REF_CTRL = 0x40008030;
+    const CLK_REF_SRC_XOSC = 2;
+    const CTRL_SM0 = 1;
+    const CTRL_SM1 = 1 << 1;
+    const CTRL_CLKDIV_RESTART_SM0 = 1 << 8;
+    const START_X = 1000;
+
+    function createCounter() {
+      const rp2040 = new RP2040();
+      const { pio, clock } = { pio: rp2040.pio[0], clock: rp2040.clock as SimulationClock };
+      rp2040.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_XDEC, 0));
+      for (const sm of pio.machines) {
+        sm.x = START_X;
+      }
+      const runCycles = (cycles: number) => clock.tick((cycles * 1e9) / rp2040.clkSys);
+      /** 제자리 루프가 실행한 횟수 */
+      const executed = (index = 0) => START_X - pio.machines[index].x;
+      return { rp2040, pio, clock, runCycles, executed };
+    }
+
+    it('CLKDIV 1.0이면 clk_sys 사이클마다 한 번 실행한다', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 1 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(10);
+      expect(executed()).toBe(10);
+    });
+
+    it('CLKDIV 정수부 N이면 N 사이클마다 한 번 실행한다', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 4 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(3);
+      expect(executed()).toBe(0);
+      runCycles(1);
+      expect(executed()).toBe(1);
+      runCycles(7);
+      expect(executed()).toBe(2);
+      runCycles(1);
+      expect(executed()).toBe(3);
+    });
+
+    it('CLKDIV 소수부는 누산기로 평균 간격을 맞춘다 (2.5 사이클)', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, (2 << 16) | (128 << 8));
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(3);
+      expect(executed()).toBe(1);
+      runCycles(2);
+      expect(executed()).toBe(2);
+      runCycles(5);
+      expect(executed()).toBe(4);
+    });
+
+    it('CLKDIV 정수부 0은 65536으로 읽는다 (표 390)', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 0);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(65535);
+      expect(executed()).toBe(0);
+      runCycles(1);
+      expect(executed()).toBe(1);
+    });
+
+    it('상태 머신마다 분주기가 따로 돈다', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 1 << 16);
+      rp2040.writeUint32(SM1_CLKDIV, 2 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0 | CTRL_SM1);
+      runCycles(10);
+      expect(executed(0)).toBe(10);
+      expect(executed(1)).toBe(5);
+    });
+
+    it('delay는 분주된 상태 머신 사이클 단위로 센다', () => {
+      const { rp2040, pio, runCycles } = createCounter();
+      rp2040.writeUint32(INSTR_MEM0, pioSET(PIO_DEST_X, 1, 2));
+      rp2040.writeUint32(INSTR_MEM1, pioSET(PIO_DEST_Y, 1));
+      rp2040.writeUint32(SM0_CLKDIV, 3 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(3);
+      expect(pio.machines[0].x).toBe(1);
+      runCycles(8); // 틱 1에서 실행하고 delay 2틱을 지나 틱 4(12번째 사이클)에서 다음 명령을 실행한다
+      expect(pio.machines[0].y).toBe(0);
+      runCycles(1);
+      expect(pio.machines[0].y).toBe(1);
+    });
+
+    it('CLKDIV_RESTART는 분주기 위상을 0으로 되돌린다', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 4 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(2);
+      rp2040.writeUint32(CTRL, CTRL_SM0 | CTRL_CLKDIV_RESTART_SM0);
+      runCycles(3); // 재시작하지 않았다면 2사이클 뒤에 첫 틱이 나왔을 것이다
+      expect(executed()).toBe(0);
+      runCycles(1);
+      expect(executed()).toBe(1);
+    });
+
+    it('상태 머신이 꺼져 있어도 분주기는 멈추지 않는다 (CTRL.CLKDIV_RESTART 설명)', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 4 << 16);
+      runCycles(2);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(1);
+      expect(executed()).toBe(0);
+      runCycles(1); // 분주기 시작 후 4번째 사이클
+      expect(executed()).toBe(1);
+    });
+
+    it('실행 중 clk_sys가 바뀌면 이후 사이클은 새 주파수로 센다', () => {
+      const { rp2040, runCycles, executed } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 1 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      runCycles(10); // 125 MHz
+      rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC); // clk_sys 12 MHz
+      expect(rp2040.clkSys).toBe(12_000_000);
+      runCycles(10.5);
+      expect(executed()).toBe(20);
+    });
+
+    it('CPU가 WFI로 시계를 건너뛰어도 상태 머신이 사이클마다 진행한다', () => {
+      const sim = new Simulator();
+      const { rp2040 } = sim;
+      const sm = rp2040.pio[0].machines[0];
+      rp2040.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_XDEC, 0));
+      sm.x = 2_000_000;
+      rp2040.writeUint32(SM0_CLKDIV, 1 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      rp2040.core.waiting = true;
+      // 반복 예산 1,000,000은 반복마다 1과 건너뛴 사이클 수를 더해 센다. PIO 알람이 사이클마다 있어 500,000사이클을 돈다.
+      sim.execute();
+      sim.stop();
+      expect(2_000_000 - sm.x).toBeGreaterThan(499_000);
+      expect(2_000_000 - sm.x).toBeLessThanOrEqual(500_001);
+    });
+
+    it('dormant 동안은 가상 시계가 멈춰 상태 머신도 진행하지 않는다', () => {
+      const sim = new Simulator();
+      const { rp2040 } = sim;
+      const sm = rp2040.pio[0].machines[0];
+      rp2040.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_XDEC, 0));
+      sm.x = 100;
+      rp2040.writeUint32(SM0_CLKDIV, 1 << 16);
+      rp2040.writeUint32(CTRL, CTRL_SM0);
+      rp2040.core.dormant = true;
+      sim.execute();
+      sim.stop();
+      expect(sm.x).toBe(100);
     });
   });
 });

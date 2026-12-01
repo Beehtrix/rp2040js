@@ -1,3 +1,4 @@
+import { SimulationClock } from '../src/clock/simulation-clock.js';
 import { SYSM_CONTROL, SYSM_MSP, SYSM_PRIMASK, SYSM_PSP } from '../src/cortex-m0-core.js';
 import { RP2040 } from '../src/rp2040.js';
 import { ICortexRegisterName, ICortexRegisters, ICortexTestDriver } from './test-driver.js';
@@ -114,6 +115,14 @@ export class RP2040TestDriver implements ICortexTestDriver {
           break;
       }
     }
+  }
+
+  async advanceClock(cycles: number) {
+    const { clock, clocks } = this.rp2040;
+    if (!(clock instanceof SimulationClock)) {
+      throw new Error('가상 시계가 아니어서 진행할 수 없다');
+    }
+    clock.tick((cycles * 1e9) / clocks.frequency('sys'));
   }
 
   async singleStep() {
