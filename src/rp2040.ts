@@ -354,7 +354,8 @@ export class RP2040 {
       const offset = address & 0xfff;
       peripheral.writeUint32Atomic(offset, value, atomicType);
     } else if (address < bootrom.length * 4) {
-      bootrom[address / 4] = value;
+      // ROM 쓰기는 효과가 없고 버스 폴트도 없다(데이터시트 §2.6.1).
+      // ROM 내용은 loadBootrom()으로만 바꾼다.
     } else if (
       address >= FLASH_START_ADDRESS &&
       address + 3 < FLASH_START_ADDRESS + this.flash.length

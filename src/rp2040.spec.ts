@@ -89,6 +89,24 @@ describe('RP2040', () => {
     });
   });
 
+  describe('부트 ROM 쓰기', () => {
+    // 데이터시트 §2.6.1: ROM 쓰기는 효과가 없고 버스 폴트도 없다
+    it('32비트 쓰기는 ROM 내용을 바꾸지 않는다', () => {
+      const rp2040 = new RP2040();
+      rp2040.loadBootrom(new Uint32Array([0x20041f00, 0xee, 0x11223344]));
+      rp2040.writeUint32(0x8, 0xdeadbeef);
+      expect(rp2040.readUint32(0x8)).toEqual(0x11223344);
+    });
+
+    it('8비트·16비트 쓰기는 ROM 내용을 바꾸지 않는다', () => {
+      const rp2040 = new RP2040();
+      rp2040.loadBootrom(new Uint32Array([0x20041f00, 0xee, 0x11223344]));
+      rp2040.writeUint8(0x9, 0xaa);
+      rp2040.writeUint16(0xa, 0xbbbb);
+      expect(rp2040.readUint32(0x8)).toEqual(0x11223344);
+    });
+  });
+
   describe('SRAM 비스트라이프 미러', () => {
     // 0x20000000의 시스템 워드 n은 뱅크 n%4의 n/4번째 워드이고(표 154),
     // 0x21000000 + 뱅크*0x10000의 미러는 그 뱅크를 순서대로 본다(§2.6.2).
