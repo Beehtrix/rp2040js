@@ -242,6 +242,9 @@ export class RP2040 {
   reset() {
     this.core.reset();
     this.pwm.reset();
+    for (const uart of this.uart) {
+      uart.reset();
+    }
     this.flash.fill(0xff);
   }
 

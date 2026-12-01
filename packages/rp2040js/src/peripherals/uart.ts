@@ -4,6 +4,8 @@ import { DREQChannel } from './dma.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const UARTDR = 0x0;
+// 읽으면 UARTRSR, 쓰면 UARTECR다.
+const UARTRSR = 0x4;
 const UARTFR = 0x18;
 const UARTIBRD = 0x24;
 const UARTFBRD = 0x28;
@@ -26,9 +28,16 @@ const UARTPCELLID3 = 0xffc;
 // UARTFR bits:
 const TXFE = 1 << 7;
 const RXFF = 1 << 6;
+const TXFF = 1 << 5;
 const RXFE = 1 << 4;
+const BUSY = 1 << 3;
+
+// UARTRSR bits:
+const RSR_OE = 1 << 3;
 
 // UARTLCR_H bits:
+const STP2 = 1 << 3;
+const PEN = 1 << 1;
 const FEN = 1 << 4;
 
 // UARTCR bits:
@@ -43,8 +52,17 @@ const DMAONERR = 1 << 2;
 const DMACR_MASK = RXDMAE | TXDMAE | DMAONERR;
 
 // Interrupt bits
+const UARTOEINTR = 1 << 10;
 const UARTTXINTR = 1 << 5;
 const UARTRXINTR = 1 << 4;
+
+// RX FIFO 항목에서 오버런을 나타내는 비트(데이터시트 표 443, UARTDR 비트 11)
+const DR_OE = 1 << 11;
+
+// 데이터시트 §4.2.2.4, §4.2.2.5: TX·RX FIFO는 각각 32칸이다. FEN=0이면 1칸이다.
+const FIFO_DEPTH = 32;
+// UARTIFLS의 리셋값(TXIFLSEL=0b010)이 정하는 TX 인터럽트 기준이다. FIFO의 절반이다.
+const TX_INTERRUPT_LEVEL = FIFO_DEPTH / 2;
 
 export interface IUARTDMAChannels {
   rx: DREQChannel;
@@ -55,11 +73,22 @@ export class RPUART extends BasePeripheral implements Peripheral {
   private ctrlRegister = RXE | TXE;
   private lineCtrlRegister = 0;
   private dmaControlRegister = 0;
-  private rxFIFO = new FIFO(32);
+  private rxFIFO = new FIFO(FIFO_DEPTH);
+  private txFIFO = new FIFO(FIFO_DEPTH);
   private interruptMask = 0;
-  private interruptStatus = 0;
+  // 리셋 직후 TX FIFO가 비어 있으므로 TXINTR가 켜져 있다.
+  private interruptStatus = UARTTXINTR;
+  private txLevelMet = true;
   private intDivisor = 0;
   private fracDivisor = 0;
+  /** 시프트 레지스터가 프레임을 내보내는 중이면 true */
+  private txShifting = false;
+  private txShiftByte = 0;
+  private readonly txAlarm;
+  /** UARTRSR.OE. UARTECR 쓰기로만 지워진다. */
+  private rsrOverrun = false;
+  /** 오버런이 났고 아직 FIFO에 복사하지 않은 상태. 다음에 FIFO에 들어가는 문자의 UARTDR.OE가 된다. */
+  private dataOverrun = false;
 
   public onByte?: (value: number) => void;
   public onBaudRateChange?: (baudRate: number) => void;
@@ -71,7 +100,35 @@ export class RPUART extends BasePeripheral implements Peripheral {
     readonly dreq: IUARTDMAChannels,
   ) {
     super(rp2040, name);
+    // FEN=0이 리셋 상태이므로 FIFO는 1칸이다.
+    this.rxFIFO.capacity = 1;
+    this.txFIFO.capacity = 1;
+    this.txAlarm = rp2040.clock.createAlarm(() => this.txFrameDone());
     rp2040.clocks.onChange('peri', () => this.clkPeriChanged());
+  }
+
+  /**
+   * 레지스터, FIFO, 전송 중인 프레임, DMA 요청을 리셋 상태로 되돌린다.
+   * `onByte`와 `onBaudRateChange` 같은 호스트 콜백은 유지한다.
+   */
+  reset() {
+    this.txAlarm.cancel();
+    this.txShifting = false;
+    this.ctrlRegister = RXE | TXE;
+    this.lineCtrlRegister = 0;
+    this.dmaControlRegister = 0;
+    this.interruptMask = 0;
+    this.interruptStatus = 0;
+    this.intDivisor = 0;
+    this.fracDivisor = 0;
+    this.rsrOverrun = false;
+    this.dataOverrun = false;
+    this.rxFIFO.capacity = 1;
+    this.txFIFO.capacity = 1;
+    // 리셋 직후 TX FIFO가 비어 있어 TXINTR가 켜진다.
+    this.txLevelMet = false;
+    this.updateTxInterrupt();
+    this.updateDMARequests();
   }
 
   get enabled() {
@@ -125,8 +182,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * DMA 요청(DREQ)을 UART 상태에 맞춘다. 데이터시트 §4.2.5:
    * - UARTRXDMASREQ: RXDMAE가 1이고 RX FIFO에 문자가 하나 이상 있을 때 켜진다.
    * - UARTTXDMASREQ: TXDMAE가 1이고 TX FIFO에 빈 칸이 하나 이상 있을 때 켜진다.
-   *   이 모델은 TX FIFO 없이 바로 내보낸다.
-   *   그래서 TX FIFO는 항상 비어 있는 것으로 본다.
    * - UART가 꺼지면(UARTEN=0) 모든 요청이 꺼진다.
    * 에뮬레이터의 DREQ는 단일 요청 하나뿐이라 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
    * DMAONERR는 오류 인터럽트(UARTEINTR)가 없는 모델이라 저장만 한다.
@@ -134,7 +189,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
   private updateDMARequests() {
     const { dma } = this.rp2040;
     const rxRequest = this.enabled && !!(this.dmaControlRegister & RXDMAE) && !this.rxFIFO.empty;
-    const txRequest = this.enabled && !!(this.dmaControlRegister & TXDMAE);
+    const txRequest = this.enabled && !!(this.dmaControlRegister & TXDMAE) && !this.txFIFO.full;
     if (rxRequest) {
       dma.setDREQ(this.dreq.rx);
     } else {
@@ -147,18 +202,118 @@ export class RPUART extends BasePeripheral implements Peripheral {
     }
   }
 
+  /**
+   * FEN에 맞춰 두 FIFO의 깊이를 정한다. 깊이가 바뀌면 FIFO에 있던 문자는 버려진다.
+   * 데이터시트는 FEN을 바꾸는 순서를 UART를 끈 상태로 제한하므로 이 경우만 영향이 있다.
+   */
+  private updateFifoDepth() {
+    const depth = this.fifosEnabled ? FIFO_DEPTH : 1;
+    if (this.rxFIFO.capacity === depth) {
+      return;
+    }
+    this.rxFIFO.capacity = depth;
+    this.txFIFO.capacity = depth;
+    if (this.rxFIFO.empty) {
+      this.interruptStatus &= ~UARTRXINTR;
+    }
+    this.updateTxInterrupt();
+    this.updateDMARequests();
+  }
+
+  /**
+   * 한 프레임을 내보내는 데 걸리는 시간(ns)을 돌려준다. IBRD가 0이면 0을 돌려준다.
+   * 프레임은 시작 비트 1개, 데이터 비트, 패리티 비트(PEN), 정지 비트 1~2개(STP2)다.
+   * 비트 하나는 16 x 분주기 개의 clk_peri 주기다(데이터시트 §4.2.3.2).
+   */
+  private get frameNanos() {
+    if (!this.intDivisor) {
+      return 0;
+    }
+    const bits =
+      1 +
+      (5 + ((this.lineCtrlRegister >>> 5) & 0x3)) +
+      (this.lineCtrlRegister & PEN ? 1 : 0) +
+      (this.lineCtrlRegister & STP2 ? 2 : 1);
+    return (bits * 16 * this.baudDivider * 1e9) / this.rp2040.clocks.frequency('peri');
+  }
+
+  /**
+   * 시프트 레지스터가 비어 있고 UARTEN·TXE가 켜져 있으면 TX FIFO의 다음 문자를 시프트 레지스터로 옮겨
+   * 프레임 시간 뒤에 내보낸다. 분주기가 없으면 시간을 계산할 수 없어 바로 내보낸다.
+   * 데이터시트 표 449 BUSY: UART가 꺼져 있어도 FIFO에 문자가 있으면 BUSY가 켜지지만 전송은 시작하지 않는다.
+   */
+  private startTransmit() {
+    while (!this.txShifting && this.enabled && this.txEnabled && !this.txFIFO.empty) {
+      const value = this.txFIFO.pull();
+      const nanos = this.frameNanos;
+      if (nanos) {
+        this.txShiftByte = value;
+        this.txShifting = true;
+        this.txAlarm.schedule(nanos);
+      } else {
+        this.onByte?.(value);
+      }
+    }
+    this.updateTxInterrupt();
+    this.updateDMARequests();
+  }
+
+  private txFrameDone() {
+    this.txShifting = false;
+    this.onByte?.(this.txShiftByte);
+    this.startTransmit();
+  }
+
+  /**
+   * TXINTR는 TX FIFO가 기준 이하가 되는 순간 켜지고, 기준을 넘기면 꺼진다.
+   * UARTICR로 지운 뒤에는 FIFO가 기준을 다시 가로지를 때까지 꺼져 있다.
+   * 기준은 FIFO를 켜면 FIFO 절반이고, 끄면 holding register가 비었을 때다.
+   */
+  private updateTxInterrupt() {
+    const level = this.fifosEnabled ? TX_INTERRUPT_LEVEL : 0;
+    const met = this.txFIFO.itemCount <= level;
+    if (!met) {
+      this.interruptStatus &= ~UARTTXINTR;
+    } else if (!this.txLevelMet) {
+      this.interruptStatus |= UARTTXINTR;
+    }
+    this.txLevelMet = met;
+    this.checkInterrupts();
+  }
+
   get flags() {
-    return (this.rxFIFO.full ? RXFF : 0) | (this.rxFIFO.empty ? RXFE : 0) | TXFE;
+    const busy = this.txShifting || !this.txFIFO.empty;
+    return (
+      (this.txFIFO.empty ? TXFE : 0) |
+      (this.rxFIFO.full ? RXFF : 0) |
+      (this.txFIFO.full ? TXFF : 0) |
+      (this.rxFIFO.empty ? RXFE : 0) |
+      (busy ? BUSY : 0)
+    );
   }
 
   checkInterrupts() {
-    // TODO We should actually implement a proper FIFO for TX
-    this.interruptStatus |= UARTTXINTR;
     this.rp2040.setInterrupt(this.irq, !!(this.interruptStatus & this.interruptMask));
   }
 
+  /**
+   * 호스트가 UART로 문자를 보낸다. UARTEN이나 RXE가 꺼져 있으면 받지 않는다.
+   * RX FIFO가 가득 차 있으면 문자를 버리고 UARTRSR.OE와 OEINTR를 켠다.
+   * 데이터시트 §4.2.3.2.4: 오버런 상태는 자리가 난 뒤 다음에 들어오는 문자와 함께 FIFO에 복사된다.
+   */
   feedByte(value: number) {
-    this.rxFIFO.push(value);
+    if (!this.enabled || !this.rxEnabled) {
+      return;
+    }
+    if (this.rxFIFO.full) {
+      this.rsrOverrun = true;
+      this.dataOverrun = true;
+      this.interruptStatus |= UARTOEINTR;
+      this.checkInterrupts();
+      return;
+    }
+    this.rxFIFO.push((value & 0xff) | (this.dataOverrun ? DR_OE : 0));
+    this.dataOverrun = false;
     // TODO check if the FIFO has reached the threshold level
     this.interruptStatus |= UARTRXINTR;
     this.checkInterrupts();
@@ -178,6 +333,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
         this.updateDMARequests();
         return value;
       }
+      case UARTRSR:
+        return this.rsrOverrun ? RSR_OE : 0;
       case UARTFR:
         return this.flags;
       case UARTIBRD:
@@ -219,7 +376,16 @@ export class RPUART extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case UARTDR:
-        this.onByte?.(value & 0xff);
+        // TX FIFO가 가득 찬 채로 쓴 문자는 버려진다.
+        if (!this.txFIFO.full) {
+          this.txFIFO.push(value & 0xff);
+        }
+        this.startTransmit();
+        break;
+
+      case UARTRSR:
+        // UARTECR: 어떤 값을 써도 오류 비트가 모두 지워진다.
+        this.rsrOverrun = false;
         break;
 
       case UARTIBRD:
@@ -233,12 +399,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
         break;
 
       case UARTLCR_H:
-        this.lineCtrlRegister = value;
+        this.lineCtrlRegister = value & 0xff;
+        this.updateFifoDepth();
         break;
 
       case UARTCR:
         this.ctrlRegister = value;
-        this.updateDMARequests();
+        this.startTransmit();
         break;
 
       case UARTDMACR:
