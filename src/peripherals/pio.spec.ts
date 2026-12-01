@@ -53,6 +53,9 @@ const SM0_EXECCTRL = 0x502000cc;
 const SM0_ADDR = 0x502000d4;
 const SM0_INSTR = 0x502000d8;
 const SM0_PINCTRL = 0x502000dc;
+const SM1_ADDR = 0x502000ec;
+const SM2_ADDR = 0x50200104;
+const SM3_ADDR = 0x5020011c;
 const SM2_INSTR = 0x50200108;
 const INTR = 0x50200128;
 const IRQ0_INTE = 0x5020012c;
@@ -427,6 +430,21 @@ describe('PIO', () => {
 
     await cpu.writeUint32(CTRL, 1); // Starts State Machine #0
     expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
+  });
+
+  it('CTRL.SM_ENABLE이 꺼진 상태 머신은 명령을 실행하지 않는다', async () => {
+    // 0번과 1번 명령 모두 1번으로 점프한다. 실행된 머신만 ADDR이 1이 된다.
+    await cpu.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_ALWAYS, 1));
+    await cpu.writeUint32(INSTR_MEM1, pioJMP(PIO_COND_ALWAYS, 1));
+
+    await cpu.writeUint32(CTRL, 1); // SM0만 활성화
+
+    expect([
+      await cpu.readUint32(SM0_ADDR),
+      await cpu.readUint32(SM1_ADDR),
+      await cpu.readUint32(SM2_ADDR),
+      await cpu.readUint32(SM3_ADDR),
+    ]).toEqual([1, 0, 0, 0]);
   });
 
   it('should automatically pull when Autopull is enabled', async () => {
