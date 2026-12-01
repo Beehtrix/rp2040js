@@ -1,6 +1,11 @@
-# rp2040js
+# @cp949/rp2040js
 
-Raspberry Pi Pico(RP2040) 에뮬레이터 라이브러리.
+JavaScript와 TypeScript에서 Raspberry Pi Pico(RP2040)를 에뮬레이션한다. Node.js에서 실행한다.
+
+- Cortex-M0+ 코어 하나로 ARMv6-M 명령어를 실행한다. 두 번째 코어는 만들지 않는다.
+- SIO, PIO, DMA, UART, SPI, I²C, ADC, PWM, 타이머, 워치독, RTC, USB 컨트롤러, 클록을 에뮬레이션한다.
+- GDB 원격 프로토콜 서버와 USB CDC 호스트 연결을 제공한다.
+- 부트 ROM 이미지와 펌웨어는 호출자가 공급한다.
 
 ## 설치
 
@@ -8,19 +13,82 @@ Raspberry Pi Pico(RP2040) 에뮬레이터 라이브러리.
 npm install @cp949/rp2040js
 ```
 
-## 사용
+CommonJS `require`와 ESM `import`를 지원한다. 타입 선언이 패키지에 들어 있다. Node.js 버전 조건은 `package.json`의 `engines`를 따른다.
 
-```ts
+## 빠른 시작
+
+플래시 시작 주소에 Thumb 명령 두 개를 두고 실행한다.
+
+```js
+import { Simulator } from '@cp949/rp2040js';
+
+const simulator = new Simulator();
+const { rp2040 } = simulator;
+
+// movs r0, #42 (0x202a), bkpt #0 (0xbe00)을 리틀 엔디언으로 둔다.
+rp2040.flash.set([0x2a, 0x20, 0x00, 0xbe]);
+
+rp2040.core.PC = 0x10000000;
+simulator.execute(); // BKPT가 실행을 멈춘다.
+console.log('r0:', rp2040.core.registers[0]); // r0: 42
+```
+
+- `rp2040.flash`는 XIP 주소 `0x10000000`에서 읽는 바이트 배열이다. 펌웨어 이미지는 이 배열에 복사한다.
+- 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
+- UF2와 Intel HEX를 적재하는 기능은 패키지에 없다. 데모의 [`load-flash.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/load-flash.ts)와 [`intelhex.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/intelhex.ts)를 참고한다.
+
+## 실행 루프
+
+`simulator.execute()`는 명령을 최대 100만 개 실행한 뒤 `setTimeout`으로 이벤트 루프에 양보하고 이어서 실행한다. `simulator.stop()`이나 `BKPT`가 실행을 멈춘다.
+
+- 명령 실행 시간은 `rp2040.clkSys` 기준으로 계산한다. 펌웨어가 클록을 바꾸면 다음 명령부터 새 주기를 쓴다.
+- 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
+
+## 주변장치 연결
+
+| 대상      | API                                                             |
+| --------- | --------------------------------------------------------------- |
+| UART 출력 | `rp2040.uart[0].onByte = (value) => { ... }`                    |
+| GPIO      | `rp2040.gpio[n]`의 `addListener`, `setInputValue`               |
+| USB CDC   | `new USBCDC(rp2040.usbCtrl)`의 `onSerialData`, `sendSerialByte` |
+| PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                |
+
+공개 API 전체는 [`src/index.ts`](https://github.com/cp949/rp2040js/blob/main/packages/rp2040js/src/index.ts)에 있다.
+
+## GDB 서버
+
+`@cp949/rp2040js/gdb-tcp-server` 진입점이 TCP GDB 서버를 제공한다.
+
+```js
 import { Simulator } from '@cp949/rp2040js';
 import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 
 const simulator = new Simulator();
-// 부트 ROM과 플래시 이미지를 읽은 뒤 simulator.execute()로 실행한다.
+// 부트 ROM과 플래시 이미지를 넣은 뒤 실행한다.
 const gdbServer = new GDBTCPServer(simulator, 3333);
 ```
 
-데모와 개발 방법은 저장소 루트의 [README](../../README.md)를 본다.
+## rp2040js에서 옮겨 오기
+
+이 패키지는 [`rp2040js`](https://www.npmjs.com/package/rp2040js) 1.4.3의 포크다. 공개 API와 진입점은 같다. 설치 이름과 import 경로를 바꾼다.
+
+```sh
+npm uninstall rp2040js
+npm install @cp949/rp2040js
+```
+
+```js
+import { Simulator } from '@cp949/rp2040js';
+import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
+```
+
+레지스터·메모리·실행 시간 동작이 데이터시트 기준으로 바뀌었다. 바뀐 동작과 확인 범위는 [하드웨어 정확도 검토](https://github.com/cp949/rp2040js/blob/main/docs/rp2040-hardware-audit.md)에 있다.
 
 ## 라이선스
 
-MIT
+MIT. [LICENSE](https://github.com/cp949/rp2040js/blob/main/LICENSE)를 따른다.
+
+## 원본 프로젝트
+
+- [wokwi/rp2040js](https://github.com/wokwi/rp2040js)
+- [npm `rp2040js`](https://www.npmjs.com/package/rp2040js)

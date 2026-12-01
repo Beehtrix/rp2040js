@@ -1,82 +1,76 @@
-![](../../actions/workflows/ci.yml/badge.svg) ![](../../actions/workflows/ci-micropython.yml/badge.svg) ![](../../actions/workflows/ci-pico-sdk.yml/badge.svg)
-
 # rp2040js
 
-Raspberry Pi Pico Emulator for the [Wokwi Simulation Platform](https://wokwi.com). It blinks, runs Arduino code, and even the MicroPython REPL!
+JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에서 Pico SDK 펌웨어와 MicroPython·CircuitPython UF2를 실행한다.
 
-## Online examples
+[![CI](https://github.com/cp949/rp2040js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci.yml)
+[![MicroPython](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml)
+[![Pico SDK](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml)
 
-If you are just looking to play around with the Raspberry Pi Pico Simulator, check out the Wokwi Simulator:
+## 개요
 
-- [Raspberry Pi Pico Traffic Light](https://wokwi.com/arduino/projects/297322571959894536)
-- [LCD1602 Hello World](https://wokwi.com/arduino/projects/297323005822894602)
-- [MicroPython Blink](https://wokwi.com/arduino/projects/300504213470839309)
-- [MicroPython 7-Segment Counter](https://wokwi.com/arduino/projects/300210834979684872)
+- Cortex-M0+ 코어 하나로 ARMv6-M 명령어를 실행한다. RP2040의 두 번째 코어는 만들지 않는다.
+- 주변장치: SIO(GPIO, 나눗셈기, 보간기), PIO 2개, DMA, UART 2개, SPI 2개, I²C 2개, ADC, PWM, 타이머, 워치독, RTC, USB 컨트롤러, 클록과 PLL.
+- 칩 내부를 GDB 원격 프로토콜로 디버깅하는 서버를 제공한다.
+- USB CDC 장치에 호스트로 연결해 펌웨어의 시리얼 입출력을 주고받는다.
+- 부트 ROM 이미지와 펌웨어는 호출자가 공급한다.
 
-For more information, take a look at the [wokwi-pi-pico docs](https://docs.wokwi.com/parts/wokwi-pi-pico) and the [Pi Pico MicroPython Guide](https://docs.wokwi.com/guides/micropython).
+이 저장소는 Uri Shaked가 만든 [wokwi/rp2040js](https://github.com/wokwi/rp2040js)의 포크다. npm `rp2040js` 1.4.3에서 갈라졌다. 데이터시트와 다르게 동작하던 레지스터·메모리·실행 시간을 고쳤다. 확인 과정과 남은 차이는 [하드웨어 정확도 검토](docs/rp2040-hardware-audit.md)에, 다음 배포에 들어갈 변경은 [`.changeset/`](.changeset)에 있다.
 
-If you want to develop your own application using the Raspberry Pi Pico simulator, the following examples may be helpful:
+## 설치
 
-- [Blink LEDs with RP2040js, from scratch](https://stackblitz.com/edit/rp2040js-blink?file=index.ts) - Press "Run" and patiently wait for the code to compile ;-)
-
-## Run the demo project
-
-### Native code
-
-You'd need to get `hello_uart.hex` by building it from the [pico-examples repo](https://github.com/raspberrypi/pico-examples/tree/master/uart/hello_uart), then copy it to the `apps/demo` directory and run:
-
+```sh
+npm install @cp949/rp2040js
 ```
-pnpm install
+
+사용 예와 공개 API는 [패키지 README](packages/rp2040js/README.md)에 있다.
+
+## 데모
+
+`apps/demo`는 라이브러리를 쓰는 Node CLI다. 데모 명령은 저장소 루트에서 실행하고, 작업 디렉터리는 `apps/demo`다. 기본 이미지, `--image`, `littlefs.img`, `fat12.img` 같은 상대 경로는 `apps/demo` 기준이다. 데모는 라이브러리를 빌드하지 않으므로 라이브러리 소스를 바꾼 뒤에는 `pnpm build`를 다시 실행한다.
+
+### Pico SDK 펌웨어
+
+[pico-examples의 hello_uart](https://github.com/raspberrypi/pico-examples/tree/master/uart/hello_uart)를 빌드해 `hello_uart.hex`를 `apps/demo`에 복사한 뒤 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
 pnpm build
 pnpm start
 ```
 
-The demo runs from `apps/demo`, so relative paths (default images, `--image`, `littlefs.img`, `fat12.img`) are resolved from that directory. Run `pnpm build` again after changing the library source.
-
-You can also specify the path to the image on the command line and/or load an UF2 image:
+- UART0에 쓴 데이터를 콘솔에 출력한다.
+- 포트 3333에 GDB 서버를 연다.
+- `--image`로 다른 hex 또는 UF2 파일을 지정한다.
 
 ```sh
 pnpm start --image ./my-pico-project.uf2
 ```
 
-A GDB server will be available on port 3333, and the data written to UART0 will be printed
-to the console.
+### MicroPython
 
-### MicroPython code
+[RPI_PICO-20230426-v1.20.0.uf2](https://micropython.org/resources/firmware/RPI_PICO-20230426-v1.20.0.uf2)를 받아 `apps/demo`에 두고 실행한다.
 
-To run the MicroPython demo, first download [RPI_PICO-20230426-v1.20.0.uf2](https://micropython.org/resources/firmware/RPI_PICO-20230426-v1.20.0.uf2), place it in the `apps/demo` directory, then run:
-
-```
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm build
 pnpm start:micropython
 ```
 
-and enjoy the MicroPython REPL! Quit the REPL with Ctrl+X. A different MicroPython UF2 image can be loaded by supplying the `--image` option:
+- USB CDC로 MicroPython REPL에 연결한다. Ctrl+X로 끝낸다.
+- `--image=my_image.uf2`로 다른 UF2를 적재한다.
+- `--gdb`를 주면 포트 3333에 GDB 서버를 연다.
+- `--expect-text <문자열>`을 주면 시리얼 출력의 한 줄에서 문자열을 찾는다. 찾으면 `TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 찾지 못하면 종료하지 않으므로 `timeout`과 함께 쓴다. 사용 예는 [MicroPython CI](.github/workflows/ci-micropython.yml)에 있다.
 
-```
-pnpm start:micropython --image=my_image.uf2
-```
+#### 파일시스템
 
-A GDB server on port 3333 can be enabled by specifying the `--gdb` flag:
+`apps/demo`에 [LittleFS](https://github.com/littlefs-project/littlefs) 이미지 `littlefs.img`가 있으면 데모가 플래시에 적재한다. 이미지 안의 `main.py`가 부팅 후 실행된다.
 
-```
-pnpm start:micropython --gdb
-```
-
-For using the MicroPython demo code in tests, the `--expect-text` can come handy: it will look for the given text in the serial output and exit with code 0 if found, or 1 if not found. You can find an example in [the MicroPython CI test](./.github/workflows/ci-micropython.yml).
-
-#### Filesystem support
-
-With MicroPython, you can use the filesystem on the Pico. This becomes useful as more than one script file is used in your code. Just put a [LittleFS](https://github.com/littlefs-project/littlefs) formatted filesystem image called `littlefs.img` into the `apps/demo` directory, and your `main.py` will be automatically started from there.
-
-A simple way to create a suitable LittleFS image containing your script files is outlined in [create_littlefs_image.py](https://github.com/tomods/GrinderController/blob/358ad3e0f795d8cc0bdf4f21bb35f806871d433f/tools/create_littlefs_image.py).
-So, using [littlefs-python](https://pypi.org/project/littlefs-python/), you can do the following:
+[littlefs-python](https://pypi.org/project/littlefs-python/)으로 이미지를 만든다. 저장소의 [`apps/demo/test/mklittlefs.py`](apps/demo/test/mklittlefs.py)도 같은 설정을 쓰고, 첫 번째 인자 파일을 `main.py`로 넣는다. 설치 조건과 명령은 [MicroPython 통합 테스트](docs/agents/testing.md#micropython-통합-테스트)에 있다.
 
 ```python
 from littlefs import LittleFS
 files = ['your.py', 'files.py', 'here.py', 'main.py']
-output_image = 'output/littlefs.img'  # symlinked/copied to apps/demo
+output_image = 'output/littlefs.img'  # apps/demo에 복사하거나 심볼릭 링크로 둔다.
 lfs = LittleFS(block_size=4096, block_count=352, prog_size=256)
 for filename in files:
     with open(filename, 'rb') as src_file, lfs.open(filename, 'w') as lfs_file:
@@ -85,49 +79,81 @@ with open(output_image, 'wb') as fh:
     fh.write(lfs.context.buffer)
 ```
 
-Other ways of creating LittleFS images can be found [here](https://github.com/wokwi/littlefs-wasm) or [here](https://github.com/littlefs-project/littlefs#related-projects).
+- 다른 생성 도구: [littlefs-wasm](https://github.com/wokwi/littlefs-wasm), [littlefs 관련 프로젝트](https://github.com/littlefs-project/littlefs#related-projects).
+- 펌웨어는 파일시스템에 쓸 수 없다. SSI 주변장치에 플래시에 쓰는 경로가 없다. 우회 방법은 [wokwi/rp2040js#88](https://github.com/wokwi/rp2040js/issues/88)의 논의에 있다.
 
-Currently, the filesystem is not writeable, as the SSI peripheral required for flash writing is not implemented yet. If you're interested in hacking, see the discussion in https://github.com/wokwi/rp2040js/issues/88 for a workaround.
+### CircuitPython
 
-### CircuitPython code
+[adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2](https://adafruit-circuit-python.s3.amazonaws.com/bin/raspberry_pi_pico/en_US/adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2)를 받아 `apps/demo`에 두고 실행한다.
 
-To run the CircuitPython demo, you can follow the directions above for MicroPython, except download [adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2](https://adafruit-circuit-python.s3.amazonaws.com/bin/raspberry_pi_pico/en_US/adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2) instead of the MicroPython UF2 file. Place it in the `apps/demo` directory, then run:
-
-```
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm build
 pnpm start:circuitpython
 ```
 
-and start the CircuitPython REPL! The rest of the experience is the same as the MicroPython demo (Ctrl+X to exit, using the `--image` and
-`--gdb` options, etc).
+Ctrl+X, `--image`, `--gdb`는 MicroPython 데모와 같다.
 
-#### Filesystem support
+#### 파일시스템
 
-For CircuitPython, you can create a FAT12 filesystem in Linux using the `truncate` and `mkfs.vfat` utilities:
+`apps/demo`에 FAT12 이미지 `fat12.img`가 있으면 데모가 플래시에 적재한다. Linux에서는 `truncate`와 `mkfs.vfat`으로 만든다.
 
-```shell
-truncate fat12.img -s 1M  # make the image file
-mkfs.vfat -F12 -S512 fat12.img  # create the FAT12 filesystem
+```sh
+truncate fat12.img -s 1M
+mkfs.vfat -F12 -S512 fat12.img
 ```
 
-You can then mount the filesystem image and add files to it:
+이미지를 마운트해 파일을 넣는다.
 
-```shell
-mkdir fat12  # create the mounting folder if needed
-sudo mount -o loop fat12.img fat12/  # mount the filesystem to the folder
-sudo cp code.py fat12/  # copy code.py to the filesystem
-sudo umount fat12/  # unmount the filesystem
+```sh
+mkdir fat12
+sudo mount -o loop fat12.img fat12/
+sudo cp code.py fat12/
+sudo umount fat12/
 ```
 
-While CircuitPython does not typically use a writeable filesystem, note that this functionality is unavailable (see MicroPython filesystem
-support section for more details).
+MicroPython과 같은 이유로 펌웨어는 이 파일시스템에 쓸 수 없다.
 
-## Learn more
+## 온라인 예제
 
-- [Live-coding stream playlist](https://www.youtube.com/playlist?list=PLLomdjsHtJTxT-vdJHwa3z62dFXZnzYBm)
-- [Hackaday project page](https://hackaday.io/project/177082-raspberry-pi-pico-emulator)
+Wokwi 시뮬레이터에서 바로 실행할 수 있다.
 
-## License
+- [Raspberry Pi Pico Traffic Light](https://wokwi.com/arduino/projects/297322571959894536)
+- [LCD1602 Hello World](https://wokwi.com/arduino/projects/297323005822894602)
+- [MicroPython Blink](https://wokwi.com/arduino/projects/300504213470839309)
+- [MicroPython 7-Segment Counter](https://wokwi.com/arduino/projects/300210834979684872)
+- [Blink LEDs with RP2040js, from scratch](https://stackblitz.com/edit/rp2040js-blink?file=index.ts): StackBlitz에서 컴파일과 실행을 기다린다.
 
-Released under the MIT licence. Copyright (c) 2021-2023, Uri Shaked.
+부품 설명은 [wokwi-pi-pico 문서](https://docs.wokwi.com/parts/wokwi-pi-pico)와 [Pi Pico MicroPython 가이드](https://docs.wokwi.com/guides/micropython)에 있다.
+
+## 저장소 구조
+
+| 경로                | 내용                                                 |
+| ------------------- | ---------------------------------------------------- |
+| `packages/rp2040js` | npm에 게시하는 라이브러리 `@cp949/rp2040js`와 테스트 |
+| `apps/demo`         | 라이브러리의 빌드 결과를 쓰는 비공개 Node CLI 데모   |
+| `scripts`           | 배포 tarball 검사 스크립트                           |
+| `docs/adr`          | 되돌리기 비싼 결정과 근거                            |
+
+## 개발
+
+```sh
+pnpm install --frozen-lockfile
+pnpm verify
+```
+
+명령 목록은 [AGENTS.md](AGENTS.md#명령)에, 기여 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)에, 배포는 [배포 문서](docs/release.md)에 있다.
+
+## 더 알아보기
+
+- [라이브 코딩 스트림 재생 목록](https://www.youtube.com/playlist?list=PLLomdjsHtJTxT-vdJHwa3z62dFXZnzYBm)
+- [Hackaday 프로젝트 페이지](https://hackaday.io/project/177082-raspberry-pi-pico-emulator)
+
+## 라이선스
+
+MIT. 저작권 표시는 [LICENSE](LICENSE)에 있다.
+
+## 원본 프로젝트
+
+- [wokwi/rp2040js](https://github.com/wokwi/rp2040js)
+- [Wokwi](https://wokwi.com)
