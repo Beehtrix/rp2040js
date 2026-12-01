@@ -1,10 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RP2040 } from './rp2040.js';
 import { Simulator } from './simulator.js';
-import { opcodeLDRimm, opcodeNOP, opcodeSTR, opcodeUDF, opcodeUDF2 } from './utils/assembler.js';
+import {
+  opcodeLDRH,
+  opcodeLDRimm,
+  opcodeLDRSH,
+  opcodeMOVS,
+  opcodeNOP,
+  opcodeSTR,
+  opcodeSTRH,
+  opcodeUDF,
+  opcodeUDF2,
+} from './utils/assembler.js';
 
 // HardFault는 벡터 3, 우선순위 -1이다(ARMv6-M ARM 예외 모델, RP2040 데이터시트 §2.4.3).
+const EXC_NMI = 2;
 const EXC_HARDFAULT = 3;
+// CortexM0Core의 ExecutionMode.Mode_Handler 값. enum을 내보내지 않아 리터럴로 둔다
+const MODE_HANDLER = 1;
 const CODE = 0x20000000;
 const VECTOR_TABLE = 0x20000100;
 const HANDLER = 0x20000200;
@@ -145,6 +158,46 @@ describe('lockup', () => {
     expect(core.PC).toEqual(HANDLER);
   });
 
+  it('core.reset()은 lockup과 함께 Handler 상태(IPSR, 모드, PRIMASK)를 지워 다음 fault가 lockup이 아니다', () => {
+    const { rp2040, core } = enterLockup();
+    core.PM = true;
+    core.reset();
+    expect(core.IPSR).toEqual(0);
+    expect(core.PM).toBe(false);
+    rp2040.writeUint16(CODE, 0xb100);
+    rp2040.step();
+    expect(core.lockedUp).toBe(false);
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+    // 스레드 모드에서 진입했으므로 EXC_RETURN은 스레드·MSP 복귀 값이다
+    expect(core.LR).toEqual(0xfffffff9);
+  });
+
+  it('인터럽트 진입이 lockup으로 끝난 step은 원래 명령을 실행하지 않는다', () => {
+    const { rp2040, core } = createCore();
+    core.SP = 0x30000100;
+    rp2040.writeUint16(CODE, opcodeMOVS(1, 5));
+    core.registers[1] = 0;
+    core.enabledInterrupts = 1;
+    core.setInterrupt(0, true);
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+    expect(core.registers[1]).toEqual(0);
+  });
+
+  it('HardFault 처리 중 NMI 진입의 스택 쓰기가 폴트를 내면 HardFault로 다시 들어가지 않고 lockup이다(§2.4.3.6.1)', () => {
+    const { rp2040, core } = createCore();
+    rp2040.writeUint32(VECTOR_TABLE + EXC_NMI * 4, HANDLER | 1);
+    core.IPSR = EXC_HARDFAULT;
+    core.currentMode = MODE_HANDLER;
+    // NMI 프레임(SP-0x20)은 SRAM 끝(0x20042000)에 걸쳐 폴트가 나고, 그 아래 프레임은 SRAM 안이다
+    core.SP = 0x20042010;
+    core.pendingNMI = true;
+    core.interruptsUpdated = true;
+    rp2040.step();
+    expect(core.lockedUp).toBe(true);
+    expect(core.IPSR).toEqual(EXC_HARDFAULT);
+  });
+
   it('core.reset()이 lockup을 푼다', () => {
     const { rp2040, core } = enterLockup();
     core.reset();
@@ -227,6 +280,30 @@ describe('버스 폴트', () => {
   it('32비트 LDR·STR이 비정렬 주소에서 HardFault로 진입한다(§2.4.8 CCR.UNALIGN_TRP)', () => {
     expectHardFaultAt(runWithAddress(0x20000001, opcodeLDRimm(r1, r0, 0)), CODE);
     expectHardFaultAt(runWithAddress(0x20000002, opcodeSTR(r1, r0, 0)), CODE);
+  });
+
+  it('LDRH·LDRSH·STRH가 홀수 주소에 접근하면 HardFault로 진입하고 메모리를 바꾸지 않는다(ARMv6-M 비정렬 접근)', () => {
+    expectHardFaultAt(runWithAddress(0x20000101, opcodeLDRH(r1, r0, 0)), CODE);
+    // LDRSH는 레지스터 오프셋만 있다. 주소는 r0 + r2 = 0x20000101이다
+    const signed = createCore();
+    signed.rp2040.writeUint16(CODE, opcodeLDRSH(r1, r0, 2));
+    signed.core.registers[r0] = 0x20000100;
+    signed.core.registers[2] = 1;
+    signed.rp2040.step();
+    expectHardFaultAt(signed, CODE);
+    const store = createCore();
+    store.rp2040.writeUint16(CODE, opcodeSTRH(r1, r0, 0));
+    store.rp2040.writeUint32(0x20000800, 0x11223344);
+    store.core.registers[r0] = 0x20000801;
+    store.core.registers[r1] = 0xaaaa;
+    store.rp2040.step();
+    expectHardFaultAt(store, CODE);
+    expect(store.rp2040.readUint32(0x20000800)).toEqual(0x11223344);
+  });
+
+  it('LDRH·STRH가 짝수 주소(워드 중간 포함)에 접근하면 HardFault가 아니다', () => {
+    expect(runWithAddress(0x20000102, opcodeLDRH(r1, r0, 0)).core.IPSR).toEqual(0);
+    expect(runWithAddress(0x20000102, opcodeSTRH(r1, r0, 0)).core.IPSR).toEqual(0);
   });
 
   it('정렬된 SRAM 접근과 구현된 주변장치의 예약 레지스터 읽기는 HardFault가 아니다', () => {

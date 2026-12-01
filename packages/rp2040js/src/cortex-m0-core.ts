@@ -115,6 +115,14 @@ export class CortexM0Core {
   }
 
   reset() {
+    // 리셋은 스레드 모드, IPSR 0, PRIMASK 0, CONTROL 0으로 시작한다(ARMv6-M TakeReset).
+    // HardFault 처리 중 lockup에서 리셋하면 이 값들이 남아 다음 fault가 바로 lockup이 되므로 지운다.
+    this.IPSR = 0;
+    this.currentMode = ExecutionMode.Mode_Thread;
+    this.PM = false;
+    this.nPRIV = false;
+    this.SPSEL = StackPointerBank.SPmain;
+    this.interruptsUpdated = true;
     this.SP = this.rp2040.readUint32(this.VTOR);
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
@@ -226,6 +234,27 @@ export class CortexM0Core {
     this.rp2040.writeUint8(address, value);
   }
 
+  /**
+   * LDRH·LDRSH의 하프워드 읽기. 홀수 주소는 읽지 않고 폴트로 센다(ARMv6-M은 비정렬 접근이 항상 폴트다).
+   * 명령 페치는 이 경로를 지나지 않는다. PC는 항상 짝수다.
+   */
+  private loadHalfword(address: number) {
+    if (address & 1) {
+      this.rp2040.busFaults++;
+      return 0;
+    }
+    return this.rp2040.readUint16(address);
+  }
+
+  /** STRH의 하프워드 쓰기. 홀수 주소는 쓰지 않고 폴트로 센다. */
+  private storeHalfword(address: number, value: number) {
+    if (address & 1) {
+      this.rp2040.busFaults++;
+      return;
+    }
+    this.rp2040.writeUint16(address, value);
+  }
+
   switchStack(stack: StackPointerBank) {
     if (this.SPSEL !== stack) {
       const temp = this.SP;
@@ -313,12 +342,16 @@ export class CortexM0Core {
 
   /**
    * 예외 진입 중(벡터 읽기, 스택 프레임 쓰기) 버스 폴트가 났을 때의 처리.
-   * HardFault 진입이면 더 올릴 예외가 없어 lockup이다. 다른 예외는 HardFault로 승격한다.
+   * - HardFault 진입이면 더 올릴 예외가 없어 lockup이다.
+   * - HardFault·NMI 처리 중의 진입(HardFault를 선점한 NMI)도 lockup이다. HardFault로 다시 들어갈 수 없다.
+   *   데이터시트 §2.4.3.6.1: "Exceptions on stacking from HardFault to NMI lockup at NMI priority."
+   * - 그 밖의 예외는 HardFault로 승격한다.
+   * IPSR은 진입을 끝내기 전이라 아직 진입 전 예외 번호다.
    */
   private escalateEntryFault(exceptionNumber: number) {
     this.busFaultsSeen = this.rp2040.busFaults;
-    if (exceptionNumber === EXC_HARDFAULT) {
-      this.enterLockup('bus fault while entering HardFault');
+    if (exceptionNumber === EXC_HARDFAULT || this.IPSR === EXC_HARDFAULT || this.IPSR === EXC_NMI) {
+      this.enterLockup(`bus fault while entering exception ${exceptionNumber}`);
     } else {
       this.logger.warn(
         LOG_NAME,
@@ -666,6 +699,11 @@ export class CortexM0Core {
       if (this.checkForInterrupts()) {
         this.waiting = false;
       }
+      // 예외 진입이 lockup으로 끝났으면 이 step에서 명령을 실행하지 않는다
+      if (this.lockedUp) {
+        this.cycles += 1;
+        return 1;
+      }
     }
     // ARM Thumb instruction encoding - 16 bits / 2 bytes
     const opcodePC = this.PC & ~1; //ensure no LSB set PC are executed
@@ -970,7 +1008,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rn] + (imm5 << 1);
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint16(addr);
+      this.registers[Rt] = this.loadHalfword(addr);
     }
     // LDRH (register)
     else if (opcode >> 9 === 0b0101101) {
@@ -979,7 +1017,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint16(addr);
+      this.registers[Rt] = this.loadHalfword(addr);
     }
     // LDRSB
     else if (opcode >> 9 === 0b0101011) {
@@ -997,7 +1035,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = signExtend16(this.readUint16(addr));
+      this.registers[Rt] = signExtend16(this.loadHalfword(addr));
     }
     // LSLS (immediate)
     else if (opcode >> 11 === 0b00000) {
@@ -1285,7 +1323,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const address = this.registers[Rn] + imm5;
       deltaCycles += this.cyclesIO(address, true);
-      this.writeUint16(address, this.registers[Rt]);
+      this.storeHalfword(address, this.registers[Rt]);
     }
     // STRH (register)
     else if (opcode >> 9 === 0b0101001) {
@@ -1294,7 +1332,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const address = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(address, true);
-      this.writeUint16(address, this.registers[Rt]);
+      this.storeHalfword(address, this.registers[Rt]);
     }
     // SUB (SP minus immediate)
     else if (opcode >> 7 === 0b101100001) {
