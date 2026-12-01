@@ -333,6 +333,26 @@ describe('IO_QSPI', () => {
   it('CTRL은 FUNCSEL·OUTOVER·OEOVER·INOVER·IRQOVER 비트만 저장한다', () => {
     const rp2040 = new RP2040();
     rp2040.writeUint32(IO_QSPI_SCLK_CTRL, 0xffffffff);
-    expect(rp2040.readUint32(IO_QSPI_SCLK_CTRL)).toBe(0x3033331f);
+    // 표 329·331: 비트 27:18은 예약 비트라 0으로 읽는다.
+    expect(rp2040.readUint32(IO_QSPI_SCLK_CTRL)).toBe(0x3003331f);
+  });
+});
+
+describe('RP2040.bootFromFlash', () => {
+  it('SS를 SSI에 연결하고 SER를 켜서 부트 2단계의 SER 구동 명령이 flash에 닿는다', () => {
+    const rp2040 = new RP2040();
+    rp2040.bootFromFlash();
+    expect(rp2040.core.PC).toBe(XIP_BASE);
+    expect(rp2040.readUint32(IO_QSPI_SS_CTRL)).toBe(0);
+    expect(rp2040.readUint32(SSI_SER)).toBe(1);
+    // 부트 2단계의 read_flash_sreg 순서: SSI를 켜고 명령과 더미를 쓴 뒤 SR로 유휴를 확인한다.
+    rp2040.writeUint32(SSI_SSIENR, 0);
+    rp2040.writeUint32(SSI_CTRLR0, 7 << 16);
+    rp2040.writeUint32(SSI_SSIENR, 1);
+    rp2040.writeUint32(SSI_DR0, CMD_RDSR2);
+    rp2040.writeUint32(SSI_DR0, CMD_RDSR2);
+    rp2040.readUint32(SSI_SR);
+    rp2040.readUint32(SSI_DR0);
+    expect(rp2040.readUint32(SSI_DR0)).toBe(0x02); // QE
   });
 });

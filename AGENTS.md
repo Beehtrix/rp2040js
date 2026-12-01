@@ -22,6 +22,7 @@
 | `pnpm start`                                         | 데모가 `hello_uart.hex` 또는 `--image`의 hex·UF2를 실행한다. UART0 출력을 콘솔에 쓰고 포트 3333에 GDB 서버를 연다. `--expect-text`·`--expect-count`·`--wake-gpio`는 README를 따른다. |
 | `pnpm start:micropython`, `pnpm start:circuitpython` | 데모가 MicroPython·CircuitPython UF2를 실행하고 USB CDC REPL을 연결한다.                                                                                                             |
 | `pnpm test:micropython-spi`                          | 데모가 MicroPython SPI 통합 테스트를 실행한다.                                                                                                                                       |
+| `pnpm test:flash-write`                              | 데모가 bootrom의 flash 지우기·쓰기 함수를 직접 호출해 SSI flash 쓰기를 확인한다.                                                                                                     |
 | `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                                                                                               |
 
 - 데모 명령은 `apps/demo`를 작업 디렉터리로 실행한다. 기본 이미지, `--image`, `littlefs.img`, `fat12.img` 같은 상대 경로는 `apps/demo` 기준이다.

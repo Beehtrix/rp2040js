@@ -15,3 +15,5 @@ SSI를 통한 flash 쓰기·지우기를 처리한다(이슈 #21). 펌웨어의 
   - RXFLR·TXFLR 쓰기는 무시한다(읽기 전용). TXFLR은 전송이 즉시 끝나므로 항상 0이다.
   - `SSIENR`을 끄면 수신 FIFO가 비고, 꺼진 동안 쓴 프레임은 버려진다.
 - 동작 변경: bootrom 없이 `0x10000000`부터 시작하는 펌웨어는 flash가 SSI 명령을 받으려면 IO_QSPI `GPIO_QSPI_SS_CTRL`(`0x4001800c`)에 FUNCSEL 0, SSI `SER`(`0x18000010`)에 1을 써야 한다. 리셋 상태의 SS는 구동되지 않아 high다. bootrom은 부트 2단계 전에 이 설정을 한다. 쓰지 않으면 부트 2단계의 상태 레지스터 확인이 `0xff`를 읽고 멈춘다.
+  - `rp2040.core.PC = 0x10000000` 대신 `rp2040.bootFromFlash()`를 호출한다.
+- 추가: `RP2040.bootFromFlash()`. 위 두 레지스터를 쓰고 PC를 `0x10000000`에 둔다.

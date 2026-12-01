@@ -1,4 +1,4 @@
-import { RPBus } from './bus.js';
+import { FLASH_START_ADDRESS, RPBus } from './bus.js';
 import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
 import { CortexM0Core } from './cortex-m0-core.js';
@@ -47,6 +47,10 @@ export {
 } from './bus.js';
 
 export type { ClockListener } from './peripherals/clocks.js';
+
+// bootFromFlash가 쓰는 레지스터 오프셋. IO_QSPI GPIO_QSPI_SS_CTRL(표 327)과 SSI SER(표 603)이다.
+const IO_QSPI_SS_CTRL = 0x0c;
+const SSI_SER = 0x10;
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -241,6 +245,21 @@ export class RP2040 {
   loadBootrom(bootromData: Uint32Array) {
     this.bootrom.set(bootromData);
     this.reset();
+  }
+
+  /**
+   * bootrom을 건너뛰고 flash 시작 주소(`0x10000000`)의 부트 2단계부터 실행하도록 준비한다.
+   * bootrom이 부트 2단계로 넘어가기 전에 하는 QSPI 설정 중 flash 명령에 필요한 두 가지를 대신 한다.
+   * - IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0(`xip_ss_n`)으로 써서 SS를 SSI에 연결한다.
+   * - SSI `SER`에 1을 써서 슬레이브 0을 선택한다.
+   *
+   * 리셋 상태(FUNCSEL 0x1f, `SER` 0)에서는 SS가 high로 남아 flash가 SSI 명령을 받지 못한다.
+   * 근거는 `docs/design/03-ssi-flash.md`의 "bootrom을 건너뛰는 경우"에 있다.
+   */
+  bootFromFlash() {
+    this.ioQspi.writeUint32(IO_QSPI_SS_CTRL, 0);
+    this.ssi.writeUint32(SSI_SER, 1);
+    this.core.PC = FLASH_START_ADDRESS;
   }
 
   reset() {

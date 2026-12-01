@@ -40,3 +40,6 @@ jobs:
           TURBO_FORCE: 'true'
 
       - run: pnpm check:package
+
+      # bootrom flash 함수로 SSI flash 지우기·쓰기를 확인한다. pnpm verify가 만든 빌드를 쓴다.
+      - run: pnpm test:flash-write

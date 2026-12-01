@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ConsoleLogger, GPIOPinState, LogLevel, Simulator } from '@cp949/rp2040js';
 import minimist from 'minimist';
 import { bootromB1 } from '../bootrom.js';
-import { bootFromFlash, loadMicropythonFlashImage, loadUF2 } from '../load-flash.js';
+import { loadMicropythonFlashImage, loadUF2 } from '../load-flash.js';
 
 const args = minimist(process.argv.slice(2));
 
@@ -52,5 +52,5 @@ mcu.spi[0].onTransmit = (char) => {
   transmitAlarm.schedule(2000); // 2us per byte, so 4 MHz SPI
 };
 
-bootFromFlash(mcu);
+mcu.bootFromFlash();
 simulator.execute();

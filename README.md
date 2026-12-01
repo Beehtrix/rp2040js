@@ -84,7 +84,7 @@ with open(output_image, 'wb') as fh:
 
 - 다른 생성 도구: [littlefs-wasm](https://github.com/wokwi/littlefs-wasm), [littlefs 관련 프로젝트](https://github.com/littlefs-project/littlefs#related-projects).
 - 펌웨어는 파일시스템에 쓸 수 있다. SSI가 flash 명령(WREN, WRDI, RDSR, page program, erase)을 처리하고 쓰기·지우기는 바로 끝난다. 쓴 내용은 XIP 읽기에 보인다. 에뮬레이터를 종료하면 flash 내용은 사라진다.
-- bootrom을 건너뛰고 `0x10000000`부터 시작하면 먼저 IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0으로, SSI `SER`를 1로 써야 flash가 명령을 받는다. 데모는 `bootFromFlash()`(`apps/demo/load-flash.ts`)로 같은 설정을 한다.
+- bootrom을 건너뛰고 `0x10000000`부터 시작하면 `rp2040.bootFromFlash()`로 시작한다. 이 메서드가 IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0으로, SSI `SER`를 1로 쓴다. 이 설정이 없으면 flash가 SSI 명령을 받지 못한다. 데모도 이 메서드로 시작한다.
 
 ### CircuitPython
 
