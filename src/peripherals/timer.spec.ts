@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
-import { SimulationClock } from '../clock/simulation-clock.js';
 import { RP2040 } from '../rp2040.js';
 
 const TIMEHW = 0x40054000;
@@ -21,12 +20,10 @@ const TIMERAWH = 0x40054024;
 const TIMERAWL = 0x40054028;
 const PAUSE = 0x40054030;
 
-// MockClock.advance()는 현재 시각을 한 번 더 더하므로(advance(12) 후 advance(17) → 41µs)
-// 여러 번 진행하는 테스트는 SimulationClock.tick()으로 상대 시간을 진행한다.
 function createTimerTest() {
-  const clock = new SimulationClock();
+  const clock = new MockClock();
   const rp2040 = new RP2040(clock);
-  const advanceMicros = (micros: number) => clock.tick(micros * 1000);
+  const advanceMicros = (micros: number) => clock.advance(micros);
   return { rp2040, advanceMicros };
 }
 
