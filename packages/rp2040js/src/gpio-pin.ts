@@ -47,7 +47,10 @@ export class GPIOPin {
   padValue: number = 0x56;
   irqEnableMask = 0;
   irqForceMask = 0;
-  irqStatus = 0;
+  // 핀은 low로 시작하므로 리셋 직후 LEVEL_LOW가 켜져 있다(§2.19.3: 레벨 인터럽트는 핀 값을 따른다).
+  irqStatus = IRQ_LEVEL_LOW;
+  // 에지 검출이 비교하는 직전 입력 레벨. 핀 입력과 입력 enable을 합친 값이다.
+  private irqInputLevel = false;
 
   private readonly listeners = new Set<GPIOPinListener>();
 
@@ -205,13 +208,23 @@ export class GPIOPin {
   setInputValue(value: boolean) {
     this.rawInputValue = value;
     const prevIrqValue = this.irqValue;
-    if (value && this.inputEnable) {
-      this.irqStatus |= IRQ_EDGE_HIGH | IRQ_LEVEL_HIGH;
+    const level = value && this.inputEnable;
+    // §2.19.3: 에지는 입력이 실제로 바뀔 때만 켠다. 같은 값을 다시 입력해도 켜지 않는다.
+    // 레벨은 래치하지 않고 현재 입력을 따른다.
+    if (level) {
+      if (!this.irqInputLevel) {
+        this.irqStatus |= IRQ_EDGE_HIGH;
+      }
+      this.irqStatus |= IRQ_LEVEL_HIGH;
       this.irqStatus &= ~IRQ_LEVEL_LOW;
     } else {
-      this.irqStatus |= IRQ_EDGE_LOW | IRQ_LEVEL_LOW;
+      if (this.irqInputLevel) {
+        this.irqStatus |= IRQ_EDGE_LOW;
+      }
+      this.irqStatus |= IRQ_LEVEL_LOW;
       this.irqStatus &= ~IRQ_LEVEL_HIGH;
     }
+    this.irqInputLevel = level;
     if (this.irqValue !== prevIrqValue) {
       this.rp2040.updateIOInterrupt();
     }

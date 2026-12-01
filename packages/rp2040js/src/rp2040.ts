@@ -18,6 +18,7 @@ import { RPPPB } from './peripherals/ppb.js';
 import { RPPSM } from './peripherals/psm.js';
 import { RPPWM } from './peripherals/pwm.js';
 import { RPReset } from './peripherals/reset.js';
+import { RPROSC } from './peripherals/rosc.js';
 import { RP2040RTC } from './peripherals/rtc.js';
 import { RPSPI } from './peripherals/spi.js';
 import { RPSSI } from './peripherals/ssi.js';
@@ -210,7 +211,7 @@ export class RP2040 {
     0x40054: new RPTimer(this, 'TIMER_BASE'),
     0x40058: new RPWatchdog(this, 'WATCHDOG_BASE'),
     0x4005c: new RP2040RTC(this, 'RTC_BASE'),
-    0x40060: new UnimplementedPeripheral(this, 'ROSC_BASE'),
+    0x40060: new RPROSC(this, 'ROSC_BASE'),
     0x40064: new UnimplementedPeripheral(this, 'VREG_AND_CHIP_RESET_BASE'),
     0x4006c: new RPTBMAN(this, 'TBMAN_BASE'),
     0x50000: this.dma,
