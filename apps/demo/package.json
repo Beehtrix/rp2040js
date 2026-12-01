@@ -19,6 +19,6 @@
     "@types/minimist": "1.2.5",
     "@types/node": "22.19.11",
     "tsx": "4.23.15",
-    "typescript": "5.7.3"
+    "typescript": "7.0.2"
   }
 }
