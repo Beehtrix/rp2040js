@@ -1,3 +1,4 @@
+import { RPBus } from './bus.js';
 import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
 import { CortexM0Core } from './cortex-m0-core.js';
@@ -31,29 +32,17 @@ import { RPXOSC } from './peripherals/xosc.js';
 import { RPSIO } from './sio.js';
 import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
 
-export const FLASH_START_ADDRESS = 0x10000000;
-export const FLASH_END_ADDRESS = 0x14000000;
-export const RAM_START_ADDRESS = 0x20000000;
-/** SRAM 뱅크 0~3을 64KB씩 스트라이프 없이 보는 미러의 시작 주소 */
-export const SRAM_NONSTRIPED_START_ADDRESS = 0x21000000;
-export const SRAM_NONSTRIPED_END_ADDRESS = 0x21040000;
-export const APB_START_ADDRESS = 0x40000000;
-export const DPRAM_START_ADDRESS = 0x50100000;
-export const SIO_START_ADDRESS = 0xd0000000;
-
-const LOG_NAME = 'RP2040';
-
-/**
- * 비스트라이프 미러 주소를 sram 배열 오프셋으로 바꾼다.
- * sram 배열은 0x20000000 기준 스트라이프 순서이고, 뱅크 b의 워드 w는
- * 시스템 워드 w*4+b에 해당한다(데이터시트 표 154).
- */
-function nonStripedSramOffset(address: number) {
-  const offset = address - SRAM_NONSTRIPED_START_ADDRESS;
-  const bank = offset >>> 16;
-  const wordInBank = (offset & 0xffff) >>> 2;
-  return (((wordInBank << 2) | bank) << 2) | (offset & 0x3);
-}
+// 주소 상수는 bus.ts에 있다. 기존 import 경로를 유지하려고 다시 내보낸다.
+export {
+  APB_START_ADDRESS,
+  DPRAM_START_ADDRESS,
+  FLASH_END_ADDRESS,
+  FLASH_START_ADDRESS,
+  RAM_START_ADDRESS,
+  SIO_START_ADDRESS,
+  SRAM_NONSTRIPED_END_ADDRESS,
+  SRAM_NONSTRIPED_START_ADDRESS,
+} from './bus.js';
 
 export type { ClockListener } from './peripherals/clocks.js';
 
@@ -230,6 +219,9 @@ export class RP2040 {
     0x50300: this.pio[1],
   };
 
+  // 메모리 배열 필드보다 뒤에 만들어야 RPBus가 배열을 받는다
+  private readonly bus = new RPBus(this);
+
   // Debugging
   // oxlint-disable-next-line eslint/no-unused-vars
   public onBreak = (code: number) => {
@@ -253,50 +245,7 @@ export class RP2040 {
   }
 
   readUint32(address: number) {
-    address = address >>> 0; // round to 32-bits, unsigned
-    if (address & 0x3) {
-      this.logger.error(
-        LOG_NAME,
-        `read from address ${address.toString(16)}, which is not 32 bit aligned`,
-      );
-    }
-
-    const { bootrom } = this;
-    if (address < bootrom.length * 4) {
-      return bootrom[address / 4];
-    } else if (address >= FLASH_START_ADDRESS && address < FLASH_END_ADDRESS) {
-      // Flash is mirrored four times:
-      // - 0x10000000 XIP
-      // - 0x11000000 XIP_NOALLOC
-      // - 0x12000000 XIP_NOCACHE
-      // - 0x13000000 XIP_NOCACHE_NOALLOC
-      const offset = address & 0x00ff_ffff;
-      if (offset + 3 < this.flash.length) {
-        return this.flashView.getUint32(offset, true);
-      }
-    } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
-      return this.sramView.getUint32(address - RAM_START_ADDRESS, true);
-    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
-      // 8/16비트 접근과 명령 페치도 readUint32로 내려와 이 경로를 쓴다
-      return this.sramView.getUint32(nonStripedSramOffset(address), true);
-    } else if (
-      address >= DPRAM_START_ADDRESS &&
-      address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
-    ) {
-      return this.usbDPRAMView.getUint32(address - DPRAM_START_ADDRESS, true);
-    } else if (address >>> 12 === 0xe000e) {
-      return this.ppb.readUint32(address & 0xfff);
-    } else if (address >= SIO_START_ADDRESS && address < SIO_START_ADDRESS + 0x10000000) {
-      return this.sio.readUint32(address - SIO_START_ADDRESS);
-    }
-
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      return peripheral.readUint32(address & 0x3fff);
-    }
-
-    this.logger.warn(LOG_NAME, `Read from invalid memory address: ${address.toString(16)}`);
-    return 0xffffffff;
+    return this.bus.readUint32(address);
   }
 
   /** @deprecated `clocks.update()`를 쓴다. */
@@ -310,122 +259,27 @@ export class RP2040 {
   }
 
   findPeripheral(address: number) {
-    return this.peripherals[(address >>> 14) << 2];
+    return this.bus.findPeripheral(address);
   }
 
-  /** We assume the address is 16-bit aligned */
   readUint16(address: number) {
-    if (address >= FLASH_START_ADDRESS && address + 1 < FLASH_START_ADDRESS + this.flash.length) {
-      return this.flashView.getUint16(address - FLASH_START_ADDRESS, true);
-    } else if (address >= RAM_START_ADDRESS && address + 1 < RAM_START_ADDRESS + this.sram.length) {
-      return this.sramView.getUint16(address - RAM_START_ADDRESS, true);
-    }
-
-    const value = this.readUint32(address & 0xfffffffc);
-    return address & 0x2 ? (value & 0xffff0000) >>> 16 : value & 0xffff;
+    return this.bus.readUint16(address);
   }
 
   readUint8(address: number) {
-    if (address >= FLASH_START_ADDRESS && address < FLASH_START_ADDRESS + this.flash.length) {
-      return this.flash[address - FLASH_START_ADDRESS];
-    } else if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
-      return this.sram[address - RAM_START_ADDRESS];
-    }
-
-    const value = this.readUint16(address & 0xfffffffe);
-    return (address & 0x1 ? (value & 0xff00) >>> 8 : value & 0xff) >>> 0;
+    return this.bus.readUint8(address);
   }
 
   writeUint32(address: number, value: number) {
-    address = address >>> 0;
-    const { bootrom } = this;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (address & 0x3000) >> 12;
-      const offset = address & 0xfff;
-      peripheral.writeUint32Atomic(offset, value, atomicType);
-    } else if (address < bootrom.length * 4) {
-      // ROM 쓰기는 효과가 없고 버스 폴트도 없다(데이터시트 §2.6.1).
-      // ROM 내용은 loadBootrom()으로만 바꾼다.
-    } else if (
-      address >= FLASH_START_ADDRESS &&
-      address + 3 < FLASH_START_ADDRESS + this.flash.length
-    ) {
-      this.flashView.setUint32(address - FLASH_START_ADDRESS, value, true);
-    } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
-      this.sramView.setUint32(address - RAM_START_ADDRESS, value, true);
-    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
-      // 8/16비트 쓰기는 readUint32/writeUint32 읽기-수정-쓰기로 이 경로를 쓴다
-      this.sramView.setUint32(nonStripedSramOffset(address), value, true);
-    } else if (
-      address >= DPRAM_START_ADDRESS &&
-      address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
-    ) {
-      const offset = address - DPRAM_START_ADDRESS;
-      this.usbDPRAMView.setUint32(offset, value, true);
-      this.usbCtrl.DPRAMUpdated(offset, value);
-    } else if (address >= SIO_START_ADDRESS && address < SIO_START_ADDRESS + 0x10000000) {
-      this.sio.writeUint32(address - SIO_START_ADDRESS, value);
-    } else if (address >>> 12 === 0xe000e) {
-      this.ppb.writeUint32(address & 0xfff, value);
-    } else {
-      this.logger.warn(LOG_NAME, `Write to undefined address: ${address.toString(16)}`);
-    }
+    this.bus.writeUint32(address, value);
   }
 
   writeUint8(address: number, value: number) {
-    if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
-      this.sram[address - RAM_START_ADDRESS] = value;
-      return;
-    }
-
-    const alignedAddress = (address & 0xfffffffc) >>> 0;
-    const offset = address & 0x3;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (alignedAddress & 0x3000) >> 12;
-      const offset = alignedAddress & 0xfff;
-      peripheral.writeUint32Atomic(
-        offset,
-        (value & 0xff) | ((value & 0xff) << 8) | ((value & 0xff) << 16) | ((value & 0xff) << 24),
-        atomicType,
-      );
-      return;
-    }
-    const originalValue = this.readUint32(alignedAddress);
-    const newValue = new Uint32Array([originalValue]);
-    new DataView(newValue.buffer).setUint8(offset, value);
-    this.writeUint32(alignedAddress, newValue[0]);
+    this.bus.writeUint8(address, value);
   }
 
   writeUint16(address: number, value: number) {
-    // we assume that addess is 16-bit aligned.
-    // Ideally we should generate a fault if not!
-
-    if (address >= RAM_START_ADDRESS && address + 1 < RAM_START_ADDRESS + this.sram.length) {
-      this.sramView.setUint16(address - RAM_START_ADDRESS, value, true);
-      return;
-    }
-
-    const alignedAddress = (address & 0xfffffffc) >>> 0;
-    const offset = address & 0x3;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (alignedAddress & 0x3000) >> 12;
-      const offset = alignedAddress & 0xfff;
-      peripheral.writeUint32Atomic(offset, (value & 0xffff) | ((value & 0xffff) << 16), atomicType);
-      return;
-    }
-    if (offset === 3) {
-      // The halfword spans two words
-      this.writeUint8(address, value & 0xff);
-      this.writeUint8(address + 1, (value >> 8) & 0xff);
-      return;
-    }
-    const originalValue = this.readUint32(alignedAddress);
-    const newValue = new Uint32Array([originalValue]);
-    new DataView(newValue.buffer).setUint16(offset, value, true);
-    this.writeUint32(alignedAddress, newValue[0]);
+    this.bus.writeUint16(address, value);
   }
 
   get gpioValues() {

@@ -2,7 +2,8 @@
  * 메모리 맵 주소 창별 8·16·32비트 읽기·쓰기를 `RP2040.readUintN`·`writeUintN`으로 검사한다.
  * Vitest의 Node 환경에서 칩 모델만 만들고 CPU는 실행하지 않는다.
  * 하드웨어와 다르게 둔 동작도 현재 계약으로 고정한다.
- * 주소는 데이터시트의 값을 리터럴로 쓴다. `rp2040.ts`의 주소 상수가 바뀌면 테스트가 실패하게 한다.
+ * 주소는 데이터시트의 값을 리터럴로 쓴다. `bus.ts`의 주소 상수가 바뀌면 테스트가 실패하게 한다.
+ * 주소 창 표와 폭 정책은 `docs/design/02-bus.md`에 있다.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BasePeripheral } from './peripherals/peripheral.js';
