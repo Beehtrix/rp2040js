@@ -12,6 +12,10 @@ const CTRL_ENABLE_LSB = 12;
 const CTRL_ENABLE_BITS = 0x00fff000;
 const CTRL_FREQ_RANGE_BITS = 0x00000fff;
 
+// CTRL FREQ_RANGE 값(데이터시트 표 260). 0xaa0은 1_15MHZ, 0xaa1~0xaa3은 RESERVED_1~3이다.
+const CTRL_FREQ_RANGE_MIN = 0xaa0;
+const CTRL_FREQ_RANGE_MAX = 0xaa3;
+
 // CTRL ENABLE values
 const CTRL_ENABLE_DISABLE = 0xd1e;
 const CTRL_ENABLE_ENABLE = 0xfab;
@@ -75,7 +79,6 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
         this.ctrl = value;
         const enableValue = (value & CTRL_ENABLE_BITS) >>> CTRL_ENABLE_LSB;
         const freqRange = value & CTRL_FREQ_RANGE_BITS;
-        void freqRange; // Currently unused, but could be logged or validated
 
         if (enableValue === CTRL_ENABLE_ENABLE) {
           if (!this.isDormant) {
@@ -91,6 +94,16 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
           // Invalid write to ENABLE field
           this.status |= STATUS_BADWRITE;
           this.warn(`Invalid ENABLE value written: 0x${enableValue.toString(16)}`);
+        }
+
+        // FREQ_RANGE가 0이면 쓰지 않은 값으로 보고 ENABLE의 0과 같게 무시한다(데이터시트 근거 없는 가정).
+        // 표 261은 잘못된 FREQ_RANGE에도 BADWRITE를 켠다고 쓴다. 저장 동작은 그대로 둔다.
+        if (
+          freqRange !== 0 &&
+          (freqRange < CTRL_FREQ_RANGE_MIN || freqRange > CTRL_FREQ_RANGE_MAX)
+        ) {
+          this.status |= STATUS_BADWRITE;
+          this.warn(`Invalid FREQ_RANGE value written: 0x${freqRange.toString(16)}`);
         }
         break;
       }
@@ -112,6 +125,11 @@ export class RPXOSC extends BasePeripheral implements Peripheral {
           if (this.enabled) {
             this.stable = true;
           }
+        } else {
+          // 표 261의 "COMA"를 DORMANT 레지스터의 잘못된 쓰기로 해석해 BADWRITE를 켠다(원문에 명시는 없다).
+          // 표 262의 "잘못된 쓰기는 WAKE를 선택한다"는 구현하지 않고 기존 상태 동작을 유지한다.
+          this.status |= STATUS_BADWRITE;
+          this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
         }
         this.dormant = value;
         break;
