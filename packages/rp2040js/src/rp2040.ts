@@ -5,7 +5,7 @@ import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
 import { RPADC } from './peripherals/adc.js';
 import { RPBUSCTRL } from './peripherals/busctrl.js';
-import { RPClocks } from './peripherals/clocks.js';
+import { type ClockListener, RPClocks } from './peripherals/clocks.js';
 import { DREQChannel, RPDMA } from './peripherals/dma.js';
 import { RPI2C } from './peripherals/i2c.js';
 import { RPIO } from './peripherals/io.js';
@@ -55,11 +55,7 @@ function nonStripedSramOffset(address: number) {
   return (((wordInBank << 2) | bank) << 2) | (offset & 0x3);
 }
 
-/**
- * Notified after clk_sys changes. Listeners that cache a frequency derived from clk_sys
- * (PIO clock dividers, for instance) use this to re-derive it.
- */
-export type ClockListener = (clkSys: number, oldClkSys: number) => void;
+export type { ClockListener } from './peripherals/clocks.js';
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -77,18 +73,49 @@ export class RP2040 {
 
   readonly core = new CortexM0Core(this);
 
-  /* Clocks */
-  clkSys = 125 * MHz;
-  clkPeri = 125 * MHz;
-
-  /** Crystal oscillator frequency. 12 MHz on the Raspberry Pi Pico and most other boards. */
-  xoscFreq = 12 * MHz;
-  /** Ring oscillator frequency. Varies with voltage/temperature on real silicon. */
-  roscFreq = 6.5 * MHz;
+  // 발진기 주파수(Hz). clocks보다 먼저 초기화해야 RPClocks 생성자가 읽을 수 있다.
+  private xoscHz = 12 * MHz;
+  private roscHz = 6.5 * MHz;
 
   readonly pllSys = new RPPLL(this, 'PLL_SYS_BASE');
   readonly pllUsb = new RPPLL(this, 'PLL_USB_BASE');
   readonly clocks = new RPClocks(this, 'CLOCKS_BASE');
+
+  /** clk_sys 주파수(Hz). `clocks.frequency('sys')`와 같다. */
+  get clkSys() {
+    return this.clocks.frequency('sys');
+  }
+
+  /** clk_peri 주파수(Hz). `clocks.frequency('peri')`와 같다. */
+  get clkPeri() {
+    return this.clocks.frequency('peri');
+  }
+
+  /** Crystal oscillator frequency. 12 MHz on the Raspberry Pi Pico and most other boards. */
+  get xoscFreq() {
+    return this.xoscHz;
+  }
+
+  /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
+  set xoscFreq(value: number) {
+    if (value !== this.xoscHz) {
+      this.xoscHz = value;
+      this.clocks.oscillatorChanged();
+    }
+  }
+
+  /** Ring oscillator frequency. Varies with voltage/temperature on real silicon. */
+  get roscFreq() {
+    return this.roscHz;
+  }
+
+  /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
+  set roscFreq(value: number) {
+    if (value !== this.roscHz) {
+      this.roscHz = value;
+      this.clocks.oscillatorChanged();
+    }
+  }
 
   readonly ppb = new RPPPB(this, 'PPB');
   readonly sio = new RPSIO(this);
@@ -167,8 +194,6 @@ export class RP2040 {
   ];
 
   public logger: Logger = new ConsoleLogger(LogLevel.Debug, true);
-
-  private readonly clockListeners = new Set<ClockListener>();
 
   readonly peripherals: { [index: number]: Peripheral } = {
     0x18000: new RPSSI(this, 'SSI'),
@@ -274,48 +299,14 @@ export class RP2040 {
     return 0xffffffff;
   }
 
-  /**
-   * Recomputes `clkSys` and `clkPeri` from the PLL and CLOCKS registers and updates the
-   * peripherals derived from them. Until firmware configures the clock tree, each keeps its default.
-   */
+  /** @deprecated `clocks.update()`를 쓴다. */
   updateClocks() {
-    this.updateClkSys();
-    this.updateClkPeri();
+    this.clocks.update();
   }
 
-  private updateClkSys() {
-    const clkSys = this.clocks.sysFreq;
-    // 0 means clk_sys is fed from an unmodelled or unconfigured source: keep the last value
-    if (!clkSys || clkSys === this.clkSys) {
-      return;
-    }
-    const oldClkSys = this.clkSys;
-    this.clkSys = clkSys;
-    this.ppb.systickTimer.frequency = clkSys;
-    for (const channel of this.pwm.channels) {
-      channel.timer.frequency = this.pwm.clockFreq;
-    }
-    for (const listener of this.clockListeners) {
-      listener(clkSys, oldClkSys);
-    }
-  }
-
-  private updateClkPeri() {
-    const clkPeri = this.clocks.periFreq;
-    // 0 means the clock generator is stopped, or the source is one we do not model
-    if (!clkPeri || clkPeri === this.clkPeri) {
-      return;
-    }
-    this.clkPeri = clkPeri;
-    for (const uart of this.uart) {
-      uart.clkPeriChanged();
-    }
-  }
-
-  /** Registers a listener to be notified whenever clk_sys changes. Returns an unsubscribe function. */
+  /** @deprecated `clocks.onChange('sys', listener)`를 쓴다. 해제 함수를 돌려준다. */
   addClockListener(listener: ClockListener) {
-    this.clockListeners.add(listener);
-    return () => this.clockListeners.delete(listener);
+    return this.clocks.onChange('sys', listener);
   }
 
   findPeripheral(address: number) {

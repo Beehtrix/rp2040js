@@ -108,7 +108,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     }
 
     const scr = (this.control0 >> SCR_SHIFT) & SCR_MASK;
-    return this.rp2040.clkPeri / (this.clockDivisor * (1 + scr));
+    return this.rp2040.clocks.frequency('peri') / (this.clockDivisor * (1 + scr));
   }
 
   private updateDMATx() {

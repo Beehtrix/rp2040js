@@ -6,6 +6,12 @@ const ADC_BASE = 0x4004c000;
 const CS = ADC_BASE + 0x00;
 const FCS = ADC_BASE + 0x08;
 const FIFO = ADC_BASE + 0x0c;
+const DIV = ADC_BASE + 0x10;
+
+const CLOCKS_BASE = 0x40008000;
+const CLK_ADC_CTRL = CLOCKS_BASE + 0x60;
+/** CLK_ADC_CTRL.ENABLE | AUXSRC = xosc_clksrc: clk_adc = XOSC 12 MHz */
+const CLK_ADC_XOSC = (1 << 11) | (0x3 << 5);
 
 const CS_EN = 1 << 0;
 const CS_START_ONE = 1 << 2;
@@ -75,4 +81,60 @@ describe('RPADC', () => {
     rp2040.writeUint32(CS, CS_ERR_STICKY);
     expect(rp2040.readUint32(FCS) & FCS_UNDER).toBeTruthy();
   });
+});
+
+describe('RPADC: clk_adc와 다중 변환 간격', () => {
+  // DIV를 쓰면 변환 시작 간격이 1 + INT + FRAC/256 clk_adc 주기다. INT 959면 960주기다.
+  // 간격의 하한은 변환 시간 sampleTime 2 µs다. 하드웨어의 96 clk_adc 주기를 모델링하지 않는다.
+  // 그래서 INT 959를 뺀 12 MHz 행은 에뮬레이터 동작을 고정하며 하드웨어 값과 다르다.
+  const adcXosc = (rp2040: RP2040) => rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_XOSC);
+  it.each([
+    { state: '기본값 48 MHz', setup: () => {}, int: 959, periodUs: 20, period: '20' },
+    { state: 'XOSC 12 MHz', setup: adcXosc, int: 959, periodUs: 80, period: '80' },
+    { state: 'XOSC 12 MHz', setup: adcXosc, int: 59, periodUs: 5, period: '5' },
+    // 12 MHz에서 2 µs는 24주기다. INT 23(24주기)이 하한에 닿는 마지막 값, INT 24(25주기)가 넘는 첫 값이다.
+    {
+      state: 'XOSC 12 MHz(변환 시간 2 µs가 하한)',
+      setup: adcXosc,
+      int: 23,
+      periodUs: 2,
+      period: '2',
+    },
+    {
+      state: 'XOSC 12 MHz(하한보다 1주기 김)',
+      setup: adcXosc,
+      int: 24,
+      periodUs: 25 / 12,
+      period: '25/12',
+    },
+    // INT 0은 하드웨어의 DIV = 0(연속 변환) 설정을 대표한다. INT 23과 같은 분기지만 별도 계약이라 남긴다.
+    {
+      state: 'XOSC 12 MHz(변환 시간 2 µs가 하한)',
+      setup: adcXosc,
+      int: 0,
+      periodUs: 2,
+      period: '2',
+    },
+  ])(
+    'clk_adc $state, DIV INT $int → $period µs마다 변환을 시작한다',
+    ({ setup, int, periodUs }) => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      setup(rp2040);
+      const starts: number[] = [];
+      const onADCRead = rp2040.adc.onADCRead;
+      rp2040.adc.onADCRead = (channel) => {
+        starts.push(clock.micros);
+        onADCRead(channel);
+      };
+      rp2040.writeUint32(DIV, int << 8);
+      rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+      // 25/12 µs처럼 나누어떨어지지 않는 간격이 있어 근삿값으로 비교한다.
+      const near = (us: number) => expect.closeTo(us, 6);
+      clock.advance(periodUs * 2 - 0.01);
+      expect(starts).toEqual([0, near(periodUs)]);
+      clock.advance(0.02);
+      expect(starts).toEqual([0, near(periodUs), near(periodUs * 2)]);
+    },
+  );
 });

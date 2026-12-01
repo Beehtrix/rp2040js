@@ -52,7 +52,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   systickClkSource = false;
   systickIntEnable = false;
   systickReload = 0;
-  readonly systickTimer = new Timer32(this.rp2040.clock, this.rp2040.clkSys);
+  readonly systickTimer = new Timer32(this.rp2040.clock, this.rp2040.clocks.frequency('sys'));
   readonly systickAlarm = new Timer32PeriodicAlarm(this.systickTimer, () => {
     this.systickCountFlag = true;
     if (this.systickIntEnable) {
@@ -64,6 +64,9 @@ export class RPPPB extends BasePeripheral implements Peripheral {
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
+    rp2040.clocks.onChange('sys', (hz) => {
+      this.systickTimer.frequency = hz;
+    });
     this.systickTimer.top = 0xffffff;
     this.systickTimer.mode = TimerMode.Decrement;
     this.systickAlarm.target = 0;

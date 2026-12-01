@@ -9,7 +9,7 @@
 | 칩 모델              | 메모리 배열, 주변장치, CPU 코어를 가진 RP2040 한 개. 주소로 읽고 쓰는 `readUint32`·`writeUint32`가 메모리와 주변장치로 나눠 보낸다.                                                     | `RP2040`                                        | §2.2       |
 | 코어                 | ARMv6-M 명령어를 실행하는 Cortex-M0+ 프로세서. 칩에는 둘이 있고 구현은 하나만 만든다.                                                                                                   | `CortexM0Core`, `RP2040.core`                   | §2.3, §2.4 |
 | 가상 시계            | 에뮬레이션 시간을 나노초로 세는 시계. 알람이 이 시간에 맞춰 실행된다.                                                                                                                   | `SimulationClock`, `IClock.nanos`, `ClockAlarm` |            |
-| 시뮬레이터           | 칩 모델과 가상 시계를 묶어 실행하는 루프. 명령마다 `clkSys`로 사이클 시간을 계산해 가상 시계를 진행한다.                                                                                | `Simulator.execute()`                           |            |
+| 시뮬레이터           | 칩 모델과 가상 시계를 묶어 실행하는 루프. 명령마다 clk_sys 주파수로 사이클 시간을 계산해 가상 시계를 진행한다.                                                                          | `Simulator.execute()`                           |            |
 | 테스트 시계          | 테스트가 마이크로초 단위로 직접 진행하는 가상 시계. 공개 진입점에 없다.                                                                                                                 | `MockClock.advance()`                           |            |
 | 주변장치             | 주소 창 하나를 맡아 레지스터 읽기·쓰기를 처리하는 객체. 구현하지 않은 주소 창은 `UnimplementedPeripheral`이 맡는다. 읽으면 경고를 남기고 `0xffffffff`를 돌려주며, 쓰기는 경고만 남긴다. | `BasePeripheral`, `UnimplementedPeripheral`     | §2.2       |
 | 원자적 레지스터 접근 | 주변장치 주소의 별칭에 써서 레지스터 비트를 XOR·세트·클리어하는 접근.                                                                                                                   | `writeUint32Atomic`, `atomicUpdate`             | §2.1.2     |
@@ -26,12 +26,15 @@
 
 ## 클록
 
-| 용어     | 의미                                                                               | 코드                                  | 근거  |
-| -------- | ---------------------------------------------------------------------------------- | ------------------------------------- | ----- |
-| clk_sys  | 코어와 버스의 클록. 클록 레지스터를 바꾸면 다시 계산하고 `ClockListener`에 알린다. | `RP2040.clkSys`, `addClockListener()` | §2.15 |
-| clk_peri | UART·SPI 같은 주변장치의 클록. 보율과 SPI 클록을 이 값으로 계산한다.               | `RP2040.clkPeri`                      | §2.15 |
-| XOSC     | 외부 수정 발진기. 기본값은 12 MHz다.                                               | `RP2040.xoscFreq`, `RPXOSC`           | §2.16 |
-| ROSC     | 칩 내부의 링 발진기. 주파수 값만 클록 소스로 쓰고 레지스터는 구현하지 않는다.      | `RP2040.roscFreq`                     | §2.17 |
+| 용어      | 의미                                                                                                                                   | 코드                                              | 근거  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----- |
+| 클록 트리 | 클록 주파수를 계산·캐시하고 바뀐 클록을 구독자에게 알리는 구조(`docs/design/clock-tree.md`).                                           | `RPClocks.frequency()`, `onChange()`, `ClockName` | §2.15 |
+| clk_ref   | 기준 클록. ROSC, XOSC, AUX(PLL_USB, GPIN0·GPIN1) 중 하나를 분주한다. 에뮬레이터는 AUX 중 PLL_USB만 계산한다. 리셋 뒤 clk_sys의 소스다. | `RPClocks.frequency('ref')`                       | §2.15 |
+| clk_sys   | 코어와 버스의 클록. 명령 실행 시간, SysTick, PWM, DMA pacing timer가 이 값을 쓴다.                                                     | `RPClocks.frequency('sys')`, `RP2040.clkSys`      | §2.15 |
+| clk_peri  | UART·SPI 같은 주변장치의 클록. 보율과 SPI 클록을 이 값으로 계산한다.                                                                   | `RPClocks.frequency('peri')`, `RP2040.clkPeri`    | §2.15 |
+| clk_adc   | ADC의 클록. 다중 변환 시작 간격 계산에 쓴다. 계산식은 `docs/design/clock-tree.md`의 소비자 절에 있다.                                  | `RPClocks.frequency('adc')`                       | §2.15 |
+| XOSC      | 외부 수정 발진기. 기본값은 12 MHz다.                                                                                                   | `RP2040.xoscFreq`, `RPXOSC`                       | §2.16 |
+| ROSC      | 칩 내부의 링 발진기. 주파수 값만 클록 소스로 쓰고 레지스터는 구현하지 않는다.                                                          | `RP2040.roscFreq`                                 | §2.17 |
 
 ## 주변장치
 

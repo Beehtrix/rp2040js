@@ -26,6 +26,7 @@ import {
   SetupType,
   USBDescriptorType,
   type ClockListener,
+  type ClockName,
   type ISetupPacketParams,
   type Logger,
   type Peripheral,
@@ -42,8 +43,20 @@ export function runSimulator() {
   const clkSys: number = mcu.clkSys;
 
   const onClock: ClockListener = (next, previous) => void [next, previous];
-  const removeClockListener: () => boolean = mcu.addClockListener(onClock);
+  const clockName: ClockName = 'peri';
+  const clkPeri: number = mcu.clocks.frequency(clockName);
+  const removeClockListener: () => boolean = mcu.clocks.onChange(clockName, onClock);
   removeClockListener();
+  const removeSysListener: () => boolean = mcu.addClockListener(onClock);
+  removeSysListener();
+  mcu.updateClocks();
+  mcu.clocks.update();
+  // @ts-expect-error clkPeriChanged는 private이다.
+  mcu.uart[0].clkPeriChanged();
+  // @ts-expect-error clk_usb는 ClockName에 없다.
+  mcu.clocks.frequency('usb');
+  // @ts-expect-error clkSys는 읽기 전용이다.
+  mcu.clkSys = clkPeri;
 
   const logger: Logger = new ConsoleLogger(LogLevel.Warn, true);
   mcu.logger = logger;

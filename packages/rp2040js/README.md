@@ -41,17 +41,22 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 `simulator.execute()`는 명령을 최대 100만 개 실행한 뒤 `setTimeout`으로 이벤트 루프에 양보하고 이어서 실행한다. `simulator.stop()`이나 `BKPT`가 실행을 멈춘다.
 
-- 명령 실행 시간은 `rp2040.clkSys` 기준으로 계산한다. 펌웨어가 클록을 바꾸면 다음 명령부터 새 주기를 쓴다.
+- 명령 실행 시간은 clk_sys(`rp2040.clocks.frequency('sys')`) 기준으로 계산한다. 펌웨어가 클록을 바꾸면 다음 명령부터 새 주기를 쓴다.
 - 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
 
 ## 주변장치 연결
 
-| 대상      | API                                                             |
-| --------- | --------------------------------------------------------------- |
-| UART 출력 | `rp2040.uart[0].onByte = (value) => { ... }`                    |
-| GPIO      | `rp2040.gpio[n]`의 `addListener`, `setInputValue`               |
-| USB CDC   | `new USBCDC(rp2040.usbCtrl)`의 `onSerialData`, `sendSerialByte` |
-| PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                |
+| 대상      | API                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------- |
+| UART 출력 | `rp2040.uart[0].onByte = (value) => { ... }`                                              |
+| GPIO      | `rp2040.gpio[n]`의 `addListener`, `setInputValue`                                         |
+| USB CDC   | `new USBCDC(rp2040.usbCtrl)`의 `onSerialData`, `sendSerialByte`                           |
+| PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                                          |
+| 클록      | `rp2040.clocks.frequency('sys')`, `rp2040.clocks.onChange('sys', (hz, oldHz) => { ... })` |
+
+- 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
+- 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/clock-tree.md)의 "재계산 시점"에 있다.
+- clk_usb·clk_rtc는 계산하지 않는다.
 
 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/rp2040js/blob/main/packages/rp2040js/src/index.ts)에 있다.
 

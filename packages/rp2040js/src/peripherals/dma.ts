@@ -507,7 +507,11 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   }
 
   /**
-   * Returns the number of microseconds for a cycle of the given DMA timer, or 0 if the timer is disabled.
+   * TREQ 사이 간격을 µs로 돌려준다. 0은 TREQ를 내지 않는다는 뜻이다.
+   * - 데이터시트 §2.5 TIMER0~3 레지스터: TREQ 속도는 (X/Y) * clk_sys다.
+   * - 같은 설명에 따라 TREQ는 clk_sys 한 주기에 한 번까지만 낸다. 간격은 최소 clk_sys 1주기다.
+   * - X=0이면 속도가 0이다.
+   * - Y=0의 동작은 데이터시트에 없다. 이 구현은 TREQ를 내지 않는 것으로 둔다.
    */
   getTimer(treq: TREQ) {
     let dividend = 0,
@@ -530,14 +534,15 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         divisor = this.timer2 & 0xffff;
         break;
       case TREQ.Timer3:
-        dividend = this.timer3 >>> 36;
+        dividend = this.timer3 >>> 16;
         divisor = this.timer3 & 0xffff;
         break;
     }
-    if (divisor === 0) {
+    if (dividend === 0 || divisor === 0) {
       return 0;
     }
-    return ((dividend / divisor) * 1e6) / this.rp2040.clkSys;
+    const cycles = Math.max(divisor / dividend, 1);
+    return (cycles * 1e6) / this.rp2040.clocks.frequency('sys');
   }
 
   checkInterrupts() {

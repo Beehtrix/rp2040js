@@ -1,6 +1,17 @@
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
+/** `RPClocks.frequency()`·`onChange()`로 다루는 클록 이름 */
+export type ClockName = 'ref' | 'sys' | 'peri' | 'adc';
+
+/** 클록 주파수가 바뀐 뒤 불린다. 인자는 새 주파수와 이전 주파수(Hz)다. */
+export type ClockListener = (hz: number, oldHz: number) => void;
+
+// 재계산 뒤 값을 비교하고 알리는 순서
+const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc'];
+
+const MHz = 1_000_000;
+
 const CLK_GPOUT0_CTRL = 0x00;
 const CLK_GPOUT0_DIV = 0x04;
 const CLK_GPOUT0_SELECTED = 0x8;
@@ -70,6 +81,16 @@ const CLK_PERI_CTRL_AUXSRC_PLL_USB = 0x2;
 const CLK_PERI_CTRL_AUXSRC_ROSC = 0x3;
 const CLK_PERI_CTRL_AUXSRC_XOSC = 0x4;
 
+// 데이터시트 §2.15.7 표 232 CLK_ADC_CTRL: AUXSRC 인코딩이 clk_peri와 다르다. 4·5는 GPIN0·GPIN1이다.
+const CLK_ADC_CTRL_ENABLE = 1 << 11;
+const CLK_ADC_CTRL_KILL = 1 << 10;
+const CLK_ADC_CTRL_AUXSRC_SHIFT = 5;
+const CLK_ADC_CTRL_AUXSRC_MASK = 0x7;
+const CLK_ADC_CTRL_AUXSRC_PLL_USB = 0x0;
+const CLK_ADC_CTRL_AUXSRC_PLL_SYS = 0x1;
+const CLK_ADC_CTRL_AUXSRC_ROSC = 0x2;
+const CLK_ADC_CTRL_AUXSRC_XOSC = 0x3;
+
 // CLK_x_DIV: 24.8 fixed point (INT bits 31:8, FRAC bits 7:0)
 const CLK_DIV_INT_SHIFT = 8;
 const CLK_DIV_FRAC_MASK = 0xff;
@@ -101,8 +122,100 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   adcDiv = 0x100;
   rtcCtrl = 0;
   rtcDiv = 0x100;
+
+  // 마지막으로 확정한 주파수(Hz). frequency()가 재계산 없이 돌려준다.
+  private readonly hz: Record<ClockName, number>;
+  private readonly listeners: Record<ClockName, Set<ClockListener>> = {
+    ref: new Set(),
+    sys: new Set(),
+    peri: new Set(),
+    adc: new Set(),
+  };
+  // update()가 한 번이라도 돌았는지. 그 전에는 발진기 주파수를 바꿔도 다시 계산하지 않는다.
+  private updated = false;
+
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
+    // 펌웨어가 클록 레지스터를 쓰기 전 값이다.
+    // - ref: 생성 시점의 roscFreq. 리셋 레지스터(SRC=ROSC, DIV=1)와 같은 계산이다.
+    // - sys·peri 125 MHz, adc 48 MHz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 설정하는 값이다
+    //   (clk_sys·clk_peri는 PLL_SYS 125 MHz, clk_adc는 PLL_USB 48 MHz). 레지스터를 쓰지 않고
+    //   코드를 바로 실행하는 테스트가 SDK 설정 뒤와 같은 속도로 돌게 한다.
+    this.hz = { ref: rp2040.roscFreq, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+  }
+
+  /** 클록의 현재 주파수(Hz). 마지막 `update()`가 확정한 값을 재계산 없이 돌려준다. */
+  frequency(name: ClockName) {
+    return this.hz[name];
+  }
+
+  /**
+   * 클록 주파수가 바뀔 때마다 `listener`를 부른다. 해제 함수를 돌려준다.
+   * 같은 클록의 리스너는 등록 순서로 불린다.
+   */
+  onChange(name: ClockName, listener: ClockListener) {
+    const listeners = this.listeners[name];
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+
+  /**
+   * PLL·CLOCKS 레지스터와 발진기 주파수로 클록 값을 다시 계산하고 바뀐 클록을 알린다.
+   * - 모든 값을 확정한 뒤 ref → sys → peri → adc 순서로 알린다. 리스너 안의 `frequency()`는 새 값이다.
+   * - 계산 결과가 0 Hz이면 마지막 값을 유지한다. 모델링하지 않은 소스이거나 멈춘 클록 생성기다.
+   * - 리스너가 예외를 던져도 나머지 리스너를 부르고, 알림을 마친 뒤 첫 예외를 다시 던진다.
+   */
+  update() {
+    this.updated = true;
+    const next: Record<ClockName, number> = {
+      ref: this.refFreq,
+      sys: this.sysFreq,
+      peri: this.periFreq,
+      adc: this.adcFreq,
+    };
+    const changed: Array<[ClockName, number, number]> = [];
+    for (const name of CLOCK_NAMES) {
+      const hz = next[name];
+      const oldHz = this.hz[name];
+      if (hz && hz !== oldHz) {
+        this.hz[name] = hz;
+        changed.push([name, hz, oldHz]);
+      }
+    }
+    // 캐시는 이미 확정했다. 예외로 알림을 멈추면 남은 리스너는 이 변경을 다시 받지 못한다.
+    // 그래서 모든 알림을 마친 뒤 첫 예외를 다시 던진다. undefined 예외도 던지도록 플래그로 기록한다.
+    let failed = false;
+    let error: unknown;
+    for (const [name, hz, oldHz] of changed) {
+      for (const listener of this.listeners[name]) {
+        // 앞선 리스너가 레지스터를 써서 update()가 다시 돌았으면, 안쪽 호출이 새 값을 이미 알렸다.
+        // 이전 값을 늦게 보내지 않는다.
+        if (this.hz[name] !== hz) {
+          break;
+        }
+        try {
+          listener(hz, oldHz);
+        } catch (e) {
+          if (!failed) {
+            failed = true;
+            error = e;
+          }
+        }
+      }
+    }
+    if (failed) {
+      throw error;
+    }
+  }
+
+  /**
+   * `RP2040.xoscFreq`·`roscFreq` setter가 부르는 내부 훅이다. 직접 다시 계산하려면 `update()`를 쓴다.
+   * 첫 `update()` 전이면 기본값을 지키려고 다시 계산하지 않는다.
+   */
+  oscillatorChanged() {
+    if (this.updated) {
+      this.update();
+    }
   }
 
   /** clk_ref frequency, in Hz. GPIN0/GPIN1 are not modelled and yield 0. */
@@ -138,6 +251,34 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       default:
         return 0;
     }
+  }
+
+  /**
+   * clk_adc 주파수(Hz). 클록 생성기가 멈췄거나 모델링하지 않은 GPIN0·GPIN1 소스면 0이다.
+   */
+  get adcFreq() {
+    const { rp2040 } = this;
+    if (!(this.adcCtrl & CLK_ADC_CTRL_ENABLE) || this.adcCtrl & CLK_ADC_CTRL_KILL) {
+      return 0;
+    }
+    let sourceFreq;
+    switch ((this.adcCtrl >>> CLK_ADC_CTRL_AUXSRC_SHIFT) & CLK_ADC_CTRL_AUXSRC_MASK) {
+      case CLK_ADC_CTRL_AUXSRC_PLL_USB:
+        sourceFreq = rp2040.pllUsb.frequency;
+        break;
+      case CLK_ADC_CTRL_AUXSRC_PLL_SYS:
+        sourceFreq = rp2040.pllSys.frequency;
+        break;
+      case CLK_ADC_CTRL_AUXSRC_ROSC:
+        sourceFreq = rp2040.roscFreq;
+        break;
+      case CLK_ADC_CTRL_AUXSRC_XOSC:
+        sourceFreq = rp2040.xoscFreq;
+        break;
+      default:
+        return 0;
+    }
+    return sourceFreq / clockDivisor(this.adcDiv & CLK_ADC_DIV_INT_BITS);
   }
 
   private get refSourceFreq() {
@@ -273,23 +414,23 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_REF_CTRL:
         this.refCtrl = value;
-        this.rp2040.updateClocks();
+        this.update();
         break;
       case CLK_REF_DIV:
         this.refDiv = value;
-        this.rp2040.updateClocks();
+        this.update();
         break;
       case CLK_SYS_CTRL:
         this.sysCtrl = value;
-        this.rp2040.updateClocks();
+        this.update();
         break;
       case CLK_SYS_DIV:
         this.sysDiv = value;
-        this.rp2040.updateClocks();
+        this.update();
         break;
       case CLK_PERI_CTRL:
         this.periCtrl = value;
-        this.rp2040.updateClocks();
+        this.update();
         break;
       case CLK_PERI_DIV:
         this.periDiv = value;
@@ -302,9 +443,11 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_ADC_CTRL:
         this.adcCtrl = value;
+        this.update();
         break;
       case CLK_ADC_DIV:
         this.adcDiv = value;
+        this.update();
         break;
       case CLK_RTC_CTRL:
         this.rtcCtrl = value;

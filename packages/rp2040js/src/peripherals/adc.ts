@@ -223,10 +223,14 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
     // Multi-shot conversions
     if (this.cs & CS_START_MANY) {
-      const clockMHZ = 48;
+      // 변환 시작 간격은 max(divider / clk_adc, sampleTime)이다. 이번 변환에 쓴 sampleTime을 빼고 예약한다.
+      // 데이터시트 §4.9.2.2: 하드웨어 변환은 96 clk_adc 주기다. 변환 중 트리거는 무시된다.
+      // 여기서는 clk_adc와 관계없이 sampleTime(2 µs)을 쓴다.
+      // divider가 96보다 작거나 divider / clk_adc가 2 µs보다 짧으면 간격이 하드웨어와 다를 수 있다.
+      // clk_adc는 예약할 때 읽는다. 바뀐 값은 다음 간격부터 반영된다.
+      const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
       const sampleTicks = clockMHZ * this.sampleTime;
       if (this.divider > sampleTicks) {
-        // clock runs at 48MHz, subtract 2uS
         const micros = (this.divider - sampleTicks) / clockMHZ;
         this.multiShotAlarm.schedule(micros * 1000);
       } else {

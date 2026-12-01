@@ -63,6 +63,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     readonly dreq: IUARTDMAChannels,
   ) {
     super(rp2040, name);
+    rp2040.clocks.onChange('peri', () => this.clkPeriChanged());
   }
 
   get enabled() {
@@ -102,11 +103,11 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   get baudRate() {
-    return Math.round(this.rp2040.clkPeri / (this.baudDivider * 16));
+    return Math.round(this.rp2040.clocks.frequency('peri') / (this.baudDivider * 16));
   }
 
   /** Re-reports the baud rate, unless the firmware has not set the divider yet. */
-  clkPeriChanged() {
+  private clkPeriChanged() {
     if (this.baudDivider) {
       this.onBaudRateChange?.(this.baudRate);
     }

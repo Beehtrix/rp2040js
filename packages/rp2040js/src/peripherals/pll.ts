@@ -27,7 +27,7 @@ const PLL_PRIM_POSTDIV_MASK = 0x7;
  *
  *   f_out = (f_ref / REFDIV * FBDIV) / (POSTDIV1 * POSTDIV2)
  *
- * The frequency is what makes `RP2040.clkSys` follow `set_sys_clock_khz()` and friends.
+ * `RPClocks`가 이 주파수로 clk_sys를 계산해 `set_sys_clock_khz()` 같은 설정을 따른다.
  */
 export class RPPLL extends BasePeripheral implements Peripheral {
   private cs = 0x1; // REFDIV = 1
@@ -94,6 +94,6 @@ export class RPPLL extends BasePeripheral implements Peripheral {
         super.writeUint32(offset, value);
         return;
     }
-    this.rp2040.updateClocks();
+    this.rp2040.clocks.update();
   }
 }

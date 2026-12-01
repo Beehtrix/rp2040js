@@ -1,5 +1,6 @@
 import { IClock } from '../clock/clock.js';
 import { IRQ } from '../irq.js';
+import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
 import { DREQChannel } from './dma.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -286,6 +287,15 @@ export class RPPWM extends BasePeripheral implements Peripheral {
   gpioValue = 0;
   gpioDirection = 0;
 
+  constructor(rp2040: RP2040, name: string) {
+    super(rp2040, name);
+    rp2040.clocks.onChange('sys', (hz) => {
+      for (const channel of this.channels) {
+        channel.timer.frequency = hz;
+      }
+    });
+  }
+
   get intStatus() {
     return (this.intRaw & this.intEnable) | this.intForce;
   }
@@ -354,7 +364,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
   }
 
   get clockFreq() {
-    return this.rp2040.clkSys;
+    return this.rp2040.clocks.frequency('sys');
   }
 
   channelInterrupt(index: number) {

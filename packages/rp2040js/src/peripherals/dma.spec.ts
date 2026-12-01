@@ -110,4 +110,81 @@ describe('DMA', () => {
     expect(() => cpu.readUint32(PAST_CHANNELS)).not.toThrow();
     expect(() => cpu.writeUint32(PAST_CHANNELS, 0x1234)).not.toThrow();
   });
+
+  /**
+   * pacing timer는 TREQ를 (X/Y) * clk_sys 속도로 낸다(데이터시트 §2.5 TIMER0~3 레지스터).
+   * TREQ는 clk_sys 한 주기에 한 번까지만 나온다. clk_sys 125 MHz에서 1주기는 8 ns다.
+   * 기대 간격 직전과 직후를 단언해 간격 계산 오류를 잡는다.
+   */
+  describe('pacing timer', () => {
+    const CH0_READ_ADDR = 0x50000000;
+    const CH0_WRITE_ADDR = 0x50000004;
+    const CH0_TRANS_COUNT = 0x50000008;
+    const CH0_CTRL_TRIG = 0x5000000c;
+    const TIMER0 = 0x50000420;
+    const TIMER3 = 0x5000042c;
+    const TREQ_TIMER0 = 0x3b;
+    const TREQ_TIMER3 = 0x3e;
+
+    /** 채널 0이 pacing timer로 두 번 전송하게 설정하고 남은 전송 횟수를 읽는 함수를 돌려준다. */
+    function startPacedTransfer(timerAddr: number, treq: number, x: number, y: number) {
+      const clock = new MockClock();
+      const cpu = new RP2040(clock);
+      cpu.writeUint32(timerAddr, (x << 16) | y);
+      cpu.writeUint32(CH0_READ_ADDR, 0x20001000);
+      cpu.writeUint32(CH0_WRITE_ADDR, 0x20002000);
+      cpu.writeUint32(CH0_TRANS_COUNT, 2);
+      cpu.writeUint32(CH0_CTRL_TRIG, EN | (treq << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT));
+      return { clock, remaining: () => cpu.readUint32(CH0_TRANS_COUNT) };
+    }
+
+    // before·after: 첫 전송 직전·직후 시각(µs)
+    it.each([
+      {
+        name: 'TIMER0',
+        timerAddr: TIMER0,
+        treq: TREQ_TIMER0,
+        x: 1,
+        y: 1000,
+        before: 7.99,
+        after: 8.01,
+      },
+      {
+        name: 'TIMER3',
+        timerAddr: TIMER3,
+        treq: TREQ_TIMER3,
+        x: 1,
+        y: 1000,
+        before: 7.99,
+        after: 8.01,
+      },
+      {
+        name: 'TIMER0',
+        timerAddr: TIMER0,
+        treq: TREQ_TIMER0,
+        x: 2,
+        y: 1000,
+        before: 3.99,
+        after: 4.01,
+      },
+      {
+        name: 'TIMER0',
+        timerAddr: TIMER0,
+        treq: TREQ_TIMER0,
+        x: 2,
+        y: 1,
+        before: 0.007,
+        after: 0.009,
+      },
+    ])(
+      '$name (X=$x, Y=$y): clk_sys 125 MHz에서 첫 전송이 $before µs와 $after µs 사이에 일어난다',
+      ({ timerAddr, treq, x, y, before, after }) => {
+        const { clock, remaining } = startPacedTransfer(timerAddr, treq, x, y);
+        clock.advance(before);
+        expect(remaining()).toEqual(2);
+        clock.advance(after - before);
+        expect(remaining()).toEqual(1);
+      },
+    );
+  });
 });
