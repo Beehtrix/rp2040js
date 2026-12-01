@@ -11,8 +11,8 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
+    "@cp949/rp2040js": "workspace:*",
     "minimist": "1.2.8",
-    "rp2040js": "workspace:*",
     "uf2": "2.0.0"
   },
   "devDependencies": {

@@ -16,7 +16,7 @@
     "start": "pnpm --filter @rp2040js/demo start",
     "start:micropython": "pnpm --filter @rp2040js/demo start:micropython",
     "start:circuitpython": "pnpm --filter @rp2040js/demo start:circuitpython",
-    "start:gdbdiff": "pnpm --filter rp2040js start:gdbdiff",
+    "start:gdbdiff": "pnpm --filter @cp949/rp2040js start:gdbdiff",
     "test:micropython-spi": "pnpm --filter @rp2040js/demo test:micropython-spi"
   },
   "devDependencies": {

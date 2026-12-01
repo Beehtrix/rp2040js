@@ -1,5 +1,5 @@
 ---
-'rp2040js': major
+'@cp949/rp2040js': major
 ---
 
 Node.js 22.12.0 미만 지원을 중단한다.

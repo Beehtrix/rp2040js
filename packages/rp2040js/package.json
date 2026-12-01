@@ -1,11 +1,14 @@
 {
-  "name": "rp2040js",
+  "name": "@cp949/rp2040js",
   "version": "1.4.3",
   "description": "Raspberry Pi Pico (RP2040) Emulator",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wokwi/rp2040js.git"
+    "url": "git+https://github.com/cp949/rp2040js.git",
+    "directory": "packages/rp2040js"
   },
+  "homepage": "https://github.com/cp949/rp2040js#readme",
+  "bugs": "https://github.com/cp949/rp2040js/issues",
   "keywords": [
     "rp2040",
     "raspberry pi pico",
@@ -60,5 +63,8 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

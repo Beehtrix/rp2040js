@@ -1,6 +1,6 @@
 import fs from 'fs';
+import { ConsoleLogger, GPIOPinState, LogLevel, Simulator } from '@cp949/rp2040js';
 import minimist from 'minimist';
-import { ConsoleLogger, GPIOPinState, LogLevel, Simulator } from 'rp2040js';
 import { bootromB1 } from '../bootrom.js';
 import { loadMicropythonFlashImage, loadUF2 } from '../load-flash.js';
 

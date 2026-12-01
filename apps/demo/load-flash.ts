@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync } from 'fs';
-import { RP2040 } from 'rp2040js';
+import { RP2040 } from '@cp949/rp2040js';
 import { decodeBlock } from 'uf2';
 
 // 공개 진입점에 없는 값이라 데모에 둔다. RP2040 데이터시트 2.2절 주소 맵에서 XIP 플래시는 0x10000000에서 시작한다.
