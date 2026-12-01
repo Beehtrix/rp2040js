@@ -17,7 +17,13 @@ const INTR_HOST_CONN_DIS = 1 << 0;
 /** 모든 요청에 NAK로 응답하는 최소 장치 */
 function nakDevice(): USBDevice {
   const nak = () => ({ status: 'nak' as const });
-  return { address: 0, handleSetupPacket: nak, handleDataOut: nak, handleDataIn: nak };
+  return {
+    address: 0,
+    handleSetupPacket: nak,
+    handleDataOut: nak,
+    handleDataIn: nak,
+    onReset: () => {},
+  };
 }
 
 function hostWithDevice() {

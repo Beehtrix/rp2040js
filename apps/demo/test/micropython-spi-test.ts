@@ -1,9 +1,8 @@
 import fs from 'fs';
 import minimist from 'minimist';
-import { bootromB1 } from '../demo/bootrom.js';
-import { loadMicropythonFlashImage, loadUF2 } from '../demo/load-flash.js';
-import { GPIOPinState, Simulator } from '../src/index.js';
-import { ConsoleLogger, LogLevel } from '../src/utils/logging.js';
+import { ConsoleLogger, GPIOPinState, LogLevel, Simulator } from 'rp2040js';
+import { bootromB1 } from '../bootrom.js';
+import { loadMicropythonFlashImage, loadUF2 } from '../load-flash.js';
 
 const args = minimist(process.argv.slice(2));
 

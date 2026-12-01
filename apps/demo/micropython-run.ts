@@ -1,9 +1,7 @@
 import fs from 'fs';
 import minimist from 'minimist';
-import { GDBTCPServer } from '../src/gdb/gdb-tcp-server.js';
-import { Simulator } from '../src/simulator.js';
-import { USBCDC } from '../src/usb/cdc.js';
-import { ConsoleLogger, LogLevel } from '../src/utils/logging.js';
+import { ConsoleLogger, LogLevel, Simulator, USBCDC } from 'rp2040js';
+import { GDBTCPServer } from 'rp2040js/gdb-tcp-server';
 import { bootromB1 } from './bootrom.js';
 import { loadCircuitpythonFlashImage, loadMicropythonFlashImage, loadUF2 } from './load-flash.js';
 

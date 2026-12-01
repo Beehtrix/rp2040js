@@ -6,5 +6,5 @@
   "sortImports": {
     "newlinesBetween": false
   },
-  "ignorePatterns": ["**/dist/**", "package-lock.json"]
+  "ignorePatterns": ["**/dist/**", "pnpm-lock.yaml", ".changeset/*.md"]
 }

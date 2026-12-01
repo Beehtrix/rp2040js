@@ -1,4 +1,4 @@
-![](../../actions/workflows/ci-test.yml/badge.svg) ![](../../actions/workflows/ci-micropython.yml/badge.svg) ![](../../actions/workflows/ci-pico-sdk.yml/badge.svg)
+![](../../actions/workflows/ci.yml/badge.svg) ![](../../actions/workflows/ci-micropython.yml/badge.svg) ![](../../actions/workflows/ci-pico-sdk.yml/badge.svg)
 
 # rp2040js
 
@@ -23,17 +23,20 @@ If you want to develop your own application using the Raspberry Pi Pico simulato
 
 ### Native code
 
-You'd need to get `hello_uart.hex` by building it from the [pico-examples repo](https://github.com/raspberrypi/pico-examples/tree/master/uart/hello_uart), then copy it to the rp2040js root directory and run:
+You'd need to get `hello_uart.hex` by building it from the [pico-examples repo](https://github.com/raspberrypi/pico-examples/tree/master/uart/hello_uart), then copy it to the `apps/demo` directory and run:
 
 ```
-npm install
-npm start
+pnpm install
+pnpm build
+pnpm start
 ```
+
+The demo runs from `apps/demo`, so relative paths (default images, `--image`, `littlefs.img`, `fat12.img`) are resolved from that directory. Run `pnpm build` again after changing the library source.
 
 You can also specify the path to the image on the command line and/or load an UF2 image:
 
 ```sh
-npm run start -- --image ./my-pico-project.uf2
+pnpm start --image ./my-pico-project.uf2
 ```
 
 A GDB server will be available on port 3333, and the data written to UART0 will be printed
@@ -41,30 +44,31 @@ to the console.
 
 ### MicroPython code
 
-To run the MicroPython demo, first download [RPI_PICO-20230426-v1.20.0.uf2](https://micropython.org/resources/firmware/RPI_PICO-20230426-v1.20.0.uf2), place it in the rp2040js root directory, then run:
+To run the MicroPython demo, first download [RPI_PICO-20230426-v1.20.0.uf2](https://micropython.org/resources/firmware/RPI_PICO-20230426-v1.20.0.uf2), place it in the `apps/demo` directory, then run:
 
 ```
-npm install
-npm run start:micropython
+pnpm install
+pnpm build
+pnpm start:micropython
 ```
 
 and enjoy the MicroPython REPL! Quit the REPL with Ctrl+X. A different MicroPython UF2 image can be loaded by supplying the `--image` option:
 
 ```
-npm run start:micropython -- --image=my_image.uf2
+pnpm start:micropython --image=my_image.uf2
 ```
 
 A GDB server on port 3333 can be enabled by specifying the `--gdb` flag:
 
 ```
-npm run start:micropython -- --gdb
+pnpm start:micropython --gdb
 ```
 
 For using the MicroPython demo code in tests, the `--expect-text` can come handy: it will look for the given text in the serial output and exit with code 0 if found, or 1 if not found. You can find an example in [the MicroPython CI test](./.github/workflows/ci-micropython.yml).
 
 #### Filesystem support
 
-With MicroPython, you can use the filesystem on the Pico. This becomes useful as more than one script file is used in your code. Just put a [LittleFS](https://github.com/littlefs-project/littlefs) formatted filesystem image called `littlefs.img` into the rp2040js root directory, and your `main.py` will be automatically started from there.
+With MicroPython, you can use the filesystem on the Pico. This becomes useful as more than one script file is used in your code. Just put a [LittleFS](https://github.com/littlefs-project/littlefs) formatted filesystem image called `littlefs.img` into the `apps/demo` directory, and your `main.py` will be automatically started from there.
 
 A simple way to create a suitable LittleFS image containing your script files is outlined in [create_littlefs_image.py](https://github.com/tomods/GrinderController/blob/358ad3e0f795d8cc0bdf4f21bb35f806871d433f/tools/create_littlefs_image.py).
 So, using [littlefs-python](https://pypi.org/project/littlefs-python/), you can do the following:
@@ -72,7 +76,7 @@ So, using [littlefs-python](https://pypi.org/project/littlefs-python/), you can 
 ```python
 from littlefs import LittleFS
 files = ['your.py', 'files.py', 'here.py', 'main.py']
-output_image = 'output/littlefs.img'  # symlinked/copied to rp2040js root directory
+output_image = 'output/littlefs.img'  # symlinked/copied to apps/demo
 lfs = LittleFS(block_size=4096, block_count=352, prog_size=256)
 for filename in files:
     with open(filename, 'rb') as src_file, lfs.open(filename, 'w') as lfs_file:
@@ -87,11 +91,12 @@ Currently, the filesystem is not writeable, as the SSI peripheral required for f
 
 ### CircuitPython code
 
-To run the CircuitPython demo, you can follow the directions above for MicroPython, except download [adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2](https://adafruit-circuit-python.s3.amazonaws.com/bin/raspberry_pi_pico/en_US/adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2) instead of the MicroPython UF2 file. Place it in the rp2040js root directory, then run:
+To run the CircuitPython demo, you can follow the directions above for MicroPython, except download [adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2](https://adafruit-circuit-python.s3.amazonaws.com/bin/raspberry_pi_pico/en_US/adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2) instead of the MicroPython UF2 file. Place it in the `apps/demo` directory, then run:
 
 ```
-npm install
-npm run start:circuitpython
+pnpm install
+pnpm build
+pnpm start:circuitpython
 ```
 
 and start the CircuitPython REPL! The rest of the experience is the same as the MicroPython demo (Ctrl+X to exit, using the `--image` and

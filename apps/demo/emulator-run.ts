@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import minimist from 'minimist';
-import { GDBTCPServer } from '../src/gdb/gdb-tcp-server.js';
-import { Simulator } from '../src/simulator.js';
+import { Simulator } from 'rp2040js';
+import { GDBTCPServer } from 'rp2040js/gdb-tcp-server';
 import { bootromB1 } from './bootrom.js';
 import { loadHex } from './intelhex.js';
 import { loadUF2 } from './load-flash.js';

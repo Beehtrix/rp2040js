@@ -1,0 +1,24 @@
+{
+  "name": "@rp2040js/demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx emulator-run.ts",
+    "start:micropython": "tsx micropython-run.ts",
+    "start:circuitpython": "tsx micropython-run.ts --circuitpython",
+    "test:micropython-spi": "tsx test/micropython-spi-test.ts",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "minimist": "^1.2.7",
+    "rp2040js": "workspace:*",
+    "uf2": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/minimist": "^1.2.2",
+    "@types/node": "^20",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

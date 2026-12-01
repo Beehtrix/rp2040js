@@ -1,7 +1,9 @@
 import { closeSync, openSync, readSync } from 'fs';
+import { RP2040 } from 'rp2040js';
 import { decodeBlock } from 'uf2';
-import { RP2040 } from '../src/index.js';
-import { FLASH_START_ADDRESS } from '../src/rp2040.js';
+
+// 공개 진입점에 없는 값이라 데모에 둔다. RP2040 데이터시트 2.2절 주소 맵에서 XIP 플래시는 0x10000000에서 시작한다.
+const FLASH_START_ADDRESS = 0x10000000;
 
 const MICROPYTHON_FS_FLASH_START = 0xa0000;
 const MICROPYTHON_FS_BLOCKSIZE = 4096;

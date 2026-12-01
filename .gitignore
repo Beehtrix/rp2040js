@@ -1,6 +1,16 @@
+_tmp/
+_works/
+
 node_modules
 dist
+*.log
 *.hex
 *.elf
 *.uf2
 *.img
+
+.turbo/
+.pnpm-store/
+coverage/
+*.tsbuildinfo
+.worktrees/

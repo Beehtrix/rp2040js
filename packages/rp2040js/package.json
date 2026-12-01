@@ -1,0 +1,64 @@
+{
+  "name": "rp2040js",
+  "version": "1.4.3",
+  "description": "Raspberry Pi Pico (RP2040) Emulator",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wokwi/rp2040js.git"
+  },
+  "keywords": [
+    "rp2040",
+    "raspberry pi pico",
+    "emulator"
+  ],
+  "files": [
+    "dist"
+  ],
+  "author": "Uri Shaked <uri@wokwi.com>",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "typings": "./dist/cjs/index.d.ts",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./gdb-tcp-server": {
+      "import": {
+        "types": "./dist/esm/gdb/gdb-tcp-server.d.ts",
+        "default": "./dist/esm/gdb/gdb-tcp-server.js"
+      },
+      "require": {
+        "types": "./dist/cjs/gdb/gdb-tcp-server.d.ts",
+        "default": "./dist/cjs/gdb/gdb-tcp-server.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rimraf dist && tsc && tsc -p tsconfig.cjs.json && node build-scripts/dist-package-json",
+    "check-types": "tsc --noEmit -p tsconfig.spec.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "rimraf dist",
+    "start:gdbdiff": "tsx debug/gdbdiff.ts",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "rimraf": "^5.0.5",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.9"
+  }
+}
