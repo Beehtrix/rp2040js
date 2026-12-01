@@ -51,6 +51,16 @@ WINDOWS.fill(WINDOW_SIO, 0xd0, 0xe0);
 WINDOWS[0xe0] = WINDOW_PPB;
 
 /**
+ * 워드 접근만 받는 범위(0xd0000000~0xefffffff)인지 본다.
+ * 데이터시트 §2.4.3.4: "The processor supports only word size accesses in the range
+ * 0xd0000000 - 0xefffffff." §2.4.4.1은 PPB의 하프워드·바이트 접근을 Unpredictable로 둔다.
+ */
+function isWordOnly(address: number) {
+  const top = address >>> 28;
+  return top === 0xd || top === 0xe;
+}
+
+/**
  * 비스트라이프 미러 주소를 sram 배열 오프셋으로 바꾼다.
  * sram 배열은 0x20000000 기준 스트라이프 순서이고, 뱅크 b의 워드 w는
  * 시스템 워드 w*4+b에 해당한다(데이터시트 표 154).
@@ -241,6 +251,7 @@ export class RPBus {
   /**
    * SRAM은 그 주소부터 2바이트를 쓴다.
    * 그 다음 peripherals 맵의 주변장치에는 하프워드를 32비트로 복제해 쓴다(데이터시트 §2.1.4).
+   * 0xd0000000~0xefffffff(SIO·PPB)는 경고 후 무시한다.
    * 다른 창은 워드를 읽고 바꿔 다시 쓴다. 워드 경계에 걸치면 바이트 둘로 나눠 쓴다.
    */
   writeUint16(address: number, value: number) {
@@ -261,6 +272,10 @@ export class RPBus {
       );
       return;
     }
+    if (isWordOnly(address)) {
+      this.warnNarrowWrite(16, address);
+      return;
+    }
     if (offset === 3) {
       this.writeUint8(address, value & 0xff);
       this.writeUint8(address + 1, (value >> 8) & 0xff);
@@ -275,6 +290,7 @@ export class RPBus {
   /**
    * SRAM은 바이트 배열에 쓴다.
    * 그 다음 peripherals 맵의 주변장치에는 바이트를 32비트로 복제해 쓴다(데이터시트 §2.1.4).
+   * 0xd0000000~0xefffffff(SIO·PPB)는 경고 후 무시한다.
    * 다른 창은 워드를 읽고 바꿔 다시 쓴다.
    */
   writeUint8(address: number, value: number) {
@@ -296,9 +312,21 @@ export class RPBus {
       );
       return;
     }
+    if (isWordOnly(address)) {
+      this.warnNarrowWrite(8, address);
+      return;
+    }
     const originalValue = this.readUint32(alignedAddress);
     const newValue = new Uint32Array([originalValue]);
     new DataView(newValue.buffer).setUint8(offset, value);
     this.writeUint32(alignedAddress, newValue[0]);
+  }
+
+  /** SIO·PPB 범위의 8·16비트 쓰기를 무시하며 남기는 경고 */
+  private warnNarrowWrite(width: 8 | 16, address: number) {
+    this.rp2040.logger.warn(
+      LOG_NAME,
+      `Ignored ${width}-bit write to ${(address >>> 0).toString(16)}: only 32-bit accesses are supported in d0000000-efffffff`,
+    );
   }
 }

@@ -74,14 +74,20 @@ afterEach(() => {
  * - `store`: 쓴 바이트만 바뀐다.
  * - `replicate`: 좁은 값을 32비트로 복제해 워드 전체를 쓴다.
  * - `ignore`: 워드가 바뀌지 않는다.
+ * - `wordOnly`: 32비트 쓰기만 워드를 바꾸고 8·16비트 쓰기는 경고 후 무시한다.
  */
-type WriteKind = 'store' | 'replicate' | 'ignore';
+type WriteKind = 'store' | 'replicate' | 'ignore' | 'wordOnly';
 
-/** 쓰기 종류별 테스트 제목 */
-const WRITE_LABELS: Record<WriteKind, string> = {
-  store: '쓴 바이트만 바꾼다',
-  replicate: '값을 32비트로 복제해 워드 전체를 쓴다',
-  ignore: '워드를 바꾸지 않는다',
+/** 쓰기 종류별로 32비트, 16비트(+2), 8비트(+1) 쓰기의 테스트 제목 */
+const WRITE_LABELS: Record<WriteKind, [string, string, string]> = {
+  store: ['쓴 바이트만 바꾼다', '쓴 바이트만 바꾼다', '쓴 바이트만 바꾼다'],
+  replicate: [
+    '값을 32비트로 복제해 워드 전체를 쓴다',
+    '값을 32비트로 복제해 워드 전체를 쓴다',
+    '값을 32비트로 복제해 워드 전체를 쓴다',
+  ],
+  ignore: ['워드를 바꾸지 않는다', '워드를 바꾸지 않는다', '워드를 바꾸지 않는다'],
+  wordOnly: ['워드를 바꾼다', '무시된다', '무시된다'],
 };
 
 /** 쓰기 종류별로 32비트, 16비트(+2), 8비트(+1) 쓰기 뒤의 워드 */
@@ -89,7 +95,16 @@ const WRITE_RESULTS: Record<WriteKind, [number, number, number]> = {
   store: [VALUE32, 0x1a2b2211, 0x34333c11],
   replicate: [VALUE32, 0x1a2b1a2b, 0x3c3c3c3c],
   ignore: [WORD, WORD, WORD],
+  wordOnly: [VALUE32, WORD, WORD],
 };
+
+/** SIO·PPB 범위의 8·16비트 쓰기를 무시할 때 남는 경고 */
+function narrowWriteWarning(width: 8 | 16, address: number) {
+  return [
+    'RP2040',
+    `Ignored ${width}-bit write to ${address.toString(16)}: only 32-bit accesses are supported in d0000000-efffffff`,
+  ];
+}
 
 /** 정렬 접근 표의 행. 정렬한 워드 하나를 여러 폭으로 읽고 쓴다. */
 interface WindowCase {
@@ -190,7 +205,7 @@ const windowCases: WindowCase[] = [
     address: 0xd0000010,
     fill: (rp2040) => (rp2040.sio.gpioValue = WORD),
     peek: (rp2040) => rp2040.sio.gpioValue,
-    write: 'store',
+    write: 'wordOnly',
     writeWarning: false,
   },
   {
@@ -198,7 +213,7 @@ const windowCases: WindowCase[] = [
     address: 0xe000ed08,
     fill: (rp2040) => (rp2040.core.VTOR = WORD),
     peek: (rp2040) => rp2040.core.VTOR,
-    write: 'store',
+    write: 'wordOnly',
     writeWarning: false,
   },
   {
@@ -238,7 +253,7 @@ describe('주소 창별 정렬 접근', () => {
   describe.each(windowCases)('$name', (windowCase) => {
     const { address, fill, peek, write, writeWarning } = windowCase;
     const [after32, after16, after8] = WRITE_RESULTS[write];
-    const label = WRITE_LABELS[write];
+    const [label32, label16, label8] = WRITE_LABELS[write];
 
     function prepare() {
       const rp2040 = createRP2040();
@@ -258,35 +273,41 @@ describe('주소 창별 정렬 접근', () => {
       expect(console.warn).not.toHaveBeenCalled();
     });
 
-    it(`32비트 쓰기는 ${label}`, () => {
+    it(`32비트 쓰기는 ${label32}`, () => {
       const rp2040 = prepare();
       rp2040.writeUint32(address, VALUE32);
       expect(peek(rp2040)).toEqual(after32);
     });
 
-    it(`+2 주소 16비트 쓰기는 ${label}`, () => {
+    it(`+2 주소 16비트 쓰기는 ${label16}`, () => {
       const rp2040 = prepare();
       rp2040.writeUint16(address + 2, VALUE16);
       expect(peek(rp2040)).toEqual(after16);
     });
 
-    it(`+1 주소 8비트 쓰기는 ${label}`, () => {
+    it(`+1 주소 8비트 쓰기는 ${label8}`, () => {
       const rp2040 = prepare();
       rp2040.writeUint8(address + 1, VALUE8);
       expect(peek(rp2040)).toEqual(after8);
     });
 
-    it(`쓰기 경고는 ${writeWarning ? '정렬한 주소로 남는다' : '없다'}`, () => {
+    const warningLabel = writeWarning
+      ? '정렬한 주소로 남는다'
+      : write === 'wordOnly'
+        ? '8·16비트 쓰기에만 남는다'
+        : '없다';
+    it(`쓰기 경고는 ${warningLabel}`, () => {
       const rp2040 = prepare();
       rp2040.writeUint32(address, VALUE32);
       rp2040.writeUint16(address + 2, VALUE16);
       rp2040.writeUint8(address + 1, VALUE8);
-      const message = `Write to undefined address: ${address.toString(16)}`;
+      const message = ['RP2040', `Write to undefined address: ${address.toString(16)}`];
       if (writeWarning) {
+        expect(vi.mocked(rp2040.logger.warn).mock.calls).toEqual([message, message, message]);
+      } else if (write === 'wordOnly') {
         expect(vi.mocked(rp2040.logger.warn).mock.calls).toEqual([
-          ['RP2040', message],
-          ['RP2040', message],
-          ['RP2040', message],
+          narrowWriteWarning(16, address + 2),
+          narrowWriteWarning(8, address + 1),
         ]);
       } else {
         expect(rp2040.logger.warn).not.toHaveBeenCalled();
@@ -645,7 +666,8 @@ describe('16비트 홀수 주소 접근', () => {
   });
 });
 
-// 좁은 접근의 부작용. 주변장치·SIO·DPRAM은 좁은 접근도 32비트 접근으로 바뀐다.
+// 좁은 접근의 부작용. 주변장치·SIO·DPRAM의 좁은 읽기와 주변장치·DPRAM의 좁은 쓰기는 32비트 접근으로 바뀐다.
+// SIO·PPB의 좁은 쓰기는 레지스터에 닿지 않는다.
 describe('좁은 접근의 부작용', () => {
   it('주변장치 8·16비트 읽기는 정렬한 offset으로 32비트를 읽는다', () => {
     const rp2040 = createRP2040();
@@ -690,47 +712,91 @@ describe('좁은 접근의 부작용', () => {
     ]);
   });
 
+  // 데이터시트 §2.4.3.4: 0xd0000000~0xefffffff는 워드 접근만 지원한다.
+  // 읽기-수정-쓰기로 SPINLOCK0를 읽으면 잠금을 잡는 부작용이 생긴다.
   it.each([
-    ['8비트', (rp2040: RP2040) => rp2040.writeUint8(0xd0000100, 0)],
-    ['16비트', (rp2040: RP2040) => rp2040.writeUint16(0xd0000100, 0)],
-  ])('SIO %s 쓰기는 SPINLOCK0를 읽은 뒤 32비트로 써서 잠금을 푼다', (_, write) => {
+    [8, (rp2040: RP2040) => rp2040.writeUint8(0xd0000100, 0)],
+    [16, (rp2040: RP2040) => rp2040.writeUint16(0xd0000100, 0)],
+  ] as const)('SIO %i비트 쓰기는 SPINLOCK0를 읽거나 쓰지 않고 경고한다', (width, write) => {
     const rp2040 = createRP2040();
     expect(rp2040.readUint32(0xd0000100)).toEqual(1);
     const sioRead = vi.spyOn(rp2040.sio, 'readUint32');
     const sioWrite = vi.spyOn(rp2040.sio, 'writeUint32');
     write(rp2040);
-    expect(sioRead.mock.calls).toEqual([[0x100]]);
-    expect(sioWrite.mock.calls).toEqual([[0x100, 0]]);
-    expect(rp2040.sio.spinLock).toEqual(0);
+    expect(sioRead).not.toHaveBeenCalled();
+    expect(sioWrite).not.toHaveBeenCalled();
+    expect(rp2040.sio.spinLock).toEqual(1);
+    expect(busWarnings(rp2040)).toEqual([narrowWriteWarning(width, 0xd0000100)]);
+  });
+
+  // 데이터시트 §2.4.4.1: PPB의 하프워드·바이트 접근은 Unpredictable이다.
+  it('PPB 8·16비트 쓰기는 레지스터를 읽거나 쓰지 않고 경고한다', () => {
+    const rp2040 = createRP2040();
+    const ppbRead = vi.spyOn(rp2040.ppb, 'readUint32');
+    const ppbWrite = vi.spyOn(rp2040.ppb, 'writeUint32');
+    rp2040.writeUint8(0xe000ed09, VALUE8);
+    rp2040.writeUint16(0xe000ed0a, VALUE16);
+    expect(ppbRead).not.toHaveBeenCalled();
+    expect(ppbWrite).not.toHaveBeenCalled();
+    expect(busWarnings(rp2040)).toEqual([
+      narrowWriteWarning(8, 0xe000ed09),
+      narrowWriteWarning(16, 0xe000ed0a),
+    ]);
+  });
+
+  it.each([
+    { name: 'SIO 앞', address: 0xcffffffc },
+    { name: 'PPB 범위 뒤', address: 0xf0000000 },
+  ])('$name 주소의 8비트 쓰기는 미매핑 읽기-수정-쓰기 경고를 남긴다', ({ address }) => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint8(address, VALUE8);
+    expect(busWarnings(rp2040)).toEqual([
+      ['RP2040', `Read from invalid memory address: ${address.toString(16)}`],
+      ['RP2040', `Write to undefined address: ${address.toString(16)}`],
+    ]);
+  });
+
+  it('PPB 창 밖의 0xe0 주소 8비트 쓰기도 경고 후 무시한다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint8(0xe0000000, VALUE8);
+    expect(busWarnings(rp2040)).toEqual([narrowWriteWarning(8, 0xe0000000)]);
   });
 });
 
 // 호출자는 부호 있는 32비트 정수로 주소를 넘길 수 있다. 같은 부호 없는 주소로 접근해야 한다.
 // CPU의 레지스터 오프셋 LDR·STR은 두 레지스터의 합을 넘기므로 2^32 이상 주소도 온다.
 describe('부호 있는 주소와 2^32 이상 주소', () => {
-  it('0xd0000010 | 0으로 SIO GPIO_OUT을 읽고 쓴다', () => {
+  it('0xd0000010 | 0으로 SIO GPIO_OUT을 읽고 쓰고, 8·16비트 쓰기는 부호 없는 주소로 경고한다', () => {
     const rp2040 = createRP2040();
     const address = 0xd0000010 | 0;
     rp2040.writeUint32(address, WORD);
     expect(rp2040.readUint32(address)).toEqual(WORD);
     expect(rp2040.readUint16(address + 2)).toEqual(0x3433);
     expect(rp2040.readUint8(address + 1)).toEqual(0x22);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
     rp2040.writeUint16(address + 2, VALUE16);
     rp2040.writeUint8(address + 1, VALUE8);
-    expect(rp2040.sio.gpioValue).toEqual(0x1a2b3c11);
-    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    expect(rp2040.sio.gpioValue).toEqual(WORD);
+    expect(busWarnings(rp2040)).toEqual([
+      narrowWriteWarning(16, 0xd0000012),
+      narrowWriteWarning(8, 0xd0000011),
+    ]);
   });
 
-  it('0xe000ed08 | 0으로 PPB VTOR을 8·16비트로 읽고 쓴다', () => {
+  it('0xe000ed08 | 0으로 PPB VTOR을 8·16비트로 읽고, 8·16비트 쓰기는 부호 없는 주소로 경고한다', () => {
     const rp2040 = createRP2040();
     const address = 0xe000ed08 | 0;
     rp2040.core.VTOR = WORD;
     expect(rp2040.readUint16(address + 2)).toEqual(0x3433);
     expect(rp2040.readUint8(address + 1)).toEqual(0x22);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
     rp2040.writeUint16(address + 2, VALUE16);
     rp2040.writeUint8(address + 1, VALUE8);
-    expect(rp2040.core.VTOR).toEqual(0x1a2b3c11);
-    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    expect(rp2040.core.VTOR).toEqual(WORD);
+    expect(busWarnings(rp2040)).toEqual([
+      narrowWriteWarning(16, 0xe000ed0a),
+      narrowWriteWarning(8, 0xe000ed09),
+    ]);
   });
 
   // 정렬한 2^32 이상 주소는 2^32로 나눈 나머지 주소와 같게 접근한다.
