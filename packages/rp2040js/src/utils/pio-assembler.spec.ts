@@ -35,11 +35,11 @@ describe('pio-assembler', () => {
     expect(pioOUT(PIO_DEST_Y, 30)).toEqual(0x605e);
   });
 
-  it('should correctly encode an `push iffull block` pio instruction', () => {
+  it('`push iffull block` 명령을 인코딩한다', () => {
     expect(pioPUSH(true, true, 12)).toEqual(0x8c60);
   });
 
-  it('should correctly encode an `pull ifempty noblock` pio instruction', () => {
+  it('`pull ifempty noblock` 명령을 인코딩한다', () => {
     expect(pioPULL(true, false)).toEqual(0x80c0);
   });
 

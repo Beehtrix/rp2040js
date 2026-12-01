@@ -606,6 +606,10 @@ describe('PIO', () => {
 
     // 빈 TX FIFO에서 blocking PULL을 실행한다. block 인자 true가 Blk 비트다(§3.4.7.1).
     await cpu.writeUint32(SM0_INSTR, pioPULL(false, true));
+    // 멈춤을 확인해 이 테스트가 blocking PULL 경로를 지나는지 고정한다
+    expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+      EXECCTRL_EXEC_STALLED,
+    );
 
     // Check that the TXSTALL flag is set
     expect((await cpu.readUint32(FDEBUG)) & (FDEBUG_TXSTALL << 0)).toEqual(FDEBUG_TXSTALL << 0);
@@ -618,6 +622,9 @@ describe('PIO', () => {
 
     // Push something to TX FIFO to unstall it
     await cpu.writeUint32(TXF0, 42);
+    // 멈췄던 PULL이 42를 꺼내 TX FIFO가 다시 비고 멈춤이 풀린다
+    expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+    expect(await cpu.readUint32(FLEVEL)).toEqual(0 << TX0_SHIFT);
 
     // Now try clearing the flag again
     await cpu.writeUint32(FDEBUG, FDEBUG_TXSTALL << 0);
