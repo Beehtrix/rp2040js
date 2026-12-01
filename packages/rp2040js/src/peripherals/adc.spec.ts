@@ -186,22 +186,24 @@ describe('RPADC: clk_adc와 다중 변환 간격', () => {
   );
 });
 
+/** 기본 clk_adc 48 MHz에서 DIV INT `div`로 다중 변환을 켜고 onADCRead 호출 시각(µs)을 기록한다. */
+function startMultiShot(div = 959) {
+  const clock = new MockClock();
+  const rp2040 = new RP2040(clock);
+  const starts: number[] = [];
+  const onADCRead = rp2040.adc.onADCRead;
+  rp2040.adc.onADCRead = (channel) => {
+    starts.push(clock.micros);
+    onADCRead(channel);
+  };
+  rp2040.writeUint32(DIV, div << 8);
+  rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+  return { clock, rp2040, starts };
+}
+
 describe('RPADC: 다중 변환 알람과 진행 중 변환', () => {
   // 데이터시트 §4.9.2.2: 변환 중에 온 트리거는 무시한다.
   // 기본 clk_adc 48 MHz·DIV INT 959는 20 µs 간격이다. 첫 변환이 2 µs에 끝나면 다음 시작 알람은 20 µs다.
-  function startMultiShot() {
-    const clock = new MockClock();
-    const rp2040 = new RP2040(clock);
-    const starts: number[] = [];
-    const onADCRead = rp2040.adc.onADCRead;
-    rp2040.adc.onADCRead = (channel) => {
-      starts.push(clock.micros);
-      onADCRead(channel);
-    };
-    rp2040.writeUint32(DIV, 959 << 8);
-    rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
-    return { clock, rp2040, starts };
-  }
 
   it.each([
     {
@@ -215,12 +217,12 @@ describe('RPADC: 다중 변환 알람과 진행 중 변환', () => {
       },
     },
     {
-      // 20 µs 알람이 변환 중에 발화해도 무시하는지 본다. START_MANY가 켜진 채로 CS를 다시 쓰면
-      // 지금 구현은 바로 변환을 시작한다. 하드웨어의 START_MANY는 레벨 비트라 이 쓰기로 시작하지 않는다.
-      state: 'START_MANY가 켜진 채로 CS를 다시 써서',
+      // 20 µs 알람이 변환 중에 발화해도 무시하는지 본다. CS 쓰기로는 알람 대기 중에 변환을 시작할 수 없어
+      // 공개 메서드로 시작한다.
+      state: 'startADCRead()를 불러',
       restart: (rp2040: RP2040, clock: MockClock) => {
         clock.advance(19);
-        rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+        rp2040.adc.startADCRead();
       },
     },
   ])(
@@ -246,5 +248,59 @@ describe('RPADC: 다중 변환 알람과 진행 중 변환', () => {
     rp2040.writeUint32(CS, CS_START_MANY);
     clock.advance(20);
     expect(starts).toEqual([0]);
+  });
+});
+
+describe('RPADC: CS 제어 비트와 다중 변환', () => {
+  // 데이터시트 §4.9.6 표 589: START_MANY는 "Continuously perform conversions whilst this bit is 1"이다.
+  // START_ONCE는 "Ignored if start_many is asserted"다. EN은 "Power on ADC and enable its clock"이다.
+
+  it.each([
+    // DIV INT 959는 20 µs 간격이다. 첫 변환이 2 µs에 끝나고 다음 시작 알람은 20 µs다.
+    { state: '다음 변환을 기다리는 중(DIV INT 959)', div: 959, offAt: 5, periodUs: 20 },
+    { state: '변환 중(DIV INT 959)', div: 959, offAt: 1, periodUs: 20 },
+    // DIV 0은 변환이 끝나자마자 다음 변환을 시작하는 경로다.
+    { state: '변환 중(DIV 0)', div: 0, offAt: 1, periodUs: SAMPLE_US },
+  ])(
+    '$state EN을 끄면 다중 변환이 멈추고, 다시 켜면 그 시점부터 다중 변환을 이어간다',
+    ({ div, offAt, periodUs }) => {
+      const { clock, rp2040, starts } = startMultiShot(div);
+      clock.advance(offAt);
+      rp2040.writeUint32(CS, CS_START_MANY);
+      clock.advance(30 - offAt);
+      expect(starts).toEqual([0]);
+      // EN을 켜면 바로 변환을 시작한다고 본다.
+      // 데이터시트 §4.9.2는 EN 뒤 짧은 power-up을 거쳐 READY가 켜진다고 쓰지만 주기 수는 없다.
+      rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+      clock.advance(periodUs + 0.01);
+      expect(starts).toEqual([0, 30, expect.closeTo(30 + periodUs, 6)]);
+    },
+  );
+
+  it.each([
+    {
+      state: 'AINSEL만 바꿔 CS를 다시 써도',
+      value: CS_START_MANY | CS_EN | (1 << CS_AINSEL_SHIFT),
+    },
+    { state: 'START_ONE을 써도', value: CS_START_MANY | CS_EN | CS_START_ONE },
+  ])('START_MANY가 켜진 상태에서 $state 변환을 더 시작하지 않는다', ({ value }) => {
+    const { clock, rp2040, starts } = startMultiShot();
+    clock.advance(5);
+    rp2040.writeUint32(CS, value);
+    clock.advance(15.01);
+    expect(starts).toEqual([0, 20]);
+  });
+
+  it('onADCRead가 completeADCRead()를 바로 불러도 DIV 0 다중 변환이 96 clk_adc 주기마다 이어진다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const starts: number[] = [];
+    rp2040.adc.onADCRead = () => {
+      starts.push(clock.micros);
+      rp2040.adc.completeADCRead(0, false);
+    };
+    rp2040.writeUint32(CS, CS_START_MANY | CS_EN);
+    clock.advance(SAMPLE_US * 2.5);
+    expect(starts).toEqual([0, SAMPLE_US, SAMPLE_US * 2]);
   });
 });

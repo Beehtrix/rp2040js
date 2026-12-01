@@ -127,6 +127,9 @@ export class RPADC extends BasePeripheral implements Peripheral {
   /** For scheduling multi-shot ADC capture */
   multiShotAlarm;
 
+  /** onADCRead를 부르는 중이면 true다. 그 안에서 completeADCRead()가 불리면 동기 완료다. */
+  private inOnADCRead = false;
+
   get temperatueEnable() {
     return this.cs & CS_TS_EN;
   }
@@ -152,6 +155,14 @@ export class RPADC extends BasePeripheral implements Peripheral {
     return (this.intRaw & this.intEnable) | this.intForce;
   }
 
+  /**
+   * 다중 변환이 동작하는 조건이다. EN과 START_MANY가 모두 켜져 있어야 한다.
+   * 데이터시트 §4.9.6 표 589의 EN은 "Power on ADC and enable its clock"이다. EN을 끄면 다중 변환도 멈춘다고 본다.
+   */
+  private get multiShotEnabled() {
+    return !!(this.cs & CS_EN && this.cs & CS_START_MANY);
+  }
+
   private get activeChannel() {
     return (this.cs >> CS_AINSEL_SHIFT) & CS_AINSEL_MASK;
   }
@@ -168,7 +179,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
     );
     this.multiShotAlarm = this.rp2040.clock.createAlarm(() => {
       // 데이터시트 §4.9.2.2: 변환 중에 온 트리거는 무시한다
-      if (this.cs & CS_START_MANY && !this.busy) {
+      if (this.multiShotEnabled && !this.busy) {
         this.startADCRead();
       }
     });
@@ -180,7 +191,12 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
   startADCRead() {
     this.busy = true;
-    this.onADCRead(this.activeChannel);
+    this.inOnADCRead = true;
+    try {
+      this.onADCRead(this.activeChannel);
+    } finally {
+      this.inOnADCRead = false;
+    }
   }
 
   private updateDMA() {
@@ -232,7 +248,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
     }
 
     // Multi-shot conversions
-    if (this.cs & CS_START_MANY) {
+    if (this.multiShotEnabled) {
       // 데이터시트 §4.9.2.2: divider 주기마다 트리거가 오고, 변환(96주기) 중 트리거는 무시된다.
       // 그래서 변환 시작 간격은 ceil(96 / divider) × divider 주기다. 이번 변환의 96주기를 빼고 예약한다.
       // 변환이 끝나는 96주기째에 온 트리거는 받는다고 가정한다. 데이터시트에 경계 규칙이 없다.
@@ -241,9 +257,13 @@ export class RPADC extends BasePeripheral implements Peripheral {
       // clk_adc는 예약할 때 읽는다. 바뀐 값은 다음 간격부터 반영된다.
       const { divider } = this;
       const waitCycles = Math.ceil(CONVERSION_CYCLES / divider) * divider - CONVERSION_CYCLES;
+      const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
       if (waitCycles > 0) {
-        const clockMHZ = this.rp2040.clocks.frequency('adc') / 1e6;
         this.multiShotAlarm.schedule((waitCycles / clockMHZ) * 1000);
+      } else if (this.inOnADCRead) {
+        // onADCRead 안에서 바로 완료했다. 여기서 다시 시작하면 재귀가 끝나지 않는다.
+        // waitCycles가 0이면 시작 간격은 96주기다. 완료 시각이 시작 시각과 같으므로 96주기 뒤로 예약한다.
+        this.multiShotAlarm.schedule((CONVERSION_CYCLES / clockMHZ) * 1000);
       } else {
         this.startADCRead();
       }
@@ -288,17 +308,23 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
   writeUint32(offset: number, value: number) {
     switch (offset) {
-      case CS:
+      case CS: {
+        const wasMultiShot = this.multiShotEnabled;
         this.cs &= ~(value & CS_ERR_STICKY); // Write-clear bits
         this.cs = (this.cs & ~CS_WRITE_MASK) | (value & CS_WRITE_MASK);
-        if (!(value & CS_START_MANY)) {
-          // START_MANY를 끄면 예약한 다음 변환을 취소한다. EN과 함께 다시 켜면 아래에서 바로 변환을 시작한다.
+        const multiShot = this.multiShotEnabled;
+        if (!multiShot) {
+          // EN이나 START_MANY를 끄면 예약한 다음 변환을 취소한다.
           this.multiShotAlarm.cancel();
         }
-        if (value & CS_EN && !this.busy && (value & CS_START_ONE || value & CS_START_MANY)) {
+        // 다중 변환은 조건이 꺼짐에서 켜짐으로 바뀔 때만 시작한다. START_MANY는 레벨 비트다(§4.9.6 표 589).
+        // START_ONE은 다중 변환 조건이 켜져 있으면 무시한다. 표 589: "Ignored if start_many is asserted".
+        const start = multiShot ? !wasMultiShot : value & CS_EN && value & CS_START_ONE;
+        if (start && !this.busy) {
           this.startADCRead();
         }
         break;
+      }
       case FCS:
         this.fcs &= ~(value & (FCS_OVER | FCS_UNDER)); // Write-clear bits
         this.fcs = (this.fcs & ~FCS_WRITE_MASK) | (value & FCS_WRITE_MASK);
