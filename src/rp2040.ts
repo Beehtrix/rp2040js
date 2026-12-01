@@ -206,7 +206,7 @@ export class RP2040 {
   };
 
   // Debugging
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  // oxlint-disable-next-line eslint/no-unused-vars
   public onBreak = (code: number) => {
     // TODO: raise HardFault exception
     // console.error('Breakpoint!', code);

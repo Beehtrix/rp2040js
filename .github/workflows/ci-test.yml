@@ -14,9 +14,9 @@ jobs:
           node-version: '24'
       - name: Install packages
         run: npm ci
-      - name: Prettier
+      - name: Format check (Oxfmt)
         run: npm run format:check
-      - name: Lint
+      - name: Lint (Oxlint)
         run: npm run lint
       - name: Test code
         run: npm test

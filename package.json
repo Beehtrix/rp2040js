@@ -49,8 +49,10 @@
     "build": "rimraf dist && tsc && tsc -p tsconfig.cjs.json && node build-scripts/dist-package-json",
     "prepublish": "npm run build",
     "prepare": "husky install",
-    "format:check": "prettier --check **/*.{ts,js} !**/dist/** !**/node_modules/**",
-    "lint": "eslint . --ext .ts",
+    "lint": "oxlint src demo debug test test-utils build-scripts",
+    "lint:fix": "oxlint --fix src demo debug test test-utils build-scripts",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
     "start": "tsx demo/emulator-run.ts",
     "start:micropython": "tsx demo/micropython-run.ts",
     "start:circuitpython": "tsx demo/micropython-run.ts --circuitpython",
@@ -62,14 +64,11 @@
   "devDependencies": {
     "@types/minimist": "^1.2.2",
     "@types/node": "^20",
-    "@typescript-eslint/eslint-plugin": "^6.7.3",
-    "@typescript-eslint/parser": "^6.7.3",
-    "eslint": "^8.50.0",
     "husky": "^8.0.3",
     "lint-staged": "^15.4.3",
     "minimist": "^1.2.7",
-    "prettier": "^3.0.3",
-    "prettier-plugin-organize-imports": "^4.3.0",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
     "rimraf": "^5.0.5",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",
@@ -77,12 +76,10 @@
     "vitest": "^4.1.9"
   },
   "lint-staged": {
-    "**/*.ts": [
-      "eslint --fix",
-      "prettier --write"
+    "{src,demo,debug,test,test-utils,build-scripts}/**/*.{ts,js}": [
+      "oxlint --fix",
+      "oxfmt"
     ],
-    "**/*.js": [
-      "prettier --write"
-    ]
+    "**/*.{json,md,yml,yaml}": "oxfmt --no-error-on-unmatched-pattern"
   }
 }

@@ -1,7 +1,7 @@
 import { MAX_HARDWARE_IRQ } from './irq.js';
 import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
-/* eslint-disable @typescript-eslint/no-unused-vars */
+/* oxlint-disable eslint/no-unused-vars */
 const EXC_RESET = 1;
 const EXC_NMI = 2;
 const EXC_HARDFAULT = 3;
@@ -21,7 +21,7 @@ export const SYSM_PSP = 9;
 export const SYSM_PRIMASK = 16;
 export const SYSM_CONTROL = 20;
 
-/* eslint-enable @typescript-eslint/no-unused-vars */
+/* oxlint-enable eslint/no-unused-vars */
 
 // Lowest possible exception priority
 const LOWEST_PRIORITY = 4;

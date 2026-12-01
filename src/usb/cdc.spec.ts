@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { RPUSBController } from '../peripherals/usb.js';
 import { extractEndpointNumbers, USBCDC } from './cdc.js';
 
+// 디스크립터 바이트를 디스크립터 단위로 한 줄씩 묶으려고 배열 spread를 쓴다.
+/* oxlint-disable unicorn/no-useless-spread */
+
 describe('extractEndpointNumbers', () => {
   it('should not die if the descriptors are invalid', () => {
     expect(extractEndpointNumbers([0])).toEqual({

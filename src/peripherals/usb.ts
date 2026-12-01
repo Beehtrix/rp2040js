@@ -214,6 +214,7 @@ export class RPUSBController extends BasePeripheral {
   private sieCtrl = 0;
   private sofFrameNumber = 0;
   private devAddrCtrl = 0; // Device address and endpoint for non-interrupt transfers
+  // oxlint-disable-next-line unicorn/no-new-array -- 고정 길이 배열을 만든 뒤 0으로 채운다.
   private intEpAddrCtrl: number[] = new Array(USB_HOST_INTERRUPT_ENDPOINTS).fill(0);
   private intEpCtrl = 0; // Interrupt endpoint control (enable bits)
   private usbPwr = 0;

@@ -1,7 +1,7 @@
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const PROC0_NMI_MASK = 0;
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
+// oxlint-disable-next-line eslint/no-unused-vars
 const PROC1_NMI_MASK = 4;
 
 export class RP2040SysCfg extends BasePeripheral implements Peripheral {
