@@ -159,6 +159,14 @@ export class StateMachine {
   waitIndex = 0;
   waitPolarity = false;
   waitDelay = -1;
+  /**
+   * 멈춘 명령이 풀릴 때 PC를 다음 명령으로 넘길지 정한다.
+   * 프로그램 메모리 명령만 true다. SMx_INSTR로 주입한 명령은 PC를 진행시키지 않고,
+   * OUT/MOV EXEC로 실행한 명령은 EXEC 사이클에 PC를 이미 넘겼다(§3.5.7).
+   */
+  private advanceOnRelease = false;
+  /** 직전에 실행한 명령이 멈춤을 시작했는지 기록한다. EXEC 대상 명령의 PC 처리에 쓴다. */
+  private waitStarted = false;
 
   readonly dreqRx = this.pio.dreqRx[this.index];
   readonly dreqTx = this.pio.dreqTx[this.index];
@@ -694,7 +702,17 @@ export class StateMachine {
 
     if (this.execValid) {
       this.execValid = false;
+      // OUT/MOV EXEC는 이 사이클에 PC를 이미 다음 명령으로 넘긴다(§3.5.7).
+      // 대상 명령이 멈추면 지금 넘기고, 풀릴 때나 취소될 때 다시 건드리지 않는다.
+      // 대상 명령이 JMP 등으로 PC를 바꾸면 그 값을 그대로 쓴다.
+      // SMx_INSTR로 주입한 OUT/MOV EXEC는 PC를 진행시키지 않는다.
+      const fromProgram = this.advanceOnRelease;
+      this.advanceOnRelease = false;
+      this.waitStarted = false;
       this.executeInstruction(this.execOpcode);
+      if (fromProgram && this.waitStarted) {
+        this.nextPC();
+      }
     } else if (this.waiting) {
       if (this.waitDelay < 0) {
         this.waitDelay = delay;
@@ -712,6 +730,7 @@ export class StateMachine {
     this.waitIndex = index;
     this.waitDelay = -1;
     this.updatePC = false;
+    this.waitStarted = true;
   }
 
   nextPC() {
@@ -731,6 +750,7 @@ export class StateMachine {
     }
 
     this.updatePC = true;
+    this.advanceOnRelease = true;
     this.executeInstruction(this.pio.instructions[this.pc]);
     if (this.updatePC) {
       this.nextPC();
@@ -856,6 +876,7 @@ export class StateMachine {
         // 새 명령이 멈춘 명령(이전 INSTR 또는 프로그램 메모리)을 대체한다(§3.5.7).
         // 프로그램 메모리 명령이 멈춘 경우 PC가 그대로라서 다음 step()에서 다시 실행된다.
         this.cancelWait();
+        this.advanceOnRelease = false;
         this.executeInstruction(value & 0xffff);
         if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
@@ -967,7 +988,9 @@ export class StateMachine {
     }
 
     if (!this.waiting) {
-      this.nextPC();
+      if (this.advanceOnRelease) {
+        this.nextPC();
+      }
       this.cycles += this.waitDelay;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
       // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다

@@ -51,6 +51,8 @@ const INSTR_MEM0 = 0x50200048;
 const INSTR_MEM1 = 0x5020004c;
 const INSTR_MEM2 = 0x50200050;
 const INSTR_MEM3 = 0x50200054;
+const INSTR_MEM4 = 0x50200058;
+const INSTR_MEM5 = 0x5020005c;
 const SM0_SHIFTCTRL = 0x502000d0;
 const SM0_EXECCTRL = 0x502000cc;
 const SM0_ADDR = 0x502000d4;
@@ -811,6 +813,97 @@ describe('PIO', () => {
     await cpu.writeUint32(NVIC_ICPR, PIO_IRQ0);
     expect((await cpu.readUint32(INTR)) & INTR_SM0_RXNEMPTY).toEqual(0);
     expect((await cpu.readUint32(NVIC_ISPR)) & PIO_IRQ0).toEqual(0);
+  });
+
+  describe('INSTR 주입·EXEC 명령의 PC 처리 (§3.5.7)', () => {
+    const SM0_RESTART = 1 << 4;
+    const PIO_NOP = () => pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_Y);
+
+    it('SMx_INSTR로 실행한 즉시 만족하는 WAIT는 PC를 진행시키지 않는다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(IRQ, 0xff);
+      await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 5));
+      await cpu.writeUint32(SM0_INSTR, pioIRQ(false, false, 7));
+      await cpu.writeUint32(SM0_INSTR, pioWAIT(true, PIO_WAIT_SRC_IRQ, 7));
+      expect(await cpu.readUint32(IRQ)).toEqual(0); // 조건이 맞아 IRQ 7을 소비했다
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+    });
+
+    it('SMx_INSTR로 주입한 WAIT가 멈췄다 풀려도 PC는 진행하지 않는다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(IRQ, 0xff);
+      await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 5));
+      await cpu.writeUint32(SM0_INSTR, pioWAIT(true, PIO_WAIT_SRC_IRQ, 6));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(
+        EXECCTRL_EXEC_STALLED,
+      );
+      await cpu.writeUint32(SM2_INSTR, pioIRQ(false, false, 6));
+      expect((await cpu.readUint32(SM0_EXECCTRL)) & EXECCTRL_EXEC_STALLED).toEqual(0);
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+    });
+
+    it('프로그램 명령이 멈춘 동안 주입한 WAIT가 풀려도 프로그램 명령을 건너뛰지 않는다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(IRQ, 0xff);
+      await cpu.writeUint32(INSTR_MEM0, pioWAIT(true, PIO_WAIT_SRC_IRQ, 7));
+      await cpu.writeUint32(INSTR_MEM1, pioJMP(PIO_COND_ALWAYS, 1));
+      await cpu.writeUint32(CTRL, 1); // SM0 시작: 0번 WAIT에서 멈춘다
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(0);
+
+      await cpu.writeUint32(SM0_INSTR, pioWAIT(true, PIO_WAIT_SRC_IRQ, 6)); // 주입한 명령도 멈춘다
+      await cpu.writeUint32(SM2_INSTR, pioIRQ(false, false, 6));
+      // 주입한 명령이 끝났다. 멈췄던 프로그램 명령이 다시 실행되어 PC는 0에 남는다
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(0);
+
+      // IRQ 7을 올리고 SM0을 껐다 켜서 프로그램을 다시 실행한다. 건너뛰지 않았다면 0번 WAIT가 IRQ 7을 소비한다
+      await cpu.writeUint32(SM2_INSTR, pioIRQ(false, false, 7));
+      await cpu.writeUint32(CTRL, 0);
+      await cpu.writeUint32(CTRL, 1);
+      expect((await cpu.readUint32(IRQ)) & (1 << 7)).toEqual(0);
+      expect(await cpu.readUint32(SM0_ADDR)).toEqual(1);
+    });
+
+    describe('OUT EXEC로 실행한 명령이 멈춘 경우', () => {
+      // 4번: OUT EXEC, 5번: 제자리 점프. OSR에는 blocking PULL 명령을 미리 넣어 둔다.
+      // TX FIFO가 비어 있어 EXEC로 실행한 PULL이 멈춘다.
+      async function startStalledOutExec() {
+        await resetStateMachines();
+        await cpu.writeUint32(SM0_PINCTRL, 32 << OUT_COUNT_SHIFT);
+        await cpu.writeUint32(INSTR_MEM4, pioOUT(PIO_DEST_EXEC, 32));
+        await cpu.writeUint32(INSTR_MEM5, pioJMP(PIO_COND_ALWAYS, 5));
+        await cpu.writeUint32(TXF0, pioPULL(false, true));
+        await cpu.writeUint32(SM0_INSTR, pioPULL(false, false));
+        await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 4));
+        await cpu.writeUint32(FDEBUG, 0xffffffff);
+        await cpu.writeUint32(CTRL, 1); // SM0 시작
+        // 5번이 제자리 점프라 PC만으로는 멈춤을 구별할 수 없다. TXSTALL 래치로 멈춤을 확인한다
+        expect((await cpu.readUint32(FDEBUG)) & FDEBUG_TXSTALL).toEqual(FDEBUG_TXSTALL);
+      }
+
+      it('PC는 OUT EXEC 사이클에 이미 다음 명령으로 넘어가고 멈춤이 풀려도 더 진행하지 않는다', async () => {
+        await startStalledOutExec();
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+
+        await cpu.writeUint32(TXF0, 0x1234); // 멈춘 PULL이 풀려 값을 꺼낸다
+        expect((await cpu.readUint32(FLEVEL)) & (0xf << TX0_SHIFT)).toEqual(0);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+      });
+
+      it('SM_RESTART로 취소해도 OUT EXEC를 다시 실행하지 않는다', async () => {
+        await startStalledOutExec();
+        await cpu.writeUint32(CTRL, SM0_RESTART); // SM0 정지와 함께 재시작
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+
+        await cpu.writeUint32(CTRL, 1);
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+      });
+
+      it('SMx_INSTR로 취소해도 OUT EXEC를 다시 실행하지 않는다', async () => {
+        await startStalledOutExec();
+        await cpu.writeUint32(SM0_INSTR, PIO_NOP());
+        expect(await cpu.readUint32(SM0_ADDR)).toEqual(5);
+      });
+    });
   });
 
   describe('SHIFTCTRL.FJOIN', () => {
