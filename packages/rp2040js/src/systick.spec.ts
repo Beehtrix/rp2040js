@@ -319,6 +319,28 @@ describe('SysTick 클록 선택', () => {
     expect(systick.readCvr()).toBe(0xffffff - 10);
   });
 
+  it('CLKSOURCE=0이면 referenceFrequency 인자의 주파수로 센다', () => {
+    const clock = new MockClock();
+    const systick = new SysTick({
+      clock,
+      referenceFrequency: 2_000_000,
+      processorFrequency: PROCESSOR_HZ,
+      onException: () => {},
+    });
+    systick.writeCsr(ENABLE);
+    clock.advance(10);
+    expect(systick.readCvr()).toBe(0xffffff - 20);
+  });
+
+  it('CLKSOURCE=0일 때 바뀐 프로세서 클록은 CLKSOURCE=1로 바꾼 뒤부터 쓴다', () => {
+    const { clock, systick } = createSysTick();
+    systick.writeCsr(ENABLE);
+    systick.processorFrequency = 200_000_000;
+    systick.writeCsr(ENABLE | CLKSOURCE);
+    clock.advance(10);
+    expect(systick.readCvr()).toBe(0xffffff - 10 * 200);
+  });
+
   it('CLKSOURCE=1에서 프로세서 클록이 바뀌면 그때의 CVR에서 새 주파수로 이어서 센다', () => {
     const { clock, systick } = createSysTick();
     systick.writeCsr(ENABLE | CLKSOURCE);
