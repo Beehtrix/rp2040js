@@ -709,3 +709,46 @@ describe('DMA: CHAN_ABORT·MULTI_CHAN_TRIGGER·FIFO_LEVELS 레지스터', () => 
     }
   });
 });
+
+describe('DMA: 리셋과 IRQ_QUIET', () => {
+  const IRQ_QUIET = bit(21);
+  const AL3_READ_ADDR_TRIG_OFFSET = 0x3c;
+
+  it('DMA 블록을 리셋하면 진행 중인 시퀀스가 BUSY와 남은 전송 수까지 Idle로 돌아가고 전송을 멈춘다', () => {
+    const { clock, cpu } = setupSlow();
+    configureCopy(cpu, 0, 4, CTRL_SLOW);
+    clock.advance(9);
+    cpu.dma.reset();
+    expect(isBusy(cpu, 0)).toBe(false);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
+    clock.advance(100);
+    expect(cpu.readUint32(DST + 4)).toBe(0);
+    expect(cpu.readUint32(INTR)).toBe(0);
+  });
+
+  it('IRQ_QUIET 채널은 시퀀스를 끝내도 인터럽트를 내지 않는다', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    configureCopy(cpu, 0, 1, CTRL_PERMANENT | IRQ_QUIET);
+    clock.advance(1);
+    expect(isBusy(cpu, 0)).toBe(false);
+    expect(cpu.readUint32(INTR)).toBe(0);
+  });
+
+  it('IRQ_QUIET 채널은 CTRL_TRIG 이외의 트리거 레지스터에 0을 받을 때 인터럽트를 낸다', () => {
+    const cpu = new RP2040(new MockClock());
+    configureCopy(cpu, 0, 1, CTRL_PERMANENT | IRQ_QUIET, false);
+    cpu.writeUint32(chReg(0, AL3_READ_ADDR_TRIG_OFFSET), 0);
+    expect(cpu.readUint32(INTR)).toBe(1);
+    expect(isBusy(cpu, 0)).toBe(false);
+  });
+
+  // 쓰기가 CTRL을 먼저 0으로 만들어 IRQ_QUIET도 꺼지므로 이 쓰기는 인터럽트를 내지 않는다(데이터시트가 정하지 않은 가정).
+  it('CTRL_TRIG에 0을 쓰면 인터럽트를 내지 않고 시작하지도 않는다', () => {
+    const cpu = new RP2040(new MockClock());
+    configureCopy(cpu, 0, 1, CTRL_PERMANENT | IRQ_QUIET, false);
+    cpu.writeUint32(chReg(0, CTRL_TRIG_OFFSET), 0);
+    expect(cpu.readUint32(INTR)).toBe(0);
+    expect(isBusy(cpu, 0)).toBe(false);
+  });
+});
