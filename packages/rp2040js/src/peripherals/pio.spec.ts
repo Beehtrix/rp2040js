@@ -1493,14 +1493,14 @@ describe('PIO', () => {
     const PIO_NOP = () => pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_Y);
     const AUTOPULL_32 = SHIFTCTRL_AUTOPULL | OUT_SHIFTDIR | IN_SHIFTDIR;
 
-    /** autopull(임계값 32)을 켜고 재시작해 OSR 카운트가 32(빈 OSR)인 SM0을 만든다. */
-    function createAutopullMachine(program: number[]) {
+    /** autopull(기본 임계값 32)을 켜고 재시작해 OSR 카운트가 32(빈 OSR)인 SM0을 만든다. */
+    function createAutopullMachine(program: number[], shiftCtrl = AUTOPULL_32) {
       const rp2040 = new RP2040();
       const pio = rp2040.pio[0];
       program.forEach((opcode, index) => {
         rp2040.writeUint32(INSTR_MEM0 + index * 4, opcode);
       });
-      rp2040.writeUint32(SM0_SHIFTCTRL, AUTOPULL_32);
+      rp2040.writeUint32(SM0_SHIFTCTRL, shiftCtrl);
       rp2040.writeUint32(CTRL, CTRL_SM0_ENABLE_RESTART);
       const sm = pio.machines[0];
       const step = (count = 1) => {
@@ -1564,6 +1564,45 @@ describe('PIO', () => {
       rp2040.writeUint32(TXF0, 0x22);
       rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_NULL, 8)); // 0x11을 채워 8비트를 내보내고 0x22를 채운다
       expect(rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT)).toBe(0);
+    });
+
+    it('AUTOPULL이 꺼져 있으면 빈 OSR이어도 사이클 끝에 채우지 않는다', () => {
+      const { rp2040, step, txLevel } = createAutopullMachine(
+        [PIO_NOP()],
+        OUT_SHIFTDIR | IN_SHIFTDIR,
+      );
+      rp2040.writeUint32(TXF0, 1);
+      step();
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+    });
+
+    it('OUT 뒤 카운트가 PULL_THRESH보다 1 작으면 다시 채우지 않는다', () => {
+      const thresh8 =
+        (AUTOPULL_32 & ~(0x1f << SHIFTCTRL_PULL_THRESH_SHIFT)) | (8 << SHIFTCTRL_PULL_THRESH_SHIFT);
+      const { rp2040, step, txLevel } = createAutopullMachine(
+        [pioPULL(false, true), pioOUT(PIO_DEST_NULL, 7), PIO_NOP()],
+        thresh8,
+      );
+      rp2040.writeUint32(TXF0, 0xaa);
+      rp2040.writeUint32(TXF0, 0xbb);
+      step(3); // PULL이 0xaa를 꺼낸다. OUT 7 뒤 카운트 7은 임계값 8 아래다
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+    });
+
+    it('가득 찬 8단 TX FIFO(FJOIN_TX)에서 채우면 TX DREQ와 TXNFULL 인터럽트가 켜진다', () => {
+      const { rp2040, step, txLevel } = createAutopullMachine([PIO_NOP()], AUTOPULL_32 | FJOIN_TX);
+      const dreqTx = () => !!rp2040.dma.dreq[DREQChannel.DREQ_PIO0_TX0];
+      const irqPending = () => !!(rp2040.core.pendingInterrupts & PIO_IRQ0);
+      for (let i = 0; i < 8; i++) {
+        rp2040.writeUint32(TXF0, i);
+      }
+      rp2040.writeUint32(IRQ0_INTE, INTR_SM0_TXNFULL);
+      expect(dreqTx()).toBe(false);
+      expect(irqPending()).toBe(false);
+      step();
+      expect(txLevel()).toBe(7 << TX0_SHIFT);
+      expect(dreqTx()).toBe(true);
+      expect(irqPending()).toBe(true);
     });
 
     it('MOV로 OSR에 쓴 값은 백그라운드 autopull이 덮어쓰지 않는다', () => {
