@@ -450,7 +450,7 @@ describe('SysTick 클록 선택', () => {
     expect(systick.readCvr()).toBe(0xffffff - 62 - 1);
   });
 
-  it('CLKSOURCE=1이면 기준 tick의 속도가 바뀌어도 알람을 다시 잡지 않는다', () => {
+  it('CLKSOURCE=1이면 기준 tick의 속도가 바뀌어도 프로세서 클록 주기로 만료한다', () => {
     const { clock, reference, systick, state } = createSysTick();
     start(systick, 124, ENABLE | TICKINT | CLKSOURCE);
     reference.setFrequency(500_000);
