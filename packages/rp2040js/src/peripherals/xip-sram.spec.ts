@@ -132,6 +132,17 @@ describe('XIP SRAM: 세그먼트 미러(주소 & 0x3fff)', () => {
     expect(rp2040.readUint32(XIP_SRAM + 0x7ffc)).toBe(0x0a0b0c0d);
   });
 
+  it('16KB 안에서 주소 비트 2~13이 다른 워드는 서로 다른 칸이다', () => {
+    const rp2040 = createRP2040();
+    openSram(rp2040);
+    const offsets = [0, ...Array.from({ length: 12 }, (_, index) => 4 << index)];
+    offsets.forEach((offset, index) => rp2040.writeUint32(XIP_SRAM + offset, 0x1000 + index));
+    offsets.forEach((offset, index) => {
+      expect(rp2040.readUint32(XIP_SRAM + offset)).toBe(0x1000 + index);
+    });
+    expect(offsets.at(-1)).toBe(0x2000);
+  });
+
   it('16KB 경계에서 0x3ffc는 마지막 칸이고 0x4000은 첫 칸이다', () => {
     const rp2040 = createRP2040();
     openSram(rp2040);
