@@ -28,6 +28,7 @@ import {
   PIO_OP_INVERT,
   PIO_OP_NONE,
   PIO_SRC_NULL,
+  PIO_SRC_OSR,
   PIO_SRC_STATUS,
   PIO_SRC_X,
   PIO_SRC_Y,
@@ -1481,6 +1482,127 @@ describe('PIO', () => {
       sim.execute();
       sim.stop();
       expect(sm.x).toBe(100);
+    });
+  });
+
+  // autopull은 OUT 밖의 사이클에도 OSR 카운트가 임계값 이상이고 TX FIFO에 데이터가 있으면 OSR을 채운다(§3.5.4.2).
+  // OUT 사이클은 시프트 뒤 카운트가 임계값에 닿으면 같은 사이클에 채운다.
+  // MOV·PULL은 카운트를 0으로 만들어 채운 값을 지킨다.
+  describe('autopull 백그라운드 채우기 (§3.5.4.2)', () => {
+    const CTRL_SM0_ENABLE_RESTART = 0x11;
+    const PIO_NOP = () => pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_Y);
+    const AUTOPULL_32 = SHIFTCTRL_AUTOPULL | OUT_SHIFTDIR | IN_SHIFTDIR;
+
+    /** autopull(임계값 32)을 켜고 재시작해 OSR 카운트가 32(빈 OSR)인 SM0을 만든다. */
+    function createAutopullMachine(program: number[]) {
+      const rp2040 = new RP2040();
+      const pio = rp2040.pio[0];
+      program.forEach((opcode, index) => {
+        rp2040.writeUint32(INSTR_MEM0 + index * 4, opcode);
+      });
+      rp2040.writeUint32(SM0_SHIFTCTRL, AUTOPULL_32);
+      rp2040.writeUint32(CTRL, CTRL_SM0_ENABLE_RESTART);
+      const sm = pio.machines[0];
+      const step = (count = 1) => {
+        for (let i = 0; i < count; i++) {
+          pio.step();
+        }
+      };
+      const txLevel = () => rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT);
+      return { rp2040, sm, step, txLevel };
+    }
+
+    it('OUT이 아닌 사이클 뒤 MOV x, osr은 TX FIFO에서 채운 값을 읽는다', () => {
+      const { rp2040, sm, step, txLevel } = createAutopullMachine([
+        PIO_NOP(),
+        pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_OSR),
+      ]);
+      rp2040.writeUint32(TXF0, 0x12345678);
+      step(); // NOP 사이클 끝에 채운다
+      expect(txLevel()).toBe(0);
+      step();
+      expect(sm.x >>> 0).toBe(0x12345678);
+    });
+
+    it('OUT이 아닌 사이클 뒤 JMP !OSRE는 채운 OSR을 비어 있지 않다고 보고 분기한다', () => {
+      const { rp2040, sm, step } = createAutopullMachine([
+        PIO_NOP(),
+        pioJMP(PIO_COND_NOTEMPTYOSR, 3),
+        pioSET(PIO_DEST_X, 1),
+        pioSET(PIO_DEST_Y, 1),
+      ]);
+      rp2040.writeUint32(TXF0, 1);
+      step(2);
+      expect(sm.pc).toBe(3);
+    });
+
+    it('OUT으로 카운트가 임계값에 닿으면 같은 사이클에 다시 채워 다음 MOV가 새 값을 읽는다', () => {
+      const { rp2040, sm, step, txLevel } = createAutopullMachine([
+        pioPULL(false, true),
+        pioOUT(PIO_DEST_NULL, 32),
+        pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_OSR),
+      ]);
+      rp2040.writeUint32(TXF0, 0xaaaa);
+      rp2040.writeUint32(TXF0, 0xbbbb);
+      step(); // PULL이 0xaaaa를 꺼내고 카운트를 0으로 만든다. 채울 조건이 아니다
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+      step(); // OUT 32가 카운트를 32로 만들고 같은 사이클에 0xbbbb를 채운다
+      expect(txLevel()).toBe(0);
+      step();
+      expect(sm.x >>> 0).toBe(0xbbbb);
+    });
+
+    it('SMx_INSTR로 주입한 OUT도 시프트로 임계값에 닿으면 바로 다시 채운다', () => {
+      const rp2040 = new RP2040();
+      // 상태 머신은 꺼 둔다. 주입한 명령만 실행된다.
+      rp2040.writeUint32(
+        SM0_SHIFTCTRL,
+        (AUTOPULL_32 & ~(0x1f << SHIFTCTRL_PULL_THRESH_SHIFT)) | (8 << SHIFTCTRL_PULL_THRESH_SHIFT),
+      );
+      rp2040.writeUint32(CTRL, 0x10); // SM0 재시작, 카운트 32
+      rp2040.writeUint32(TXF0, 0x11);
+      rp2040.writeUint32(TXF0, 0x22);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_NULL, 8)); // 0x11을 채워 8비트를 내보내고 0x22를 채운다
+      expect(rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT)).toBe(0);
+    });
+
+    it('MOV로 OSR에 쓴 값은 백그라운드 autopull이 덮어쓰지 않는다', () => {
+      const { rp2040, sm, step, txLevel } = createAutopullMachine([
+        pioSET(PIO_DEST_X, 7),
+        pioMOV(PIO_MOV_DEST_OSR, PIO_OP_NONE, PIO_SRC_X),
+        PIO_NOP(),
+        pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_OSR),
+      ]);
+      // TX FIFO가 빈 채로 MOV OSR까지 실행한다. MOV가 카운트를 0으로 만들어야 뒤에 쓴 값을 채우지 않는다.
+      step(2);
+      rp2040.writeUint32(TXF0, 0x11);
+      step(2);
+      expect(sm.y).toBe(7);
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+    });
+
+    it('멈춘 WAIT 사이클도 OUT이 아니므로 OSR을 채운다', () => {
+      const { rp2040, sm, step, txLevel } = createAutopullMachine([
+        pioWAIT(true, PIO_WAIT_SRC_IRQ, 7),
+      ]);
+      step(); // IRQ 7이 꺼져 있어 멈춘다
+      rp2040.writeUint32(TXF0, 1);
+      step();
+      expect(sm.waiting).toBe(true);
+      expect(txLevel()).toBe(0);
+    });
+
+    it('가상 시계 구동에서 delay 중 TX FIFO에 쓰면 다음 SM 사이클에 채운다', () => {
+      const rp2040 = new RP2040();
+      const clock = rp2040.clock as SimulationClock;
+      rp2040.writeUint32(INSTR_MEM0, pioJMP(PIO_COND_ALWAYS, 0, 31));
+      rp2040.writeUint32(SM0_SHIFTCTRL, AUTOPULL_32);
+      rp2040.writeUint32(CTRL, CTRL_SM0_ENABLE_RESTART);
+      const runCycles = (cycles: number) => clock.tick((cycles * 1e9) / rp2040.clkSys);
+      runCycles(2); // JMP 사이클 뒤 delay 31사이클 중이다
+      rp2040.writeUint32(TXF0, 1);
+      runCycles(1);
+      expect(rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT)).toBe(0);
     });
   });
 });

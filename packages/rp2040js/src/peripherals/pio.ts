@@ -567,6 +567,8 @@ export class StateMachine {
 
         if (!this.waiting) {
           this.outInstruction(arg);
+          // 시프트로 카운트가 임계값에 닿으면 같은 사이클에 다시 채운다(§3.5.4.2 OUT 사이클 의사코드)
+          this.autopullRefill();
         }
         break;
       }
@@ -582,9 +584,8 @@ export class StateMachine {
         if (arg & 0x80) {
           // PULL
           // autopull이 켜져 있으면 OSR이 가득 찬 동안 모든 PULL은 no-op이며 barrier로 동작한다
-          // (§3.4.7.2 Note, §3.5.4.2). 임계값 아래까지만 비웠다면 하드웨어는 백그라운드 autopull로
-          // 이미 다시 채웠으므로 가득 찬 것으로 본다. 이 에뮬레이터는 OUT 밖의 백그라운드 autopull을
-          // 구현하지 않으므로 count가 임계값 이상이면 PULL이 TX FIFO를 꺼낸다.
+          // (§3.4.7.2 Note, §3.5.4.2). 카운트가 임계값 아래이면 가득 찬 것으로 본다.
+          // 카운트가 임계값 이상이면 OSR이 비어 있다. 이때 PULL은 TX FIFO에서 꺼내거나 멈춘다.
           if (this.shiftCtrl & SHIFTCTRL_AUTOPULL && this.outputShiftCount < this.pullThreshold) {
             break;
           }
@@ -732,11 +733,32 @@ export class StateMachine {
   step() {
     if (this.delayCounter > 0) {
       this.delayCounter--;
+    } else {
+      this.stepping = true;
+      this.runCycle();
+      this.stepping = false;
+    }
+    // 백그라운드 autopull: 사이클 끝에 카운트가 임계값 이상이면 TX FIFO에서 채운다(§3.5.4.2).
+    // delay 사이클과 멈춘 명령의 사이클도 OUT 사이클이 아니므로 채운다.
+    // 멈춘 OUT·PULL은 카운트를 0으로 두므로 여기서 채우지 않는다.
+    // 멈춘 OUT의 카운트 0은 하드웨어와 다른 단순화다. 하드웨어는 채우기 전까지 임계값 이상으로 남긴다.
+    this.autopullRefill();
+  }
+
+  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이며 TX FIFO에 데이터가 있으면 OSR을 채운다(§3.5.4.2). */
+  private autopullRefill() {
+    if (!this.autopullPending || this.txFIFO.empty) {
       return;
     }
-    this.stepping = true;
-    this.runCycle();
-    this.stepping = false;
+    this.outputShiftReg = this.txFIFO.pull();
+    this.outputShiftCount = 0;
+    this.updateDMATx();
+    this.pio.checkInterrupts();
+  }
+
+  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이라 TX FIFO 데이터를 기다린다 */
+  private get autopullPending() {
+    return !!(this.shiftCtrl & SHIFTCTRL_AUTOPULL) && this.outputShiftCount >= this.pullThreshold;
   }
 
   private runCycle() {
@@ -965,9 +987,10 @@ export class StateMachine {
   /**
    * 다음에 이 상태 머신이 상태를 바꾸는 사이클까지 필요한 clk_sys 사이클 수.
    * delay 중이면 남은 delay를 건너뛰고, 멈춘 명령은 해제 조건을 매 틱 확인한다.
+   * 백그라운드 autopull로 채울 데이터가 있으면 다음 틱이다.
    */
   cyclesUntilAction() {
-    const ticks = this.delayCounter + 1;
+    const ticks = this.autopullPending && !this.txFIFO.empty ? 1 : this.delayCounter + 1;
     return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
   }
 
