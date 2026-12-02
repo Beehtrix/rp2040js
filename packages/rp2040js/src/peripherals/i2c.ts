@@ -140,6 +140,9 @@ const LEVEL_INTERRUPTS = R_TX_EMPTY | R_RX_FULL;
 // IC_ENABLE=0이 지우는 상태 비트(표 484). 비활성 중 남은 전송 활동은 모델링하지 않아 바로 지운다.
 const DISABLE_CLEARED_INTERRUPTS = R_TX_OVER | R_RX_OVER | R_RX_UNDER | R_ACTIVITY | R_GEN_CALL;
 
+// IC_CON에서 쓸 수 있는 비트(표 474). bit 10은 RO, bit 31:11은 Reserved다.
+const IC_CON_WRITE_MASK = 0x3ff;
+
 // FIFO entry bits
 const FIRST_DATA_BYTE = 1 << 10;
 const RESTART = 1 << 10;
@@ -258,6 +261,23 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.checkInterrupts();
   }
 
+  /** 마스터가 START부터 STOP까지 버스를 쓰는 중이다. IC_STATUS.ACTIVITY와 같은 조건이다. */
+  private get busActive() {
+    return this.state !== I2CState.Idle;
+  }
+
+  /**
+   * ACTIVITY를 지운다(표 494). 버스가 아직 활동 중이면 지우지 않는다.
+   * @returns 읽기 전 ACTIVITY 상태(0 또는 1)
+   */
+  private clearActivity() {
+    const value = this.intRaw & R_ACTIVITY ? 1 : 0;
+    if (!this.busActive) {
+      this.clearInterrupts(R_ACTIVITY);
+    }
+    return value;
+  }
+
   checkInterrupts() {
     this.rp2040.setInterrupt(this.irq, !!this.intStatus);
   }
@@ -301,6 +321,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       this.pendingRestart = restart;
       this.stop = false;
       this.state = I2CState.Start;
+      // 표 484: ACTIVITY는 버스 활동을 잡아 지울 때까지 유지한다
+      this.setInterrupts(R_ACTIVITY);
       this.onStart(restart);
       return;
     }
@@ -454,17 +476,21 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.txThreshold;
       case IC_CLR_INTR:
         this.abortSource &= ABRT_SBYTE_NORSTRT; // Clear IC_TX_ABRT_SOURCE, expect for bit 9
-        return this.clearInterrupts(
-          R_RX_UNDER |
-            R_RX_OVER |
-            R_TX_OVER |
-            R_RD_REQ |
-            R_TX_ABRT |
-            R_RX_DONE |
-            R_ACTIVITY |
-            R_STOP_DET |
-            R_START_DET |
-            R_GEN_CALL,
+        // ACTIVITY는 IC_CLR_ACTIVITY와 같이 버스가 유휴일 때만 지운다(가정).
+        // 활동 중에 지워도 하드웨어는 진행 중인 활동으로 바로 다시 세운다고 본다.
+        return (
+          this.clearActivity() |
+          this.clearInterrupts(
+            R_RX_UNDER |
+              R_RX_OVER |
+              R_TX_OVER |
+              R_RD_REQ |
+              R_TX_ABRT |
+              R_RX_DONE |
+              R_STOP_DET |
+              R_START_DET |
+              R_GEN_CALL,
+          )
         );
       case IC_CLR_RX_UNDER:
         return this.clearInterrupts(R_RX_UNDER);
@@ -480,7 +506,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       case IC_CLR_RX_DONE:
         return this.clearInterrupts(R_RX_DONE);
       case IC_CLR_ACTIVITY:
-        return this.clearInterrupts(R_ACTIVITY);
+        return this.clearActivity();
       case IC_CLR_STOP_DET:
         return this.clearInterrupts(R_STOP_DET);
       case IC_CLR_START_DET:
@@ -491,7 +517,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.enable;
       case IC_STATUS:
         return (
-          (this.state !== I2CState.Idle ? MST_ACTIVITY | ACTIVITY : 0) |
+          (this.busActive ? MST_ACTIVITY | ACTIVITY : 0) |
           (this.rxFIFO.full ? RFF : 0) |
           (!this.rxFIFO.empty ? RFNE : 0) |
           (this.txFIFO.empty ? TFE : 0) |
@@ -529,6 +555,11 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case IC_CON:
+        // 표 474: IC_ENABLE[0]=0일 때만 쓸 수 있다. 다른 때 쓰기는 효과가 없다.
+        if (this.enable & ENABLE) {
+          return;
+        }
+        value &= IC_CON_WRITE_MASK;
         if (((value >> SPEED_SHIFT) & SPEED_MASK) === I2CSpeed.Invalid) {
           value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.HighSpeedMode << SPEED_SHIFT);
         }

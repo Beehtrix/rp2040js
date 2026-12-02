@@ -292,3 +292,96 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     expect(irqLineHigh(rp2040)).toBe(false);
   });
 });
+
+const IC_CLR_INTR = I2C0_BASE + 0x40;
+const IC_CLR_ACTIVITY = I2C0_BASE + 0x5c;
+const IC_CON_RESET = 0x65; // 표 474 리셋값
+const IC_CON_10BITADDR_MASTER = 1 << 4;
+const IC_ENABLE_TX_CMD_BLOCK = 1 << 2;
+
+// 표 474: IC_CON은 IC_ENABLE[0]=0일 때만 쓸 수 있고 다른 때 쓰기는 효과가 없다.
+describe('RPI2C: IC_CON 쓰기 보호', () => {
+  it('IC_ENABLE=1이면 IC_CON 쓰기를 무시하고 IC_ENABLE=0이면 반영한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_CON, IC_CON_RESET | IC_CON_10BITADDR_MASTER);
+    expect(rp2040.readUint32(IC_CON)).toBe(IC_CON_RESET);
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_CON, IC_CON_RESET | IC_CON_10BITADDR_MASTER);
+    expect(rp2040.readUint32(IC_CON)).toBe(IC_CON_RESET | IC_CON_10BITADDR_MASTER);
+  });
+
+  it('IC_ENABLE에 TX_CMD_BLOCK만 켜져 있으면 IC_CON 쓰기를 반영한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ENABLE, IC_ENABLE_TX_CMD_BLOCK);
+    rp2040.writeUint32(IC_CON, IC_CON_RESET | IC_CON_10BITADDR_MASTER);
+    expect(rp2040.readUint32(IC_CON)).toBe(IC_CON_RESET | IC_CON_10BITADDR_MASTER);
+  });
+
+  it('IC_CON은 bit 9:0만 저장한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    // bit 10은 RO(리셋값 0), bit 31:11은 Reserved다. SPEED는 2(Fast)로 두어 속도 보정과 분리한다.
+    rp2040.writeUint32(IC_CON, 0xfffffffd);
+    expect(rp2040.readUint32(IC_CON)).toBe(0x3fd);
+  });
+});
+
+// 표 484 ACTIVITY: 버스 활동을 잡아 지울 때까지 유지한다. 유휴가 되어도 남는다.
+// 표 494 IC_CLR_ACTIVITY: 아직 버스에서 활동 중이면 ACTIVITY를 지우지 않는다.
+describe('RPI2C: raw ACTIVITY', () => {
+  // START를 끝내지 않아 버스가 활동 중인 채로 남는 I2C0을 만든다
+  function createActiveBus() {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onStart = () => {};
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0);
+    return { rp2040, i2c };
+  }
+
+  it('전송을 시작하면 ACTIVITY가 서고 리셋하면 0이 된다', () => {
+    const { rp2040 } = createActiveBus();
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(R_ACTIVITY);
+    rp2040.reset();
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(0);
+  });
+
+  it.each([
+    ['IC_CLR_ACTIVITY', IC_CLR_ACTIVITY],
+    ['IC_CLR_INTR', IC_CLR_INTR],
+  ])('%s 읽기는 버스가 활동 중이면 ACTIVITY를 지우지 않고 유휴가 된 뒤에 지운다', (_, clr) => {
+    const { rp2040, i2c } = createActiveBus();
+    rp2040.readUint32(clr);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(R_ACTIVITY);
+    // 주소 NACK로 STOP까지 끝나 유휴가 된다. ACTIVITY는 남는다.
+    i2c.completeStart();
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(R_ACTIVITY);
+    rp2040.readUint32(clr);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(0);
+  });
+
+  it('IC_CLR_ACTIVITY 읽기 값은 읽기 전 ACTIVITY 상태다', () => {
+    const { rp2040, i2c } = createActiveBus();
+    expect(rp2040.readUint32(IC_CLR_ACTIVITY)).toBe(1);
+    i2c.completeStart();
+    expect(rp2040.readUint32(IC_CLR_ACTIVITY)).toBe(1);
+    expect(rp2040.readUint32(IC_CLR_ACTIVITY)).toBe(0);
+  });
+
+  it('STOP 없이 쓰기를 마쳐 TX FIFO가 비어도 버스를 잡고 있으면 IC_CLR_ACTIVITY가 ACTIVITY를 지우지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onWriteByte = () => i2c.completeWrite(true);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x55); // STOP 비트 없음
+    rp2040.readUint32(IC_CLR_ACTIVITY);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(R_ACTIVITY);
+  });
+
+  it('IC_ENABLE=0은 버스 활동으로 선 ACTIVITY를 지운다', () => {
+    const { rp2040 } = createActiveBus();
+    rp2040.writeUint32(IC_ENABLE, 0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(0);
+  });
+});
