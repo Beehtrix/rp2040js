@@ -103,14 +103,17 @@ describe('RPVregAndChipReset: 칩 수준 리셋', () => {
     },
   );
 
-  it('PSM_RESTART_FLAG는 debug port 리셋이 세우고 RUN 핀 리셋은 유지하며 전원 인가 리셋이 지운다', () => {
+  // §2.12.1: 전원 인가·brown-out·RUN 핀 리셋은 칩 전체를 기본 상태로 되돌린다. 표 192의 flag 리셋값은 0이다.
+  // debug port 리셋만 flag를 세운다(§2.12.6).
+  it.each([
+    ['run', HAD_RUN],
+    ['power-on', HAD_POR],
+  ] as const)('debug port 리셋이 세운 PSM_RESTART_FLAG를 %s 리셋이 지운다', (source, hadField) => {
     const rp2040 = new RP2040(new MockClock());
     const { vregAndChipReset } = rp2040;
     vregAndChipReset.chipReset('debug-port');
-    expect(rp2040.readUint32(CHIP_RESET) & PSM_RESTART_FLAG).toEqual(PSM_RESTART_FLAG);
-    vregAndChipReset.chipReset('run');
-    expect(rp2040.readUint32(CHIP_RESET)).toEqual(HAD_RUN | PSM_RESTART_FLAG);
-    vregAndChipReset.chipReset('power-on');
-    expect(rp2040.readUint32(CHIP_RESET)).toEqual(HAD_POR);
+    expect(rp2040.readUint32(CHIP_RESET)).toEqual(HAD_PSM_RESTART | PSM_RESTART_FLAG);
+    vregAndChipReset.chipReset(source);
+    expect(rp2040.readUint32(CHIP_RESET)).toEqual(hadField);
   });
 });

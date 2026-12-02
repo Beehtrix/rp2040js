@@ -54,21 +54,19 @@ export class RPVregAndChipReset extends BasePeripheral implements Peripheral {
    * 칩 수준 리셋을 이 블록에 적용한다. VREG·BOD를 리셋값으로 되돌리고 원인에 맞는 `HAD_*` 필드 하나만 세운다.
    * 코어와 다른 주변장치는 리셋하지 않는다.
    *
-   * `PSM_RESTART_FLAG`는 다음과 같이 바뀐다.
-   * - `debug-port`는 세운다(§2.12.6).
-   * - `power-on`은 지운다. 표 192의 리셋값 0을 전원 인가 값으로 본다.
-   * - `run`은 유지한다(가정). §2.13.1은 CHIP_RESET의 리셋 상태를 칩 수준 리셋 하위 시스템이 정한다고만 쓴다.
+   * `PSM_RESTART_FLAG`는 `debug-port`만 세우고 `power-on`·`run`은 지운다.
+   * - §2.12.6: Rescue Debug Port 리셋이 flag를 세운다.
+   * - §2.12.1: 전원 인가·brown-out·RUN 핀 리셋은 칩 전체를 기본 상태로 되돌린다. 표 192의 flag 리셋값은 0이다.
    */
   chipReset(source: ChipResetSource) {
     this.vreg = VREG_RESET;
     this.bod = BOD_RESET;
-    const flag = this.chipResetValue & PSM_RESTART_FLAG;
     switch (source) {
       case 'power-on':
         this.chipResetValue = HAD_POR;
         break;
       case 'run':
-        this.chipResetValue = HAD_RUN | flag;
+        this.chipResetValue = HAD_RUN;
         break;
       case 'debug-port':
         this.chipResetValue = HAD_PSM_RESTART | PSM_RESTART_FLAG;
