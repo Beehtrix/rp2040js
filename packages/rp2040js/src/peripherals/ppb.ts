@@ -13,6 +13,9 @@ const SYST_CSR = 0x010; // SysTick Control and Status Register
 const SYST_RVR = 0x014; // SysTick Reload Value Register
 const SYST_CVR = 0x018; // SysTick Current Value Register
 const SYST_CALIB = 0x01c; // SysTick Calibration Value Register
+// 데이터시트 §4.6.1.1: CLKSOURCE=0이면 SysTick은 watchdog의 microsecond tick(§4.7.2)을 센다.
+// tick은 공칭 1 µs다. watchdog TICK.CYCLES 분주는 아직 흉내 내지 않는다.
+const SYSTICK_REF_FREQUENCY = 1_000_000;
 const NVIC_ISER = 0x100; // Interrupt Set-Enable Register
 const NVIC_ICER = 0x180; // Interrupt Clear-Enable Register
 const NVIC_ISPR = 0x200; // Interrupt Set-Pending Register
@@ -66,9 +69,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
-    rp2040.clocks.onChange('sys', (hz) => {
-      this.systickTimer.frequency = hz;
-    });
+    rp2040.clocks.onChange('sys', () => this.updateSystickFrequency());
     this.systickTimer.top = 0xffffff;
     this.systickTimer.mode = TimerMode.Decrement;
     this.systickAlarm.target = 0;
@@ -82,6 +83,14 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     this.writeUint32(SYST_CSR, 0);
     this.writeUint32(SYST_RVR, 0xffffff);
     this.systickTimer.set(0xffffff);
+  }
+
+  /** CLKSOURCE에 맞춰 SysTick 카운터의 클록을 고른다. 1이면 clk_sys, 0이면 1 µs tick이다. */
+  private updateSystickFrequency() {
+    const hz = this.systickClkSource ? this.rp2040.clocks.frequency('sys') : SYSTICK_REF_FREQUENCY;
+    if (this.systickTimer.frequency !== hz) {
+      this.systickTimer.frequency = hz;
+    }
   }
 
   readUint32(offset: number) {
@@ -258,6 +267,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
       // SysTick
       case SYST_CSR:
         this.systickClkSource = value & (1 << 2) ? true : false;
+        this.updateSystickFrequency();
         this.systickIntEnable = value & (1 << 1) ? true : false;
         this.systickTimer.enable = value & (1 << 0) ? true : false;
         return;

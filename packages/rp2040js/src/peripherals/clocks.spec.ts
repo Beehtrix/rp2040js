@@ -571,6 +571,30 @@ describe('RPClocks: 소비자', () => {
     expect(before - rp2040.readUint32(SYST_CVR)).toEqual(2000);
   });
 
+  // 데이터시트 §4.6.1.1: SysTick은 microsecond tick(§4.7.2) 또는 시스템 클록을 센다.
+  // ARMv6-M SYST_CSR.CLKSOURCE: 0 = 외부 기준 클록(RP2040은 1 µs tick), 1 = 프로세서 클록.
+  it('CLKSOURCE=0이면 SysTick이 clk_sys와 관계없이 1 µs에 1씩 줄어든다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    sys200(rp2040);
+    rp2040.writeUint32(SYST_CSR, 0b001); // ENABLE, CLKSOURCE=외부 기준 클록
+    const before = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    expect(before - rp2040.readUint32(SYST_CVR)).toEqual(10);
+  });
+
+  it('CLKSOURCE를 바꾸면 그때의 CVR에서 새 클록으로 이어서 센다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    sys200(rp2040);
+    rp2040.writeUint32(SYST_CSR, 0b101); // ENABLE, CLKSOURCE=프로세서 클록
+    const before = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    rp2040.writeUint32(SYST_CSR, 0b001); // CLKSOURCE=외부 기준 클록
+    clock.advance(10);
+    expect(before - rp2040.readUint32(SYST_CVR)).toEqual(2010);
+  });
+
   it('clk_sys가 200 MHz가 되면 PWM 카운터가 1 µs에 200씩 늘어난다', () => {
     const clock = new MockClock();
     const rp2040 = new RP2040(clock);
