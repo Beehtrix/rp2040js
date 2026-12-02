@@ -22,6 +22,7 @@
 
 - 코어가 명령을 실행하는 동안 현재 코어는 그 코어다. 예외 진입·반환, 명령 시작의 인터럽트 확인을 포함한다.
 - 그 밖의 접근은 core0으로 본다. 시계 알람 안의 DMA 전송, GDB 메모리 접근, 호스트 코드의 `rp2040.readUint32` 같은 호출이 해당한다.
+- 코어 명령이 동기로 부른 호스트 콜백(`uart.onByte`, GPIO 리스너, `onBreak`)은 명령 안이므로 그 코어로 본다. core1이 핀을 바꿔 부른 리스너가 NVIC를 쓰면 core1 NVIC에 들어간다.
 - 하드웨어에서 SIO와 PPB는 코어 전용 경로라 DMA가 접근할 수 없다. core0으로 보는 규칙은 GDB와 호스트 코드가 지금처럼 동작하게 하려는 것이다.
 - `CortexM0Core.executeInstruction()`을 테스트가 직접 불러도 현재 코어는 그 코어다. 실행 순서를 정하는 코드만 현재 코어를 바꾸면 이 규칙이 깨진다.
 
@@ -73,7 +74,7 @@
 - IRQ 15·16도 두 NVIC에 모두 들어간다. §2.3.1.4는 core0이 보통 15를, core1이 16을 쓴다고 적고 반대로 써도 된다고 적는다.
 - IO_BANK0(IRQ 13)은 코어별 신호다. core0 NVIC는 `PROC0_INTS` 중 하나라도 켜지면, core1 NVIC는 `PROC1_INTS` 중 하나라도 켜지면 라인이 올라간다.
 - IO_QSPI(IRQ 14)는 지금 모델에서 아무도 올리지 않는다. 이 작업에서 바꾸지 않는다.
-- NMI: core0은 `PROC0_NMI_MASK`, core1은 `PROC1_NMI_MASK`가 고른 IRQ를 NMI로 받는다.
+- NMI: core0은 `PROC0_NMI_MASK`, core1은 `PROC1_NMI_MASK`가 고른 IRQ를 NMI로 받는다. NMI 신호는 (그 코어의 IRQ 라인 & 마스크)의 OR이고, 신호가 올라갈 때 NMI가 pending이 된다(표 128 NMIPENDSET). 코어 리셋 뒤에도 신호가 high면 바로 pending이다(§2.3.2 주의).
 
 ## PSM과 core1 리셋
 
@@ -92,6 +93,8 @@
 - `rp2040.ppb`: core0의 PPB다.
 - `onBreak(code)`: 어느 코어의 BKPT든 부른다. GDB 서버는 BKPT를 실행한 코어의 PC만 되돌린다. core0의 PC를 core1의 `breakRewind`로 되돌리면 안 된다.
   - core1의 BKPT도 GDB에 정지로 알린다. GDB가 보여 주는 레지스터는 core0 것이다. core1 정지 위치를 GDB로 보는 기능은 범위 밖이다.
+  - 단계 실행(`vCont;s`) 중의 BKPT는 단계 응답 하나로만 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다.
+  - 제한: GDB는 core1을 모르므로 core1의 BKPT를 건너뛰지 못한다. core1이 실행하는 코드에 중단점을 두면 계속 실행할 때마다 같은 자리에서 다시 정지한다.
 - `rp2040.setInterrupt(irq, value)`: 두 코어에 전달한다. IRQ 13은 이 경로를 쓰지 않고 IO_BANK0이 코어별로 정한다.
 
 ## 가정

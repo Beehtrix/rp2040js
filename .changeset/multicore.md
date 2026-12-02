@@ -9,5 +9,6 @@ core1과 SIO 코어 간 FIFO를 구현한다. pico_multicore로 core1을 띄우�
 - `Simulator.execute()`와 `RP2040.step()`은 두 코어를 명령 하나씩 번갈아 실행한다. core1이 잠들어 있거나 꺼져 있으면 시간 진행은 이전과 같다.
 - SIO: `CPUID`는 현재 코어 번호를 돌려준다. `FIFO_ST`·`FIFO_WR`·`FIFO_RD`와 `SIO_IRQ_PROC0`·`SIO_IRQ_PROC1`을 구현한다. 나눗셈기와 보간기는 코어마다 따로 둔다.
 - 코어마다 NVIC·SysTick(PPB)을 따로 둔다. `RP2040.ppb`는 core0 것이다. `SEV`는 다른 코어의 이벤트 레지스터를 세운다.
-- IO_BANK0 `PROC1_INTE`·`PROC1_INTF`·`PROC1_INTS`가 core1의 IO_IRQ_BANK0 라인을 정한다. SYSCFG `PROC1_NMI_MASK`가 core1 NMI를 정한다.
+- IO_BANK0 `PROC1_INTE`·`PROC1_INTF`·`PROC1_INTS`가 core1의 IO_IRQ_BANK0 라인을 정한다. SYSCFG `PROC0_NMI_MASK`·`PROC1_NMI_MASK`가 고른 IRQ가 각 코어의 NMI가 된다. 전에는 값만 저장했다.
 - 동작 변경: bootrom을 실은 칩에서 core1이 bootrom 코드를 실행한다. 가짜 bootrom을 싣고 `step()`·`execute()`를 쓰는 테스트는 core1을 PSM `FRCE_OFF.PROC1`로 꺼야 이전과 같다.
+- GDB 서버: 단계 실행(`vCont;s`) 중에 `BKPT`를 실행하면 정지 응답을 두 번 보내던 문제를 고친다. 이제 단계 응답 하나만 보낸다.
