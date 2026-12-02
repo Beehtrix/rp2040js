@@ -6,11 +6,12 @@ import { PacingTimer } from './dma-pacing.js';
 const T = 8;
 
 /** `start`부터 `after`를 지나 TREQ를 `n`번 연달아 받은 시각의 주기 번호 목록 */
-function cycles(x: number, y: number, n: number, { start = 0, cycle = T, after = start } = {}) {
+function cycles(x: number, y: number, n: number, options: { start?: number; cycle?: number } = {}) {
+  const { start = 0, cycle = T } = options;
   const timer = new PacingTimer();
   timer.restart(x, y, start);
   const result: number[] = [];
-  let at = after;
+  let at = start;
   for (let i = 0; i < n; i++) {
     const next = timer.nextTreq(at, cycle);
     if (next === null) {
@@ -124,22 +125,22 @@ describe('PacingTimer: 시각과 위상', () => {
 describe('PacingTimer: 큰 시각과 소수 주기', () => {
   // 독립 기준: BigInt로 "c 주기까지 TREQ 수 = floor(c·X/Y)"에서 직접 구한다.
   function referenceCycle(x: number, y: number, from: number) {
-    const count = (c: bigint) => (c * BigInt(x)) / BigInt(y);
-    let c = BigInt(from) + 1n;
-    // 이진 탐색: count(c)가 count(from)보다 커지는 가장 이른 c
+    const bx = BigInt(x);
+    const by = BigInt(y);
+    const count = (c: bigint) => (c * bx) / by;
     const base = count(BigInt(from));
-    let low = c;
-    let high = BigInt(from) + BigInt(Math.ceil(y / x)) + 1n;
+    // 이진 탐색: count(c)가 count(from)보다 커지는 가장 이른 c
+    let low = BigInt(from) + BigInt(1);
+    let high = BigInt(from) + BigInt(Math.ceil(y / x)) + BigInt(1);
     while (low < high) {
-      const mid = (low + high) / 2n;
+      const mid = (low + high) / BigInt(2);
       if (count(mid) > base) {
         high = mid;
       } else {
-        low = mid + 1n;
+        low = mid + BigInt(1);
       }
     }
-    c = low;
-    return Number(c);
+    return Number(low);
   }
 
   it.each([
