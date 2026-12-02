@@ -3,6 +3,7 @@
 // §2.19.3(레벨·에지 인터럽트는 핀의 논리 값 기준), 표 346(PADS 비트).
 import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from './clock/mock-clock.js';
+import { GPIOPinState } from './gpio-pin.js';
 import { RP2040 } from './rp2040.js';
 import { pioWAIT } from './utils/pio-assembler.js';
 
@@ -235,5 +236,27 @@ describe('GPIO 인터럽트 라인 갱신', () => {
     rp2040.writeUint32(SIO_GPIO_OUT, 0);
     expect(readIntr(rp2040, 5) & LEVEL_LOW).toBe(LEVEL_LOW);
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('GPIO 핀 리스너: pad OD', () => {
+  it('pad OD가 켜지면 출력 중이던 핀이 입력 상태로 바뀌었다고 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, true);
+    const listener = vi.fn();
+    rp2040.gpio[5].addListener(listener);
+    setPad(rp2040, 5, PAD_PULL_UP | PAD_OD);
+    expect(listener).toHaveBeenLastCalledWith(GPIOPinState.InputPullUp, GPIOPinState.High);
+    expect(rp2040.gpio[5].value).toBe(GPIOPinState.InputPullUp);
+  });
+
+  it('pad OD를 다시 끄면 출력 상태로 돌아온다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, true);
+    setPad(rp2040, 5, PAD_PULL_UP | PAD_OD);
+    const listener = vi.fn();
+    rp2040.gpio[5].addListener(listener);
+    setPad(rp2040, 5, PAD_PULL_UP);
+    expect(listener).toHaveBeenLastCalledWith(GPIOPinState.High, GPIOPinState.InputPullUp);
   });
 });

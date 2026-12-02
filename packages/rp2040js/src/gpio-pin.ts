@@ -217,11 +217,11 @@ export class GPIOPin {
   }
 
   get value() {
-    if (this.outputEnable) {
+    // pad OD는 주변장치의 OE보다 우선하므로(표 346) OD가 켜지면 출력 상태가 아니다.
+    if (this.outputEnable && !this.outputDisable) {
       return this.outputValue ? GPIOPinState.High : GPIOPinState.Low;
     } else {
-      // TODO: check what happens when we enable both pullup/pulldown
-      // ANSWER: It is valid, see: 2.19.4.1. Bus Keeper Mode, datasheet p240
+      // PUE와 PDE가 함께 켜지는 것은 유효하다. bus keeper 모드다(§2.19.4.1).
       if (this.pulldownEnabled && this.pullupEnabled) {
         // Pull high when high, pull low when low:
         return GPIOPinState.InputBusKeeper;
