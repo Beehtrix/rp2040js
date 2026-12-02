@@ -28,7 +28,6 @@ const CTRL_ENABLE_ENABLE = 0xfab;
 const STATUS_STABLE = 0x80000000; // bit 31
 const STATUS_BADWRITE = 0x01000000; // bit 24
 const STATUS_ENABLED = 0x00001000; // bit 12
-const STATUS_FREQ_RANGE_BITS = 0x00000003;
 
 // DORMANT register values
 const DORMANT_VALUE = 0x636f6d61; // "coma" in ASCII

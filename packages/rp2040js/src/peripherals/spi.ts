@@ -28,8 +28,6 @@ const SCR_MASK = 0xff;
 const SCR_SHIFT = 8;
 const SPH = 1 << 7;
 const SPO = 1 << 6;
-const FRF_MASK = 0x3;
-const FRF_SHIFT = 4;
 const DSS_MASK = 0xf;
 const DSS_SHIFT = 0;
 
@@ -54,7 +52,6 @@ const SSPDR_DATA_MASK = 0xffff;
 
 // SSPCPSR bits:
 const CPSDVSR_MASK = 0xfe;
-const CPSDVSR_SHIFT = 0;
 
 // SSPDMACR bits:
 const TXDMAE = 1 << 1;

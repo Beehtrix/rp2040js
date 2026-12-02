@@ -39,8 +39,6 @@ const HOST_EPX_DATA = 0x180;
 // Endpoint Control bits
 const USB_CTRL_DOUBLE_BUF = 1 << 30;
 const USB_CTRL_INTERRUPT_PER_TRANSFER = 1 << 29;
-const EP_CTRL_ENABLE_BITS = 1 << 31;
-const EP_CTRL_BUFFER_TYPE_LSB = 26;
 const EP_CTRL_HOST_INTERRUPT_INTERVAL_LSB = 16;
 
 // Buffer Control bits
@@ -48,7 +46,6 @@ const USB_BUF_CTRL_AVAILABLE = 1 << 10;
 const USB_BUF_CTRL_FULL = 1 << 15;
 const USB_BUF_CTRL_LEN_MASK = 0x3ff;
 const USB_BUF_CTRL_DATA1_PID = 1 << 13;
-const USB_BUF_CTRL_LAST = 1 << 14;
 // Buffer1
 const USB_BUF1_SHIFT = 16;
 const USB_BUF1_OFFSET = 64;
@@ -86,26 +83,8 @@ const HOST_NDEVICE = 1 << 1;
 const CONTROLLER_EN = 1 << 0;
 
 // SIE_CTRL bits (host mode)
-const SIE_CTRL_EP0_INT_STALL = 1 << 31;
-const SIE_CTRL_EP0_DOUBLE_BUF = 1 << 30;
-const SIE_CTRL_EP0_INT_1BUF = 1 << 29;
-const SIE_CTRL_EP0_INT_2BUF = 1 << 28;
-const SIE_CTRL_EP0_INT_NAK = 1 << 27;
-const SIE_CTRL_DIRECT_EN = 1 << 26;
-const SIE_CTRL_DIRECT_DP = 1 << 25;
-const SIE_CTRL_DIRECT_DM = 1 << 24;
-const SIE_CTRL_TRANSCEIVER_PD = 1 << 18;
-const SIE_CTRL_RPU_OPT = 1 << 17;
-const SIE_CTRL_PULLUP_EN = 1 << 16;
-const SIE_CTRL_PULLDOWN_EN = 1 << 15;
 const SIE_CTRL_RESET_BUS = 1 << 13;
-const SIE_CTRL_RESUME = 1 << 12;
-const SIE_CTRL_VBUS_EN = 1 << 11;
-const SIE_CTRL_KEEP_ALIVE_EN = 1 << 10;
 const SIE_CTRL_SOF_EN = 1 << 9;
-const SIE_CTRL_SOF_SYNC = 1 << 8;
-const SIE_CTRL_PREAMBLE_EN = 1 << 6;
-const SIE_CTRL_STOP_TRANS = 1 << 4;
 const SIE_CTRL_RECEIVE_DATA = 1 << 3;
 const SIE_CTRL_SEND_DATA = 1 << 2;
 const SIE_CTRL_SEND_SETUP = 1 << 1;
@@ -125,9 +104,6 @@ const SIE_TRANS_COMPLETE = 1 << 18;
 const SIE_SETUP_REC = 1 << 17;
 const SIE_CONNECTED = 1 << 16;
 const SIE_RESUME = 1 << 11;
-const SIE_VBUS_OVER_CURR = 1 << 10;
-const SIE_SPEED = 1 << 9;
-const SIE_SPEED_LS_VALUE = 1; // Low speed
 const SIE_SPEED_FS_VALUE = 2; // Full speed
 const SIE_SUSPENDED = 1 << 4;
 const SIE_LINE_STATE_MASK = 0x3;
@@ -149,13 +125,8 @@ const TO_PHY = 1 << 0;
 // USB_PWR bits
 const PWR_VBUS_DETECT = 1 << 3;
 const PWR_VBUS_DETECT_OVERRIDE_EN = 1 << 2;
-const PWR_OVERCURR_DETECT = 1 << 1;
-const PWR_OVERCURR_DETECT_EN = 1 << 0;
 
 // INTR bits (directly from RP2040 datasheet)
-const INTR_EP_STALL_NAK = 1 << 19;
-const INTR_ABORT_DONE = 1 << 18;
-const INTR_DEV_SOF = 1 << 17;
 const INTR_SETUP_REQ = 1 << 16;
 const INTR_DEV_RESUME_FROM_HOST = 1 << 15;
 const INTR_DEV_SUSPEND = 1 << 14;
@@ -171,7 +142,6 @@ const INTR_ERROR_DATA_SEQ = 1 << 5;
 const INTR_BUFF_STATUS = 1 << 4;
 const INTR_TRANS_COMPLETE = 1 << 3;
 const INTR_HOST_SOF = 1 << 2;
-const INTR_HOST_RESUME = 1 << 1;
 const INTR_HOST_CONN_DIS = 1 << 0;
 
 // SIE Line states

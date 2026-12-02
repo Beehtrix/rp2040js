@@ -49,14 +49,10 @@ const IC_COMP_VERSION = 0xf8; // I2C Component Version Register
 const IC_COMP_TYPE = 0xfc; // I2C Component Type Register
 
 // IC_CON bits:
-const STOP_DET_IF_MASTER_ACTIVE = 1 << 10;
-const RX_FIFO_FULL_HLD_CTRL = 1 << 9;
 const TX_EMPTY_CTRL = 1 << 8;
-const STOP_DET_IFADDRESSED = 1 << 7;
 const IC_SLAVE_DISABLE = 1 << 6;
 const IC_RESTART_EN = 1 << 5;
 const IC_10BITADDR_MASTER = 1 << 4;
-const IC_10BITADDR_SLAVE = 1 << 3;
 const SPEED_SHIFT = 1;
 const SPEED_MASK = 0x3;
 const MASTER_MODE = 1 << 0;
@@ -71,7 +67,6 @@ const SPECIAL = 1 << 11;
 const GC_OR_START = 1 << 10;
 
 // IC_STATUS bits:
-const SLV_ACTIVITY = 1 << 6;
 const MST_ACTIVITY = 1 << 5;
 const RFF = 1 << 4;
 const RFNE = 1 << 3;
@@ -90,16 +85,8 @@ const IC_ENABLE_WRITE_BITS = 0x7;
 const TX_FLUSH_CNT_MASK = 0x1ff;
 const TX_FLUSH_CNT_SHIFT = 23;
 const ABRT_USER_ABRT = 1 << 16;
-const ABRT_SLVRD_INT = 1 << 15;
-const ABRT_SLV_ARBLOST = 1 << 14;
-const ABRT_SLVFLUSH_TXFIFO = 1 << 13;
 const ARB_LOST = 1 << 12;
-const ABRT_MASTER_DIS = 1 << 11;
-const ABRT_10B_RD_NORSTRT = 1 << 10;
 const ABRT_SBYTE_NORSTRT = 1 << 9;
-const ABRT_HS_NORSTRT = 1 << 8;
-const ABRT_SBYTE_ACKDET = 1 << 7;
-const ABRT_HS_ACKDET = 1 << 6;
 const ABRT_GCALL_READ = 1 << 5;
 const ABRT_GCALL_NOACK = 1 << 4;
 const ABRT_TXDATA_NOACK = 1 << 3;

@@ -118,7 +118,6 @@ const INCR_WRITE = 1 << 5;
 const INCR_READ = 1 << 4;
 const DATA_SIZE_MASK = 0x3;
 const DATA_SIZE_SHIFT = 2;
-const HIGH_PRIORITY = 1 << 1;
 const EN = 1 << 0;
 const CHn_CTRL_TRIG_WRITE_MASK = 0xffffff;
 const CHn_CTRL_TRIG_WC_MASK = READ_ERROR | WRITE_ERROR;
