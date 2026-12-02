@@ -34,7 +34,7 @@ const STAT_FIFO_EMPTY = 1 << 1;
  * 캐시 SRAM은 `CTRL.EN`과 `CTRL.POWER_DOWN`이 모두 0일 때 16KB SRAM으로 열린다(`readSramWord`, `writeSramWord`).
  * 내용은 칩 리셋·`reset()`·`FLUSH`로 지우지 않는다.
  * - `CTRL`은 쓸 수 있는 필드를 저장한다. `ERR_BADWRITE`는 XIP 미러 쓰기의 버스 폴트 여부를 정한다.
- *   `EN`·`POWER_DOWN`은 저장만 한다.
+ *   `EN`·`POWER_DOWN`은 캐시 SRAM 접근 가능 여부를 정한다. flash 읽기에는 영향이 없다.
  * - `FLUSH` 쓰기는 바로 끝난다. `STAT`은 flush 완료와 빈 FIFO를 읽는다.
  * - `CTR_HIT`은 캐시가 없어 0을 읽는다.
  * - `CTR_ACC`는 XIP 접근을 세지 않아 0을 읽는다. 하드웨어는 XIP 접근마다 올린다(표 160).

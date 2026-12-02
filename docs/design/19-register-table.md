@@ -70,6 +70,7 @@ PLL·IO_BANK0·PADS·PWM·UART CR·I2C IC_ENABLE·XOSC·ADC·CLOCKS·TIMER·RTC�
 - ROSC COUNT는 ROSC 주파수로 0까지 센다. ROSC가 켜져 있고 안정적이며 dormant가 아닌 동안만 센다.
 - SYSCFG PROCn_HALTED는 디버거 정지를 따른다. DBGFORCE의 SWDO는 0으로 읽는다.
 - USB USBPHY_DIRECT의 RX_* 읽기 전용 비트는 0으로 읽는다. 선로 상태를 모델링하지 않는다.
+- XIP CTRL은 표 밖 `switch`가 맡는다. `EN`·`POWER_DOWN`은 XIP 캐시 SRAM(`0x15000000`) 접근 가능 여부를 정한다([버스](02-bus.md)).
 - XIP STREAM_FIFO는 0을 읽는다. 스트리밍 전송을 모델링하지 않아 STREAM_CTR는 줄지 않는다.
 - SSI ISR·RISR·*ICR는 0을 읽는다. SSI 인터럽트를 모델링하지 않는다. IMR은 저장만 한다.
 - 효과 없이 저장만 하는 레지스터: MPU 영역(주소 검사 없음), SYSCFG MEMPOWERDOWN·DBGFORCE·PROC_IN_SYNC_BYPASS, ROSC PHASE, UART UARTILPR, I2C IC_ACK_GENERAL_CALL.

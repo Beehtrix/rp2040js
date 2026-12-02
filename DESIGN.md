@@ -10,7 +10,7 @@
 | [하드웨어 정확도 검토](docs/rp2040-hardware-audit.md)           | 데이터시트와 대조한 레지스터·메모리·타이밍 차이, 수정 결과, 미검증 범위.                                                                       |
 | [외부 펌웨어 호환성](docs/firmware-compatibility.md)            | 배포 UF2를 실행한 결과, 실패 원인, 시도하지 않은 후보와 이유.                                                                                  |
 | [클록 트리](docs/design/01-clock-tree.md)                       | `RPClocks`의 기본값, 0 Hz 규칙(모델 없음·생성기 정지·꺼진 소스), 재계산 시점, 알림 순서, 구독 계약.                                            |
-| [버스](docs/design/02-bus.md)                                   | `RPBus`의 주소 창 표, 창별 8·16비트 정책, 빠른 경로 순서, 정렬 처리, 데이터시트와 다르게 둔 동작.                                              |
+| [버스](docs/design/02-bus.md)                                   | `RPBus`의 주소 창 표, 창별 8·16비트 정책, XIP 캐시 SRAM(`0x15`) 창, 빠른 경로 순서, 정렬 처리, 데이터시트와 다르게 둔 동작.                    |
 | [SSI와 flash 쓰기](docs/design/03-ssi-flash.md)                 | SS 레벨 결정 규칙, CS가 올라가는 시점의 가정, flash 명령 확정 시점, bootrom을 건너뛸 때 필요한 설정.                                           |
 | [PIO 타이밍](docs/design/04-pio-timing.md)                      | PIO 분주기와 가상 시계 알람, 명령 사이클 규칙(delay·stall·EXEC), 가정.                                                                         |
 | [HardFault와 lockup](docs/design/05-hardfault.md)               | HardFault 진입 조건(SVC 승격 포함), 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, PUSH·POP·예외 진입 사이클, 가정과 한계.        |

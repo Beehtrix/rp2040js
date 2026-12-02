@@ -37,7 +37,7 @@ bootrom B1은 flash 부팅에서 RESETS의 TIMER·IO_QSPI·PADS_QSPI만 리셋�
 
 ## 리셋
 
-`RP2040.reset()`은 QSPI·XIP 경로를 리셋값으로 돌린다. bootrom과 부트 2단계가 이 상태를 전제로 SSI와 flash를 설정하기 때문이다.
+`RP2040.reset()`은 QSPI·XIP 경로를 리셋값으로 돌린다. XIP 캐시 SRAM 내용은 지우지 않는다([버스](02-bus.md)). bootrom과 부트 2단계가 이 상태를 전제로 SSI와 flash를 설정하기 때문이다.
 
 - `RPXIPCtrl`, `RPSSI`, `RPIOQSPI`, PADS_QSPI 레지스터를 리셋값으로 돌린다. SSI 수신 FIFO도 비운다. SSI `SPI_CTRLR0` 리셋값은 XIP_CMD 0x03이다.
 - `SPIFlash.reset()`은 휘발성 상태만 지운다. WEL을 끄고 CS 구간에서 받던 명령을 확정하지 않고 버린다.

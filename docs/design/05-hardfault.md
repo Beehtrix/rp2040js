@@ -19,7 +19,7 @@
 
 - 할당되지 않은 힌트(`0xbfX0`)는 NOP이다. 하위 4비트가 0이 아닌 `0xbfXY`는 IT(ARMv7-M)라 정의되지 않았다.
 - `BKPT`는 HardFault가 아니다. `RP2040.onBreak`를 부른다. gdb 서버와 `Simulator`가 이 훅을 쓴다.
-- 버스 폴트 접근은 [버스](02-bus.md)가 센다. 미매핑 주소 읽기·쓰기, 32비트 비정렬 접근, XIP 미러 쓰기(XIP_CTRL `CTRL.ERR_BADWRITE`가 1일 때)가 해당한다. 하드웨어에 있지만 모델이 없는 XIP 캐시 SRAM·XIP_AUX 창은 폴트가 아니다.
+- 버스 폴트 접근은 [버스](02-bus.md)가 센다. 미매핑 주소 읽기·쓰기, 32비트 비정렬 접근, XIP 미러 쓰기(XIP_CTRL `CTRL.ERR_BADWRITE`가 1일 때)가 해당한다. XIP 캐시 SRAM 창(`0x15000000`)은 `CTRL.EN`이나 `CTRL.POWER_DOWN`이 1이면 폴트이고, 모델이 없는 XIP_AUX 창은 폴트가 아니다.
 - 16비트 비정렬 폴트는 버스가 아니라 코어의 LDRH·LDRSH·STRH가 판단한다. 버스의 16비트 접근은 명령 페치·DMA·GDB도 지나므로 바꾸지 않는다.
 - 32비트 비정렬 폴트도 코어가 먼저 판단한다. 폴트 접근은 읽지도 쓰지도 않고 `busFaults`만 올린다. 버스(`RP2040.readUint32`·`writeUint32`)는 DMA·GDB용으로 내림 정렬한 워드에 접근하는 동작을 그대로 둔다.
 - 비정렬 폴트가 난 LDR·LDRH·LDRSH는 Rt를 바꾸지 않는다. 비정렬 STR·STRH·STMIA는 메모리를 바꾸지 않는다. 비정렬 LDMIA는 해당 워드를 0으로 읽는다. 미매핑 주소 폴트는 버스가 값을 돌려주므로 아래 한계 절을 따른다.
