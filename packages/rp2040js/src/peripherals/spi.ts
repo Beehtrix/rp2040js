@@ -111,19 +111,27 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     return this.rp2040.clocks.frequency('peri') / (this.clockDivisor * (1 + scr));
   }
 
-  private updateDMATx() {
-    if (this.txFIFO.full) {
-      this.rp2040.dma.clearDREQ(this.dreq.tx);
+  /**
+   * DMA 요청(DREQ)을 SSP 상태에 맞춘다. 데이터시트 §4.4.3.16:
+   * - SSPTXDMASREQ: TX FIFO에 빈칸이 하나 이상 있을 때 켜진다.
+   * - SSPRXDMASREQ: RX FIFO에 데이터가 하나 이상 있을 때 켜진다.
+   * - SSE=0이면 TX·RX 요청을 모두 내린다.
+   * - TXDMAE·RXDMAE가 0이면 그 방향 요청을 내린다. UART와 같은 해석이다.
+   * 에뮬레이터의 DREQ는 단일 요청만 모델링한다. 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
+   */
+  private updateDMARequests() {
+    const { dma } = this.rp2040;
+    const txRequest = this.enabled && !!(this.dmaControl & TXDMAE) && !this.txFIFO.full;
+    const rxRequest = this.enabled && !!(this.dmaControl & RXDMAE) && !this.rxFIFO.empty;
+    if (txRequest) {
+      dma.setDREQ(this.dreq.tx);
     } else {
-      this.rp2040.dma.setDREQ(this.dreq.tx);
+      dma.clearDREQ(this.dreq.tx);
     }
-  }
-
-  private updateDMARx() {
-    if (this.rxFIFO.empty) {
-      this.rp2040.dma.clearDREQ(this.dreq.rx);
+    if (rxRequest) {
+      dma.setDREQ(this.dreq.rx);
     } else {
-      this.rp2040.dma.setDREQ(this.dreq.rx);
+      dma.clearDREQ(this.dreq.rx);
     }
   }
 
@@ -134,8 +142,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     readonly dreq: ISPIDMAChannels,
   ) {
     super(rp2040, name);
-    this.updateDMATx();
-    this.updateDMARx();
+    this.updateDMARequests();
   }
 
   /**
@@ -198,8 +205,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
       this.checkInterrupts();
     }
 
-    this.updateDMATx();
-    this.updateDMARx();
+    this.updateDMARequests();
   }
 
   readUint32(offset: number) {
@@ -260,6 +266,8 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         return;
       case SSPCR1:
         this.control1 = value;
+        // SSE가 바뀌면 DMA 요청이 바뀐다
+        this.updateDMARequests();
         return;
       case SSPDR:
         if (!this.txFIFO.full) {
@@ -277,7 +285,9 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         this.checkInterrupts();
         return;
       case SSPDMACR:
-        this.dmaControl = value;
+        // bit 31:2는 Reserved다(표 527)
+        this.dmaControl = value & (TXDMAE | RXDMAE);
+        this.updateDMARequests();
         return;
       case SSPICR:
         // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다.

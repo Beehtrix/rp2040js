@@ -1,8 +1,9 @@
-// SSPICR(WC) 쓰기를 RP2040 버스로 확인한다. 공개 API만 쓰고 SPI0의 레지스터 주소는 데이터시트 표 526을 따른다.
+// SPI0 레지스터를 RP2040 버스로 확인한다. 공개 API만 쓰고 레지스터 주소는 데이터시트 표 517을 따른다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { DREQChannel } from './dma.js';
 
 const SPI0_BASE = 0x4003c000;
 const SSPDR = SPI0_BASE + 0x008;
@@ -94,5 +95,120 @@ describe('RPSPI: 리셋 직후 SSPRIS', () => {
     rp2040.writeUint32(SSPIMSC, TXRIS);
     expect(rp2040.readUint32(SSPMIS)).toBe(TXRIS);
     expect(rp2040.readUint32(NVIC_ISPR) & (1 << SPI0_IRQ)).toBe(1 << SPI0_IRQ);
+  });
+});
+
+const SSPCR0 = SPI0_BASE + 0x000;
+const SSPCR1 = SPI0_BASE + 0x004;
+const DSS_8BIT = 7; // 데이터 크기 8비트
+const SSPDMACR = SPI0_BASE + 0x024;
+const SSE = 1 << 1;
+const TXDMAE = 1 << 1;
+const RXDMAE = 1 << 0;
+
+// DMA 채널 0 레지스터(데이터시트 §2.5.7)
+const DMA_CH0_READ_ADDR = 0x50000000;
+const DMA_CH0_WRITE_ADDR = 0x50000004;
+const DMA_CH0_TRANS_COUNT = 0x50000008;
+const DMA_CH0_CTRL_TRIG = 0x5000000c;
+const DMA_EN = 1 << 0;
+const DMA_TREQ_SEL_SHIFT = 15;
+
+/** SPI0의 TX·RX DREQ 상태를 읽는다. */
+function spiDREQ(rp2040: RP2040) {
+  return {
+    tx: rp2040.dma.dreq[DREQChannel.DREQ_SPI0_TX],
+    rx: rp2040.dma.dreq[DREQChannel.DREQ_SPI0_RX],
+  };
+}
+
+// §4.4.3.16: SSP가 꺼져 있거나 DMA enable 비트가 0이면 요청 신호를 모두 내린다.
+describe('RPSPI: DMA 요청(DREQ)', () => {
+  it('리셋 직후에는 TX FIFO가 비어 있어도 SSE·TXDMAE가 0이라 TX DREQ가 내려가 있다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
+  });
+
+  it('TXDMAE만 켜고 SSE가 0이면 TX DREQ가 서지 않고 SSE를 켜면 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPDMACR, TXDMAE);
+    expect(spiDREQ(rp2040).tx).toBe(false);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(spiDREQ(rp2040).tx).toBe(true);
+  });
+
+  it('SSE만 켜고 SSPDMACR가 0이면 RX FIFO에 데이터가 있어도 DREQ가 서지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x12); // 기본 onTransmit이 바로 완료해 RX FIFO에 1개
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
+  });
+
+  it('RXDMAE를 켜면 RX FIFO에 데이터가 있는 동안 RX DREQ가 서고 다 읽으면 내려간다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x12);
+    rp2040.writeUint32(SSPDMACR, RXDMAE);
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: true });
+    rp2040.readUint32(SSPDR);
+    expect(spiDREQ(rp2040).rx).toBe(false);
+  });
+
+  it('TX DREQ는 TX FIFO가 가득 차면 내려가고 빈칸이 생기면 다시 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    spi.onTransmit = () => {}; // 전송을 끝내지 않아 TX FIFO가 남는다
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDMACR, TXDMAE);
+    // 첫 값은 전송 중으로 빠지고 나머지 8개가 TX FIFO 8칸을 채운다
+    for (let i = 0; i < 9; i++) rp2040.writeUint32(SSPDR, i);
+    expect(spiDREQ(rp2040).tx).toBe(false);
+    spi.completeTransmit(0);
+    expect(spiDREQ(rp2040).tx).toBe(true);
+  });
+
+  it('SSPDMACR에 0을 쓰거나 SSE를 끄면 서 있던 DREQ가 바로 내려간다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x12);
+    rp2040.writeUint32(SSPDMACR, TXDMAE | RXDMAE);
+    expect(spiDREQ(rp2040)).toEqual({ tx: true, rx: true });
+    rp2040.writeUint32(SSPDMACR, 0);
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
+    rp2040.writeUint32(SSPDMACR, TXDMAE | RXDMAE);
+    rp2040.writeUint32(SSPCR1, 0);
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
+  });
+
+  it('DMA 채널을 먼저 켜도 TXDMAE를 쓰기 전에는 SSPDR로 전송하지 않는다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const sent: number[] = [];
+    rp2040.spi[0].onTransmit = (value) => {
+      sent.push(value);
+      rp2040.spi[0].completeTransmit(0);
+    };
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint8(0x20001000, 0x5a);
+    // 채널 0: SRAM 1바이트를 SSPDR로, SPI0 TX DREQ로 페이싱
+    rp2040.writeUint32(DMA_CH0_READ_ADDR, 0x20001000);
+    rp2040.writeUint32(DMA_CH0_WRITE_ADDR, SSPDR);
+    rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 1);
+    rp2040.writeUint32(
+      DMA_CH0_CTRL_TRIG,
+      DMA_EN | (DREQChannel.DREQ_SPI0_TX << DMA_TREQ_SEL_SHIFT),
+    );
+    clock.advance(10);
+    expect(sent).toEqual([]);
+    rp2040.writeUint32(SSPDMACR, TXDMAE);
+    clock.advance(10);
+    expect(sent).toEqual([0x5a]);
+  });
+
+  it('SSPDMACR는 bit 1:0만 저장한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPDMACR, 0xffffffff);
+    expect(rp2040.readUint32(SSPDMACR)).toBe(TXDMAE | RXDMAE);
   });
 });
