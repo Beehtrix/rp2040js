@@ -9,6 +9,10 @@ import { bit } from '../utils/bit.js';
 
 const DMA_BASE = 0x50000000;
 const CLK_SYS_DIV = 0x40008040; // INT 필드를 키우면 clk_sys가 내려간다
+const CLK_SYS_CTRL = 0x4000803c;
+const CLK_SYS_CTRL_AUX_XOSC = (3 << 5) | 1; // AUXSRC=xosc_clksrc, SRC=clksrc_clk_sys_aux
+const XOSC_CTRL = 0x40024000;
+const XOSC_ENABLE_1_15MHZ = 0xfabaa0; // ENABLE=0xfab, FREQ_RANGE=1_15MHZ
 const TIMER = (n: number) => DMA_BASE + 0x420 + n * 4;
 const EN = bit(0);
 const INCR_READ = bit(4);
@@ -249,6 +253,21 @@ describe('DMA 페이싱: 클록 주파수와 리셋', () => {
     expect(done(cpu, 0)).toBe(1);
     clock.tick(2);
     expect(done(cpu, 0)).toBe(2);
+  });
+
+  // 12 MHz XOSC로 clk_sys를 돌리면 주기가 83.33… ns라 시각에 반올림 오차가 낀다.
+  // 가상 시간 약 83분 뒤에 TIMERn을 쓰면 그 오차가 경계 허용 오차보다 커진다.
+  it('가상 시간이 오래 흐른 뒤 TIMERn을 써도 TREQ마다 한 번만 전송한다', () => {
+    const { clock, cpu } = setup();
+    cpu.writeUint32(XOSC_CTRL, XOSC_ENABLE_1_15MHZ);
+    cpu.writeUint32(CLK_SYS_CTRL, CLK_SYS_CTRL_AUX_XOSC);
+    const cycle = 1e9 / cpu.clocks.frequency('sys');
+    expect(cycle).toBeCloseTo(1e9 / 12e6);
+    clock.tick(5e12);
+    cpu.writeUint32(TIMER(0), timerValue(1, 1));
+    start(cpu, 0, 0, 50);
+    clock.tick(3.5 * cycle);
+    expect(done(cpu, 0, 50)).toBe(3);
   });
 
   it('칩 리셋은 TIMER 값과 진행 중인 페이싱을 지운다', () => {

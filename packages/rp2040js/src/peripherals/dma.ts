@@ -379,7 +379,11 @@ export class RPDMAChannel {
     return 0;
   }
 
-  writeUint32(offset: number, value: number) {
+  /**
+   * @param clearValue WC 비트(`READ_ERROR`·`WRITE_ERROR`)를 지울 값. 원자적 별칭 쓰기는 읽은 CTRL과 합친 `value`에
+   *   이미 선 오류 비트가 남아 있으므로 쓴 원래 값을 따로 넘긴다(데이터시트 §2.1.2).
+   */
+  writeUint32(offset: number, value: number, clearValue = value) {
     switch (offset) {
       case CHn_READ_ADDR:
       case CHn_AL1_READ_ADDR:
@@ -407,7 +411,7 @@ export class RPDMAChannel {
       case CHn_AL2_CTRL:
       case CHn_AL3_CTRL: {
         this.ctrl = (this.ctrl & ~CHn_CTRL_TRIG_WRITE_MASK) | (value & CHn_CTRL_TRIG_WRITE_MASK);
-        this.ctrl &= ~(value & CHn_CTRL_TRIG_WC_MASK); // Handle write-clear (WC) bits
+        this.ctrl &= ~(clearValue & CHn_CTRL_TRIG_WC_MASK); // Handle write-clear (WC) bits
         const treq = (this.ctrl >> TREQ_SEL_SHIFT) & TREQ_SEL_MASK;
         if (treq !== this.treqValue) {
           this.credit = 0; // TREQ_SEL을 바꾸면 신용을 지운다(데이터시트에 없는 가정)
@@ -571,10 +575,20 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   /**
    * SNIFF_DATA의 원자적 SET·CLR·XOR은 누산값에 바로 적용한다(데이터시트 §2.1.2).
    * 기본 구현은 읽은 값으로 계산하므로 OUT_REV·OUT_INV가 켜져 있으면 변환된 값이 저장된다.
+   * 채널 레지스터의 원자적 쓰기는 합친 값과 함께 쓴 원래 값을 채널에 넘긴다. CTRL의 WC 비트는 원래 값으로 지운다.
    */
   writeUint32Atomic(offset: number, value: number, atomicType: number) {
     if (offset === SNIFF_DATA && atomicType !== 0) {
       this.sniffData = atomicUpdate(this.sniffData, atomicType, value) >>> 0;
+      return;
+    }
+    if (atomicType !== 0 && (offset & 0x7ff) < CHANNEL_REGISTERS_SIZE) {
+      // 채널 CTRL의 WC 비트는 쓴 원래 값의 1인 비트로만 지운다. 합친 값으로 지우면 SET·CLR·XOR이
+      // 다른 비트를 바꿀 때마다 선 오류 비트가 지워진다.
+      const channel = this.channels[(offset & 0x7ff) >> 6];
+      const channelOffset = offset & CHANNEL_REGISTERS_MASK;
+      const merged = atomicUpdate(channel.readUint32(channelOffset), atomicType, value) >>> 0;
+      channel.writeUint32(channelOffset, merged, value);
       return;
     }
     super.writeUint32Atomic(offset, value, atomicType);

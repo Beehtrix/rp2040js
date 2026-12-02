@@ -3,6 +3,7 @@
 // 규칙은 docs/design/18-dma-pacing.md에 있다.
 
 // 주기 경계에 닿은 시각을 가려내는 허용 오차(주기 단위). 알람 시각에 낀 부동소수 잡음을 흡수한다.
+// 상대 오차는 시각(ns)을 주기로 나눈 크기에 곱한다.
 const BOUNDARY_TOLERANCE = 1e-6;
 const BOUNDARY_RELATIVE_TOLERANCE = 1e-14;
 
@@ -59,9 +60,11 @@ export class PacingTimer {
     }
     const elapsed = (afterNanos - this.startNanos) / cycleNanos;
     const nearest = Math.round(elapsed);
+    // 상대 허용 오차는 경과 주기 수가 아니라 시각의 크기에 비례해야 한다. TREQ 시각의 반올림 오차는
+    // `startNanos`·`afterNanos` 자체의 부동소수 한 단위를 따르므로, 시작이 늦으면 경과가 짧아도 오차가 크다.
+    const scale = Math.max(Math.abs(afterNanos), Math.abs(this.startNanos)) / cycleNanos;
     const onBoundary =
-      Math.abs(elapsed - nearest) <=
-      BOUNDARY_TOLERANCE + Math.abs(elapsed) * BOUNDARY_RELATIVE_TOLERANCE;
+      Math.abs(elapsed - nearest) <= BOUNDARY_TOLERANCE + scale * BOUNDARY_RELATIVE_TOLERANCE;
     // 지난 주기 경계의 번호. 시작 전이면 0이다.
     const passed = Math.max(onBoundary ? nearest : Math.floor(elapsed), 0);
     const cycle = x >= y ? passed + 1 : ceilMulDiv(floorMulDiv(passed, x, y) + 1, y, x);

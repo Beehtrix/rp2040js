@@ -39,6 +39,10 @@ const WRITE_ADDR = 0x04;
 const TRANS_COUNT = 0x08;
 const CTRL_TRIG = 0x0c;
 const AL1_CTRL = 0x10;
+// 원자적 별칭 주소 오프셋(데이터시트 §2.1.2)
+const ATOMIC_XOR = 0x1000;
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLR = 0x3000;
 
 function ctrlValue(sizeCode: number, extra = 0) {
   return (
@@ -217,6 +221,30 @@ describe('DMA 버스 오류 정지: 오류 비트', () => {
     const { cpu } = readErrorChannel();
     cpu.writeUint32(reg(0, AL1_CTRL), ctrlValue(2) | WRITE_ERROR);
     expect(ctrl(cpu) & (READ_ERROR | AHB_ERROR)).toBe(READ_ERROR | AHB_ERROR);
+  });
+
+  // 원자적 별칭은 읽은 CTRL과 쓴 값을 합쳐 쓴다. 지우기는 쓴 원래 값의 1인 비트로만 한다(w1c 규칙).
+  it('원자적 SET·XOR 별칭으로 다른 비트를 쓰면 오류 비트가 남는다', () => {
+    const { cpu } = readErrorChannel();
+    const HIGH_PRIORITY = bit(1);
+    cpu.writeUint32(reg(0, AL1_CTRL) + ATOMIC_SET, HIGH_PRIORITY);
+    expect(ctrl(cpu) & (READ_ERROR | AHB_ERROR | HIGH_PRIORITY)).toBe(
+      READ_ERROR | AHB_ERROR | HIGH_PRIORITY,
+    );
+    cpu.writeUint32(reg(0, AL1_CTRL) + ATOMIC_XOR, HIGH_PRIORITY);
+    expect(ctrl(cpu) & (READ_ERROR | AHB_ERROR | HIGH_PRIORITY)).toBe(READ_ERROR | AHB_ERROR);
+  });
+
+  it('원자적 CLR 별칭으로 다른 비트를 지우면 오류 비트가 남는다', () => {
+    const { cpu } = readErrorChannel();
+    cpu.writeUint32(reg(0, AL1_CTRL) + ATOMIC_CLR, INCR_READ);
+    expect(ctrl(cpu) & (READ_ERROR | AHB_ERROR | INCR_READ)).toBe(READ_ERROR | AHB_ERROR);
+  });
+
+  it('원자적 별칭으로 READ_ERROR에 1을 쓰면 지워진다', () => {
+    const { cpu } = readErrorChannel();
+    cpu.writeUint32(reg(0, AL1_CTRL) + ATOMIC_SET, READ_ERROR);
+    expect(ctrl(cpu) & (READ_ERROR | AHB_ERROR)).toBe(0);
   });
 
   it('읽기·쓰기 오류가 함께 서면 하나만 지워도 AHB_ERROR는 남는다', () => {

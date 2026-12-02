@@ -148,6 +148,9 @@ describe('PacingTimer: 큰 시각과 소수 주기', () => {
     { x: 65534, y: 65535, from: 98765432101 },
     { x: 3, y: 65535, from: 999999999999 },
     { x: 40000, y: 65535, from: 31415926535 },
+    // 주기 번호 × X가 2^53(약 9e15)을 넘는다. 주기 번호가 Y의 배수(65535 × 15000012)라 그 주기의 TREQ 수가
+    // 정확히 정수다. 한 번에 곱하면 반올림으로 그 정수보다 작아져 TREQ 하나를 잘못 센다.
+    { x: 65533, y: 65535, from: 983_025_786_420 },
   ])('X=$x, Y=$y, 주기 $from 뒤 첫 TREQ가 정수 계산과 일치한다', ({ x, y, from }) => {
     const timer = new PacingTimer();
     timer.restart(x, y, 0);
@@ -197,6 +200,31 @@ describe('PacingTimer: 큰 시각의 부동소수 잡음', () => {
       at = next + (i % 2 ? 1 : -1) * Math.abs(next) * 2e-16;
     }
   });
+});
+
+describe('PacingTimer: 시작 시각이 큰 값일 때', () => {
+  // 시작 시각이 크면 `시작 + 주기 번호 × 주기`의 반올림 오차가 시작 시각의 부동소수 한 단위(수 분 뒤 1e-4 ns 이상)를 따른다.
+  // 경과 주기 수가 작아도 이 오차는 작아지지 않는다.
+  it.each([
+    { mhz: 133, startCycles: 1e10 },
+    { mhz: 48, startCycles: 1e11 },
+    { mhz: 125.5, startCycles: 1e11 },
+  ])(
+    'clk_sys $mhz MHz, 주기 $startCycles 에 시작해도 TREQ 시각으로 조회하면 다음 TREQ로 한 주기씩 나아간다',
+    ({ mhz, startCycles }) => {
+      const cycle = 1e9 / (mhz * 1e6);
+      const start = (startCycles + 0.3) * cycle;
+      const timer = new PacingTimer();
+      timer.restart(1, 1, start);
+      let at = start;
+      for (let i = 1; i <= 200; i++) {
+        const next = timer.nextTreq(at, cycle) as number;
+        expect(next).toBeGreaterThan(at);
+        expect(Math.round((next - start) / cycle)).toBe(i);
+        at = next;
+      }
+    },
+  );
 });
 
 describe('PacingTimer: 주기 길이가 바뀔 때', () => {
