@@ -21,7 +21,8 @@
     "test:micropython-spi": "pnpm --filter @rp2040js/demo test:micropython-spi",
     "test:flash-write": "pnpm --filter @rp2040js/demo test:flash-write",
     "test:bootrom-boot": "pnpm --filter @rp2040js/demo test:bootrom-boot",
-    "test:kaluma": "pnpm --filter @rp2040js/demo test:kaluma"
+    "test:kaluma": "pnpm --filter @rp2040js/demo test:kaluma",
+    "test:zeptoforth": "pnpm --filter @rp2040js/demo test:zeptoforth"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

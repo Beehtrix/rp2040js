@@ -1,0 +1,39 @@
+name: Test zeptoforth Release
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+jobs:
+  test-zeptoforth:
+    name: zeptoforth
+    runs-on: ubuntu-26.04
+    env:
+      # 릴리스 tarball에서 RP2040용 커널 UF2만 꺼낸다. 버전을 바꾸면 tarball의 SHA-256도 바꾼다.
+      ZEPTOFORTH_VERSION: 1.17.2.2
+      ZEPTOFORTH_SHA256: a7966712ac4b3b88a7c67183d40dbacb82d52e46648f477b48542a7c3a2e4a46
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Build library
+        run: pnpm build
+      # 데모는 apps/demo에서 실행되므로 펌웨어도 그 디렉터리에 둔다.
+      - name: Download zeptoforth
+        working-directory: apps/demo
+        run: |
+          curl -fsSL -o zeptoforth.tar.gz "https://github.com/tabemann/zeptoforth/releases/download/v${ZEPTOFORTH_VERSION}/zeptoforth-${ZEPTOFORTH_VERSION}.tar.gz"
+          echo "${ZEPTOFORTH_SHA256}  zeptoforth.tar.gz" | sha256sum -c -
+          tar -xzf zeptoforth.tar.gz -O "zeptoforth-${ZEPTOFORTH_VERSION}/bin/${ZEPTOFORTH_VERSION}/rp2040/zeptoforth_kernel-${ZEPTOFORTH_VERSION}.uf2" > zeptoforth_kernel.uf2
+      - name: Test zeptoforth
+        working-directory: apps/demo
+        run: timeout 30 pnpm test:zeptoforth
