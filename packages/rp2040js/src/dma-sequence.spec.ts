@@ -12,11 +12,16 @@ function setup({ delay = 1000 as number | null, enabled = true } = {}) {
     enabled,
     log: [] as string[],
     busyAtComplete: undefined as boolean | undefined,
+    // 전송 중에 할 일. 채널이 전송 중 자기 레지스터를 쓰는 경우를 흉내 낸다.
+    onMove: undefined as (() => void) | undefined,
   };
   const sequence: DMASequence = new DMASequence({
     clock,
     enabled: () => state.enabled,
-    moveOne: () => state.log.push('move'),
+    moveOne: () => {
+      state.log.push('move');
+      state.onMove?.();
+    },
     nextDelay: () => state.delay,
     onComplete: () => {
       state.busyAtComplete = sequence.busy;
@@ -114,5 +119,128 @@ describe('DMASequence: 중단과 리셋', () => {
     expect(sequence.busy).toBe(false);
     expect(sequence.remaining).toBe(0);
     expect(state.log).toEqual([]);
+  });
+});
+
+// 알람은 "BUSY이고 EN이 켜졌고 남은 전송 수가 1 이상"일 때만 건다. 길이 0 시퀀스만 완료용 알람을 0 ns 뒤로 건다.
+describe('DMASequence: 길이 0 시퀀스', () => {
+  it('길이 0으로 시작하면 같은 호출에서는 BUSY이고 0 ns 뒤 전송 없이 완료한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(0);
+    expect(sequence.busy).toBe(true);
+    expect(state.log).toEqual([]);
+    clock.advance(0);
+    expect(state.log).toEqual(['complete']);
+    expect(state.busyAtComplete).toBe(false);
+    expect(sequence.busy).toBe(false);
+  });
+
+  it('길이 0 시퀀스도 EN을 끄면 완료하지 않고 BUSY를 유지하며, 다시 켜면 완료한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(0);
+    state.enabled = false;
+    sequence.reschedule();
+    clock.advance(10);
+    expect(sequence.busy).toBe(true);
+    expect(state.log).toEqual([]);
+    state.enabled = true;
+    sequence.reschedule();
+    clock.advance(0);
+    expect(state.log).toEqual(['complete']);
+  });
+
+  it('완료한 뒤 reschedule을 불러도 전송하지 않고 남은 전송 수가 0이다', () => {
+    const { clock, sequence, state } = setup({ delay: 0 });
+    sequence.start(0);
+    clock.advance(0);
+    sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual(['complete']);
+    expect(sequence.remaining).toBe(0);
+  });
+});
+
+describe('DMASequence: 알람 조건', () => {
+  it('Idle에서 reschedule을 불러도 전송하지 않는다', () => {
+    const { clock, sequence, state } = setup({ delay: 0 });
+    sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual([]);
+    expect(sequence.remaining).toBe(0);
+  });
+
+  it('EN이 꺼진 채 reschedule을 불러도 이미 걸린 알람을 지운다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(2);
+    state.enabled = false;
+    sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual([]);
+  });
+
+  it('nextDelay가 null로 바뀌면 이미 걸린 알람을 지우고 DREQ를 기다린다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(2);
+    clock.advance(0.5);
+    state.delay = null;
+    sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual([]);
+    expect(sequence.busy).toBe(true);
+  });
+
+  it('남은 전송 수는 음수가 되지 않는다', () => {
+    const { clock, sequence, state } = setup({ delay: 0 });
+    sequence.start(1);
+    clock.advance(0);
+    for (let i = 0; i < 3; i++) {
+      sequence.reschedule();
+      clock.advance(1);
+    }
+    expect(state.log).toEqual(['move', 'complete']);
+    expect(sequence.remaining).toBe(0);
+  });
+});
+
+describe('DMASequence: 전송 중 상태 변경', () => {
+  it('abort는 남은 전송 수를 0으로 지운다', () => {
+    const { clock, sequence } = setup();
+    sequence.start(3);
+    clock.advance(1);
+    expect(sequence.remaining).toBe(2);
+    sequence.abort();
+    expect(sequence.remaining).toBe(0);
+  });
+
+  it('전송 중에 abort하면 카운터를 줄이거나 완료를 알리지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(1);
+    state.onMove = () => sequence.abort();
+    clock.advance(1);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(0);
+  });
+
+  it('전송 중에 EN이 꺼지면 다음 전송을 예약하지 않고 BUSY를 유지한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.onMove = () => {
+      state.enabled = false;
+    };
+    clock.advance(10);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(true);
+    expect(sequence.remaining).toBe(2);
+  });
+
+  it('마지막 전송 중에 EN이 꺼져도 시퀀스는 완료한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(1);
+    state.onMove = () => {
+      state.enabled = false;
+    };
+    clock.advance(1);
+    expect(state.log).toEqual(['move', 'complete']);
   });
 });

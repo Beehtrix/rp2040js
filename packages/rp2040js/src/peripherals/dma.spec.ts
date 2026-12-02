@@ -3,6 +3,7 @@ import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { bit } from '../utils/bit.js';
+import { DREQChannel } from './dma.js';
 
 const CH2_WRITE_ADDR = 0x50000084;
 const CH2_TRANS_COUNT = 0x50000088;
@@ -19,6 +20,7 @@ const INTS0 = 0x5000040c;
 const INTE1 = 0x50000414;
 const INTF1 = 0x50000418;
 const INTS1 = 0x5000041c;
+const CHAN_ABORT = 0x50000444;
 
 // First offset past the 12 per-channel register blocks (12 * 0x40 = 0x300).
 const DMA_BASE = 0x50000000;
@@ -487,5 +489,159 @@ describe('DMA: 인터럽트 레지스터와 IRQ 라인', () => {
     rp2040.dma.reset();
     expect([levels.get(IRQ.DMA_IRQ0), levels.get(IRQ.DMA_IRQ1)]).toEqual([false, false]);
     expect([INTR, INTE0, INTF1].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
+  });
+});
+
+// 전송 시퀀스(트리거부터 완료·중단까지)의 수명 규칙을 버스 경계에서 고정한다.
+// 가상 시계(MockClock)로 진행해 결정적이다. 규칙은 docs/design/16-dma-sequence.md에 있다.
+const SRC = 0x20001000;
+const DST = 0x20002000;
+const CTRL_TRIG_OFFSET = 0x0c;
+const AL1_CTRL_OFFSET = 0x10;
+const TRANS_COUNT_OFFSET = 0x08;
+const TIMER0_ADDR = DMA_BASE + 0x420;
+const TREQ_TIMER0 = 0x3b;
+const ATOMIC_XOR = 0x1000;
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLR = 0x3000;
+
+/** 항상 전송하는 32비트 복사 CTRL 값 */
+const CTRL_PERMANENT =
+  EN | INCR_READ | INCR_WRITE | (TREQ_PERMANENT << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT);
+
+/** TIMER0 페이싱(8 µs 간격)으로 전송하는 32비트 복사 CTRL 값 */
+const CTRL_SLOW =
+  EN | INCR_READ | INCR_WRITE | (TREQ_TIMER0 << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT);
+
+/** 채널 `channel`의 레지스터 주소 */
+function chReg(channel: number, offset: number) {
+  return DMA_BASE + channel * 0x40 + offset;
+}
+
+function isBusy(cpu: RP2040, channel: number) {
+  return !!(cpu.readUint32(chReg(channel, CTRL_TRIG_OFFSET)) & BUSY);
+}
+
+/** TIMER0을 X=1·Y=1000(clk_sys 125 MHz에서 8 µs 간격)으로 맞춘 칩과 시계 */
+function setupSlow() {
+  const clock = new MockClock();
+  const cpu = new RP2040(clock);
+  cpu.writeUint32(TIMER0_ADDR, (1 << 16) | 1000);
+  return { clock, cpu };
+}
+
+/**
+ * 채널 `channel`을 서로 겹치지 않는 RAM 영역에서 `count`번 복사하도록 설정한다.
+ * `trigger`가 false이면 트리거 없는 별칭(AL1_CTRL)에 CTRL을 쓴다.
+ * CHAIN_TO는 `chainTo`(기본은 자기 자신, 곧 체인 없음)로 정한다. 리셋값 0을 두면 채널 0으로 체인한다.
+ */
+function configureCopy(
+  cpu: RP2040,
+  channel: number,
+  count: number,
+  ctrl: number,
+  trigger = true,
+  chainTo = channel,
+) {
+  cpu.writeUint32(chReg(channel, 0x00), SRC + channel * 0x100);
+  cpu.writeUint32(chReg(channel, 0x04), DST + channel * 0x100);
+  cpu.writeUint32(chReg(channel, TRANS_COUNT_OFFSET), count);
+  cpu.writeUint32(
+    chReg(channel, trigger ? CTRL_TRIG_OFFSET : AL1_CTRL_OFFSET),
+    ctrl | (chainTo << CHAIN_TO_SHIFT),
+  );
+}
+
+describe('DMA: 전송 시퀀스 길이 0', () => {
+  it('길이 0으로 트리거하면 같은 호출에서는 BUSY이고 시계가 진행하면 완료 인터럽트와 함께 BUSY가 꺼진다', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    configureCopy(cpu, 0, 0, CTRL_PERMANENT);
+    expect(isBusy(cpu, 0)).toBe(true);
+    expect(cpu.readUint32(INTR)).toBe(0);
+    clock.advance(1);
+    expect(isBusy(cpu, 0)).toBe(false);
+    expect(cpu.readUint32(INTR)).toBe(1);
+  });
+
+  it('길이 0 채널이 끝나면 CHAIN_TO 채널이 시작한다', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    cpu.writeUint32(SRC + 0x100, 0xcafef00d);
+    configureCopy(cpu, 0, 0, CTRL_PERMANENT, true, 1);
+    configureCopy(cpu, 1, 1, CTRL_PERMANENT, false);
+    clock.advance(1);
+    expect(cpu.readUint32(DST + 0x100)).toBe(0xcafef00d);
+    expect(cpu.readUint32(INTR)).toBe(0b11);
+  });
+
+  it('길이 0 시퀀스가 끝난 뒤 CTRL을 다시 써도 가짜 전송을 하지 않고 카운터가 0이다', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    cpu.writeUint32(SRC, 0x12345678);
+    configureCopy(cpu, 0, 0, CTRL_PERMANENT);
+    clock.advance(1);
+    cpu.writeUint32(chReg(0, AL1_CTRL_OFFSET), CTRL_PERMANENT);
+    clock.advance(1);
+    expect(cpu.readUint32(DST)).toBe(0);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
+    expect(isBusy(cpu, 0)).toBe(false);
+  });
+
+  it('길이 0 시퀀스가 끝난 뒤 DREQ가 올라도 가짜 전송을 하지 않고 카운터가 0이다', () => {
+    const clock = new MockClock();
+    const cpu = new RP2040(clock);
+    cpu.writeUint32(SRC, 0x12345678);
+    const dreqCtrl = (DREQChannel.DREQ_PIO0_RX0 << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT);
+    configureCopy(cpu, 0, 0, EN | INCR_READ | INCR_WRITE | dreqCtrl);
+    clock.advance(1);
+    cpu.dreq.set(DREQChannel.DREQ_PIO0_RX0, true);
+    clock.advance(1);
+    expect(cpu.readUint32(DST)).toBe(0);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
+    expect(isBusy(cpu, 0)).toBe(false);
+  });
+});
+
+describe('DMA: 전송 시퀀스 중단', () => {
+  it('CHAN_ABORT는 남은 전송 수를 0으로 지우고 BUSY를 끄며 인터럽트와 체인을 내지 않는다', () => {
+    const { clock, cpu } = setupSlow();
+    configureCopy(cpu, 0, 4, CTRL_SLOW, true, 1);
+    configureCopy(cpu, 1, 1, CTRL_PERMANENT, false);
+    clock.advance(9); // 첫 전송(8 µs)만 끝난 시점
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(3);
+    cpu.writeUint32(CHAN_ABORT, 1);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
+    expect(isBusy(cpu, 0)).toBe(false);
+    clock.advance(100);
+    expect(cpu.readUint32(DST + 4)).toBe(0); // 둘째 전송은 일어나지 않는다
+    expect(isBusy(cpu, 1)).toBe(false);
+    expect(cpu.readUint32(INTR)).toBe(0);
+  });
+
+  it('중단한 채널을 다시 트리거하면 TRANS_COUNT에 쓴 값부터 새로 시작한다', () => {
+    const { clock, cpu } = setupSlow();
+    configureCopy(cpu, 0, 4, CTRL_SLOW);
+    clock.advance(9);
+    cpu.writeUint32(CHAN_ABORT, 1);
+    cpu.writeUint32(chReg(0, CTRL_TRIG_OFFSET), CTRL_SLOW);
+    expect(isBusy(cpu, 0)).toBe(true);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(4);
+  });
+});
+
+describe('DMA: 전송 알람과 TREQ 변경', () => {
+  it('CTRL을 다시 써서 TREQ를 DREQ로 바꾸면 이미 걸린 페이싱 알람을 취소하고 DREQ를 기다린다', () => {
+    const { clock, cpu } = setupSlow();
+    configureCopy(cpu, 0, 2, CTRL_SLOW);
+    clock.advance(4);
+    const dreqCtrl = (DREQChannel.DREQ_PIO0_RX0 << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT);
+    cpu.writeUint32(chReg(0, AL1_CTRL_OFFSET), EN | INCR_READ | INCR_WRITE | dreqCtrl);
+    clock.advance(20);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(2);
+    cpu.dreq.set(DREQChannel.DREQ_PIO0_RX0, true);
+    clock.advance(1);
+    expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
+    expect(isBusy(cpu, 0)).toBe(false);
   });
 });

@@ -43,7 +43,8 @@ export class DMASequence {
 
   /**
    * 새 시퀀스를 `count`번 전송으로 시작한다. EN이 꺼졌거나 이미 BUSY이면 무시한다.
-   * 이어서 첫 전송을 예약한다.
+   * `count`가 0이어도 BUSY를 켜고, 0 ns 뒤 알람에서 전송 없이 완료한다. 같은 호출 안에서는 끝내지 않는다.
+   * 길이 0 채널끼리 체인하면 호출이 끝없이 쌓이기 때문이다.
    */
   start(count: number) {
     if (!this.options.enabled() || this.running) {
@@ -51,23 +52,29 @@ export class DMASequence {
     }
     this.running = true;
     this.remainingCount = count;
-    if (this.remainingCount) {
-      this.scheduleNext();
-    }
+    this.reschedule();
   }
 
-  /** CTRL을 다시 썼거나 DREQ가 올랐을 때 알람을 상태에 맞게 다시 건다. EN이 꺼졌으면 알람을 지운다. */
+  /**
+   * 알람을 상태에 맞게 다시 건다. CTRL을 다시 썼거나 DREQ가 올랐을 때 부른다.
+   * 알람은 BUSY이고 EN이 켜졌고 남은 전송 수가 1 이상일 때만 건다. 그 밖에는 지운다.
+   * 예외는 남은 전송 수가 0인 BUSY 시퀀스(길이 0 트리거)다. 완료를 0 ns 뒤로 건다.
+   * 남은 전송 수가 1 이상이어도 `nextDelay()`가 `null`이면 DREQ를 기다리므로 알람을 지운다.
+   */
   reschedule() {
-    if (!this.options.enabled()) {
+    if (!this.running || !this.options.enabled()) {
       this.alarm.cancel();
-    } else if (this.running) {
+    } else if (this.remainingCount === 0) {
+      this.alarm.schedule(0);
+    } else {
       this.scheduleNext();
     }
   }
 
-  /** 시퀀스를 멈추고 BUSY를 끈다. */
+  /** 시퀀스를 멈추고 BUSY를 끈다. 남은 전송 수를 0으로 지우고 인터럽트와 체인은 내지 않는다. */
   abort() {
     this.running = false;
+    this.remainingCount = 0;
     this.alarm.cancel();
   }
 
@@ -80,19 +87,32 @@ export class DMASequence {
 
   private scheduleNext() {
     const delay = this.options.nextDelay();
-    if (delay !== null) {
+    if (delay === null) {
+      this.alarm.cancel();
+    } else {
       this.alarm.schedule(delay);
     }
   }
 
+  /**
+   * 전송 알람이다. 남은 전송이 있으면 한 번 옮긴다. 마지막이거나 길이 0이면 완료한다.
+   * 완료 순서는 BUSY 해제, onComplete(인터럽트, 체인 시작)다.
+   */
   private handleAlarm = () => {
-    this.options.moveOne();
-    this.remainingCount--;
     if (this.remainingCount > 0) {
-      this.scheduleNext();
-    } else {
-      this.running = false;
-      this.options.onComplete();
+      this.options.moveOne();
+      if (!this.running) {
+        // moveOne 안에서 중단·리셋됐다. 카운터는 이미 지워졌다.
+        return;
+      }
+      this.remainingCount--;
+      if (this.remainingCount > 0) {
+        // moveOne 안에서 EN이 꺼졌으면 알람을 걸지 않고 일시정지한다.
+        this.reschedule();
+        return;
+      }
     }
+    this.running = false;
+    this.options.onComplete();
   };
 }
