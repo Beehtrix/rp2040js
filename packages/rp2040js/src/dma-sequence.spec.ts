@@ -244,6 +244,49 @@ describe('DMASequence: 전송 중 상태 변경', () => {
     expect(state.log).toEqual(['move', 'complete']);
   });
 
+  // 채널의 전송이 RESETS에 써서 DMA 블록을 리셋하는 경우다.
+  it('전송 중에 reset하면 남은 전송 수가 0이고 완료를 알리지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(1);
+    state.onMove = () => sequence.reset();
+    clock.advance(10);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.remaining).toBe(0);
+    expect(sequence.busy).toBe(false);
+  });
+
+  // 전송 중 중단 뒤 다시 시작한 시퀀스는 새 시퀀스다. 중단 전에 하던 전송은 새 시퀀스의 전송으로 세지 않는다.
+  it('전송 중에 중단하고 길이 0으로 다시 시작하면 남은 전송 수가 음수가 되지 않고 완료는 한 번이다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.onMove = () => {
+      state.onMove = undefined;
+      sequence.abort();
+      sequence.start(0);
+    };
+    clock.advance(1);
+    expect(sequence.remaining).toBe(0);
+    clock.advance(10);
+    expect(state.log).toEqual(['move', 'complete']);
+    expect(sequence.remaining).toBe(0);
+    expect(sequence.busy).toBe(false);
+  });
+
+  it('전송 중에 중단하고 길이 N으로 다시 시작하면 새 시퀀스가 N번 전송한 뒤 한 번 완료한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.onMove = () => {
+      state.onMove = undefined;
+      sequence.abort();
+      sequence.start(2);
+    };
+    clock.advance(1);
+    expect(sequence.remaining).toBe(2);
+    clock.advance(10);
+    expect(state.log).toEqual(['move', 'move', 'move', 'complete']);
+    expect(sequence.busy).toBe(false);
+  });
+
   // 채널이 전송 중 자기 CTRL을 다시 쓰거나 같은 DREQ가 오르면 moveOne 안에서 reschedule이 불린다.
   it('마지막 전송 중에 reschedule이 불려도 완료는 한 번만 일어난다', () => {
     const { clock, sequence, state } = setup();

@@ -26,6 +26,8 @@ export class DMASequence {
   private readonly alarm: IAlarm;
   private running = false;
   private remainingCount = 0;
+  /** start·abort·reset마다 1씩 오른다. 전송 중에 시퀀스가 바뀌었는지 알아보는 데 쓴다. */
+  private generation = 0;
 
   constructor(options: DMASequenceOptions) {
     this.options = options;
@@ -51,6 +53,7 @@ export class DMASequence {
     if (!this.options.enabled() || this.running) {
       return;
     }
+    this.generation++;
     this.running = true;
     this.remainingCount = count;
     this.reschedule();
@@ -74,6 +77,7 @@ export class DMASequence {
 
   /** 시퀀스를 멈추고 BUSY를 끈다. 남은 전송 수를 0으로 지우고 인터럽트와 체인은 내지 않는다. */
   abort() {
+    this.generation++;
     this.running = false;
     this.remainingCount = 0;
     this.alarm.cancel();
@@ -81,6 +85,7 @@ export class DMASequence {
 
   /** 알람을 지우고 Idle로 돌아가 남은 전송 수를 0으로 만든다. */
   reset() {
+    this.generation++;
     this.alarm.cancel();
     this.running = false;
     this.remainingCount = 0;
@@ -101,9 +106,11 @@ export class DMASequence {
    */
   private handleAlarm = () => {
     if (this.remainingCount > 0) {
+      const generation = this.generation;
       this.options.moveOne();
-      if (!this.running) {
-        // moveOne 안에서 중단·리셋됐다. 카운터는 이미 지워졌다.
+      if (this.generation !== generation) {
+        // moveOne 안에서 중단·리셋되거나 새 시퀀스가 시작됐다. 이 전송은 옛 시퀀스의 것이라
+        // 새 시퀀스의 카운터를 줄이지 않는다. 새 시퀀스의 알람은 start가 이미 걸었다.
         return;
       }
       this.remainingCount--;
