@@ -432,7 +432,7 @@ describe('RPADC: FCS와 DMA 요청(DREQ)', () => {
     expect(fifoLevel(rp2040)).toBe(1);
     return rp2040;
   }
-  const adcDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_ADC];
+  const adcDreq = (rp2040: RP2040) => rp2040.dreq.isHigh(DREQChannel.DREQ_ADC);
 
   // 데이터시트 §4.9.6 FCS: DREQ_EN이 1이면 FIFO 수준이 THRESH 이상일 때 DMA 요청을 낸다.
   it('FIFO에 이미 THRESH 이상이 차 있을 때 DREQ_EN을 켜면 DMA 요청을 낸다', () => {

@@ -333,17 +333,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
    * IC_ENABLE은 보지 않는다. FIFO 수준이 바뀌는 곳은 모두 checkInterrupts()를 부른다.
    */
   private updateDMA() {
-    const { dma } = this.rp2040;
-    if (this.dmaControl & TDMAE && this.txFIFO.itemCount <= this.dmaTxLevel) {
-      dma.setDREQ(this.dreq.tx);
-    } else {
-      dma.clearDREQ(this.dreq.tx);
-    }
-    if (this.dmaControl & RDMAE && this.rxFIFO.itemCount > this.dmaRxLevel) {
-      dma.setDREQ(this.dreq.rx);
-    } else {
-      dma.clearDREQ(this.dreq.rx);
-    }
+    const { dreq } = this.rp2040;
+    dreq.set(this.dreq.tx, !!(this.dmaControl & TDMAE) && this.txFIFO.itemCount <= this.dmaTxLevel);
+    dreq.set(this.dreq.rx, !!(this.dmaControl & RDMAE) && this.rxFIFO.itemCount > this.dmaRxLevel);
   }
 
   checkInterrupts() {

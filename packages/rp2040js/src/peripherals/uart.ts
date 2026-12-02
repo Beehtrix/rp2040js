@@ -199,19 +199,15 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * DMAONERR는 오류 인터럽트(UARTEINTR)가 없는 모델이라 저장만 한다.
    */
   private updateDMARequests() {
-    const { dma } = this.rp2040;
-    const rxRequest = this.enabled && !!(this.dmaControlRegister & RXDMAE) && !this.rxFIFO.empty;
-    const txRequest = this.enabled && !!(this.dmaControlRegister & TXDMAE) && !this.txFIFO.full;
-    if (rxRequest) {
-      dma.setDREQ(this.dreq.rx);
-    } else {
-      dma.clearDREQ(this.dreq.rx);
-    }
-    if (txRequest) {
-      dma.setDREQ(this.dreq.tx);
-    } else {
-      dma.clearDREQ(this.dreq.tx);
-    }
+    const { dreq } = this.rp2040;
+    dreq.set(
+      this.dreq.rx,
+      this.enabled && !!(this.dmaControlRegister & RXDMAE) && !this.rxFIFO.empty,
+    );
+    dreq.set(
+      this.dreq.tx,
+      this.enabled && !!(this.dmaControlRegister & TXDMAE) && !this.txFIFO.full,
+    );
   }
 
   /**

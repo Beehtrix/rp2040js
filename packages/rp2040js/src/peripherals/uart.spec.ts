@@ -72,22 +72,22 @@ describe('UART', () => {
     it('RX DREQ는 RXDMAE가 켜져 있고 RX FIFO에 문자가 있을 때만 켜진다', () => {
       // 데이터시트 §4.2.5: UARTRXDMASREQ는 RX FIFO에 문자가 있고 RXDMAE가 1일 때 켜진다.
       const { rp2040, uart } = createUart();
-      const { dreq } = rp2040.dma;
+      const { dreq } = rp2040;
 
       uart.feedByte(0x41);
-      expect(dreq[DREQChannel.DREQ_UART0_RX]).toBeFalsy();
+      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBeFalsy();
 
       uart.writeUint32(UARTDMACR, RXDMAE);
-      expect(dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
+      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
 
       uart.readUint32(0); // UARTDR을 읽어 FIFO를 비운다.
-      expect(dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
+      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
 
       uart.feedByte(0x42);
-      expect(dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
+      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
 
       uart.writeUint32(UARTDMACR, 0);
-      expect(dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
+      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
     });
 
     it('FIFO에 문자가 둘 이상이면 마지막 문자를 읽을 때까지 RX DREQ가 유지된다', () => {
@@ -96,9 +96,9 @@ describe('UART', () => {
       uart.feedByte(1);
       uart.feedByte(2);
       uart.readUint32(0);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
       uart.readUint32(0);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
     });
 
     it('UARTEN을 끄면 RX·TX DREQ가 모두 꺼진다', () => {
@@ -106,12 +106,12 @@ describe('UART', () => {
       const { rp2040, uart } = createUart();
       uart.writeUint32(UARTDMACR, RXDMAE | TXDMAE);
       uart.feedByte(0x41);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(true);
 
       uart.writeUint32(UARTCR, TXE | RXE);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(false);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(false);
     });
 
     it('UARTEN을 켜면 이미 FIFO에 있는 문자의 RX DREQ가 켜진다', () => {
@@ -119,19 +119,19 @@ describe('UART', () => {
       uart.writeUint32(UARTDMACR, RXDMAE);
       uart.feedByte(0x41);
       uart.writeUint32(UARTCR, TXE | RXE);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
       uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
     });
 
     it('TX DREQ는 TXDMAE가 켜져 있을 때만 켜진다', () => {
       // 데이터시트 §4.2.5: TXDMAE가 0이면 TX 요청 신호가 꺼진다. TX FIFO에는 빈 칸이 있다.
       const { rp2040, uart } = createUart();
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBeFalsy();
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBeFalsy();
       uart.writeUint32(UARTDMACR, TXDMAE);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(true);
       uart.writeUint32(UARTDMACR, 0);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(false);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(false);
     });
 
     it('UART1은 UART1의 DREQ 번호를 쓴다', () => {
@@ -140,9 +140,9 @@ describe('UART', () => {
       uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
       uart.writeUint32(UARTDMACR, RXDMAE | TXDMAE);
       uart.feedByte(0x41);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART1_RX]).toBe(true);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART1_TX]).toBe(true);
-      expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBeFalsy();
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART1_RX)).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART1_TX)).toBe(true);
+      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBeFalsy();
     });
 
     it('DMA 채널이 문자가 도착하는 만큼 UARTDR에서 읽어 메모리에 쓴다', () => {
@@ -421,15 +421,15 @@ describe('UART', () => {
         const { clock, rp2040, uart } = createUart();
         uart.writeUint32(UARTDMACR, TXDMAE);
         const tx = DREQChannel.DREQ_UART0_TX;
-        expect(rp2040.dma.dreq[tx]).toBe(true);
+        expect(rp2040.dreq.isHigh(tx)).toBe(true);
 
         for (let i = 0; i < 33; i++) {
           uart.writeUint32(UARTDR, i);
         }
-        expect(rp2040.dma.dreq[tx]).toBe(false);
+        expect(rp2040.dreq.isHigh(tx)).toBe(false);
 
         clock.advance(FRAME_8N1_US);
-        expect(rp2040.dma.dreq[tx]).toBe(true);
+        expect(rp2040.dreq.isHigh(tx)).toBe(true);
       });
 
       it('DMA가 40바이트를 UARTDR로 보내도 유실 없이 순서대로 나간다', () => {
@@ -534,13 +534,13 @@ describe('UART', () => {
         uart.feedByte(0x41);
         uart.writeUint32(UARTDR, 0x42);
         uart.writeUint32(UARTDR, 0x43);
-        expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(true);
-        expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(true);
+        expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
+        expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(true);
 
         rp2040.reset();
 
-        expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_RX]).toBe(false);
-        expect(rp2040.dma.dreq[DREQChannel.DREQ_UART0_TX]).toBe(false);
+        expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
+        expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(false);
         expect(uart.readUint32(UARTCR)).toEqual(TXE | RXE);
         expect(uart.readUint32(UARTIBRD)).toEqual(0);
         expect(uart.readUint32(OFFSET_UARTLCR_H)).toEqual(0);

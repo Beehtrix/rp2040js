@@ -298,7 +298,7 @@ export class RPDMAChannel {
   };
 
   scheduleTransfer() {
-    if (this.dma.dreq[this.treqValue] || this.treqValue === TREQ.Permanent) {
+    if (this.rp2040.dreq.isHigh(this.treqValue) || this.treqValue === TREQ.Permanent) {
       this.transferAlarm.schedule(0);
     } else {
       const delay = this.dma.getTimer(this.treqValue);
@@ -467,14 +467,11 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   private sniffCtrl = 0;
   private sniffData = 0;
 
-  readonly dreq: boolean[] = Array(DREQChannel.DREQ_MAX);
-
   /**
    * 모든 채널과 인터럽트·페이싱 타이머·sniffer 레지스터를 리셋값으로 돌린다.
-   * DREQ는 모두 내린다. RP2040.reset()은 DMA를 먼저 리셋하고, 뒤이어 리셋되는 주변장치가 자기 DREQ를 다시 정한다.
+   * DREQ 레벨은 주변장치가 내는 신호라 건드리지 않는다. 칩 리셋은 `RP2040.dreq.reset()`이 내린다.
    */
   reset() {
-    this.dreq.fill(false);
     for (const channel of this.channels) {
       channel.reset();
     }
@@ -673,20 +670,13 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     }
   }
 
-  setDREQ(dreqChannel: DREQChannel) {
-    const { dreq } = this;
-    if (!dreq[dreqChannel]) {
-      dreq[dreqChannel] = true;
-      for (const channel of this.channels) {
-        if (channel.treq === dreqChannel && channel.active) {
-          channel.scheduleTransfer();
-        }
+  /** DREQ 레벨이 오르거나 펄스가 온 채널을 TREQ로 기다리는 활성 채널의 전송을 예약한다. */
+  wakeChannels(dreqChannel: DREQChannel) {
+    for (const channel of this.channels) {
+      if (channel.treq === dreqChannel && channel.active) {
+        channel.scheduleTransfer();
       }
     }
-  }
-
-  clearDREQ(dreqChannel: DREQChannel) {
-    this.dreq[dreqChannel] = false;
   }
 
   /**

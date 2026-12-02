@@ -132,19 +132,9 @@ export class RPSPI extends BasePeripheral implements Peripheral {
    * 에뮬레이터의 DREQ는 단일 요청만 모델링한다. 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
    */
   private updateDMARequests() {
-    const { dma } = this.rp2040;
-    const txRequest = this.enabled && !!(this.dmaControl & TXDMAE) && !this.txFIFO.full;
-    const rxRequest = this.enabled && !!(this.dmaControl & RXDMAE) && !this.rxFIFO.empty;
-    if (txRequest) {
-      dma.setDREQ(this.dreq.tx);
-    } else {
-      dma.clearDREQ(this.dreq.tx);
-    }
-    if (rxRequest) {
-      dma.setDREQ(this.dreq.rx);
-    } else {
-      dma.clearDREQ(this.dreq.rx);
-    }
+    const { dreq } = this.rp2040;
+    dreq.set(this.dreq.tx, this.enabled && !!(this.dmaControl & TXDMAE) && !this.txFIFO.full);
+    dreq.set(this.dreq.rx, this.enabled && !!(this.dmaControl & RXDMAE) && !this.rxFIFO.empty);
   }
 
   constructor(

@@ -216,19 +216,11 @@ export class StateMachine {
   }
 
   private updateDMATx() {
-    if (this.txFIFO.full) {
-      this.rp2040.dma.clearDREQ(this.dreqTx);
-    } else {
-      this.rp2040.dma.setDREQ(this.dreqTx);
-    }
+    this.rp2040.dreq.set(this.dreqTx, !this.txFIFO.full);
   }
 
   private updateDMARx() {
-    if (this.rxFIFO.empty) {
-      this.rp2040.dma.clearDREQ(this.dreqRx);
-    } else {
-      this.rp2040.dma.setDREQ(this.dreqRx);
-    }
+    this.rp2040.dreq.set(this.dreqRx, !this.rxFIFO.empty);
   }
 
   /**

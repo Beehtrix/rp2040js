@@ -1130,9 +1130,9 @@ describe('PIO', () => {
     // DMA DREQ는 레지스터로 읽을 수 없어 테스트 드라이버 대신 RP2040 인스턴스를 직접 쓴다.
     it('FJOIN 변경 직후 DMA DREQ가 새 FIFO 상태를 반영한다', () => {
       const rp2040 = new RP2040();
-      const { dreq } = rp2040.dma;
-      const dreqTx = () => !!dreq[DREQChannel.DREQ_PIO0_TX0];
-      const dreqRx = () => !!dreq[DREQChannel.DREQ_PIO0_RX0];
+      const { dreq } = rp2040;
+      const dreqTx = () => !!dreq.isHigh(DREQChannel.DREQ_PIO0_TX0);
+      const dreqRx = () => !!dreq.isHigh(DREQChannel.DREQ_PIO0_RX0);
       for (let i = 1; i <= 4; i++) {
         rp2040.writeUint32(TXF0, i);
       }
@@ -1594,7 +1594,7 @@ describe('PIO', () => {
 
     it('가득 찬 8단 TX FIFO(FJOIN_TX)에서 채우면 TX DREQ와 TXNFULL 인터럽트가 켜진다', () => {
       const { rp2040, step, txLevel } = createAutopullMachine([PIO_NOP()], AUTOPULL_32 | FJOIN_TX);
-      const dreqTx = () => !!rp2040.dma.dreq[DREQChannel.DREQ_PIO0_TX0];
+      const dreqTx = () => !!rp2040.dreq.isHigh(DREQChannel.DREQ_PIO0_TX0);
       const irqPending = () => !!(rp2040.core.pendingInterrupts & PIO_IRQ0);
       for (let i = 0; i < 8; i++) {
         rp2040.writeUint32(TXF0, i);

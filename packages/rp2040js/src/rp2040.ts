@@ -3,6 +3,7 @@ import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
 import { CoreScheduler } from './core-scheduler.js';
 import { CortexM0Core } from './cortex-m0-core.js';
+import { DREQLines } from './dreq.js';
 import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
 import { RPADC } from './peripherals/adc.js';
@@ -203,6 +204,8 @@ export class RP2040 {
     new GPIOPin(this, 5, 'SD3'),
   ];
 
+  /** 주변장치가 DMA에 내는 요청(DREQ) 신호의 레벨 저장소. */
+  readonly dreq = new DREQLines((channel) => this.dma.wakeChannels(channel));
   readonly dma = new RPDMA(this, 'DMA');
   readonly pio = [
     new RPPIO(this, 'PIO0', IRQ.PIO0_IRQ0, 0),
@@ -349,6 +352,7 @@ export class RP2040 {
       () => this.timer.reset(),
       () => this.watchdog.reset(),
       () => this.rtc.reset(),
+      () => this.dreq.reset(),
       () => this.dma.reset(),
       ...this.pio.map((pio) => () => pio.reset()),
       () => this.usbCtrl.reset(),
@@ -427,12 +431,7 @@ export class RP2040 {
     if (has(21)) this.timer.reset();
     if (has(15)) this.rtc.reset();
     if (has(2)) {
-      const dreq = [...this.dma.dreq];
       this.dma.reset();
-      // 함께 리셋하는 주변장치는 아래 reset()에서 자기 DREQ를 다시 정한다
-      dreq.forEach((level, channel) => {
-        this.dma.dreq[channel] = !!level;
-      });
     }
     if (has(10)) this.pio[0].reset();
     if (has(11)) this.pio[1].reset();

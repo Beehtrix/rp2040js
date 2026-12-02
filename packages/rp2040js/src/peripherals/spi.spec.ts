@@ -123,8 +123,8 @@ const DMA_CHANNEL_STRIDE = 0x40;
 /** SPI0의 TX·RX DREQ 상태를 읽는다. */
 function spiDREQ(rp2040: RP2040) {
   return {
-    tx: rp2040.dma.dreq[DREQChannel.DREQ_SPI0_TX],
-    rx: rp2040.dma.dreq[DREQChannel.DREQ_SPI0_RX],
+    tx: rp2040.dreq.isHigh(DREQChannel.DREQ_SPI0_TX),
+    rx: rp2040.dreq.isHigh(DREQChannel.DREQ_SPI0_RX),
   };
 }
 

@@ -1406,8 +1406,8 @@ describe('RPI2C: IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR와 DMA 요청(DREQ)', () =>
   const TDMAE = 1 << 1;
   const TX_CMD_BLOCK = 1 << 2;
   const CMD_READ_STOP = (1 << 8) | (1 << 9);
-  const txDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_I2C0_TX];
-  const rxDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_I2C0_RX];
+  const txDreq = (rp2040: RP2040) => rp2040.dreq.isHigh(DREQChannel.DREQ_I2C0_TX);
+  const rxDreq = (rp2040: RP2040) => rp2040.dreq.isHigh(DREQChannel.DREQ_I2C0_RX);
 
   // RX FIFO에 바이트를 채운다. 대상은 항상 ACK하고 읽기 값은 0xff다.
   function readBytes(rp2040: RP2040, count: number) {

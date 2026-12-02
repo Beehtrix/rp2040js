@@ -219,18 +219,14 @@ export class RPADC extends BasePeripheral implements Peripheral {
     this.err = false;
     this.currentChannel = 0;
     this.inOnADCRead = false;
-    this.rp2040.dma.clearDREQ(this.dreq);
+    this.rp2040.dreq.set(this.dreq, false);
     this.checkInterrupts();
   }
 
   /** 데이터시트 §4.9.6 FCS: DREQ_EN이 켜져 있고 FIFO 수준이 THRESH 이상이면 DMA 요청을 낸다. */
   private updateDMA() {
     const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;
-    if (this.fcs & FCS_DREQ_EN && this.fifo.itemCount >= thres) {
-      this.rp2040.dma.setDREQ(this.dreq);
-    } else {
-      this.rp2040.dma.clearDREQ(this.dreq);
-    }
+    this.rp2040.dreq.set(this.dreq, !!(this.fcs & FCS_DREQ_EN) && this.fifo.itemCount >= thres);
   }
 
   completeADCRead(value: number, error: boolean) {

@@ -338,9 +338,9 @@ describe('RP2040.reset(): 리스너 예외', () => {
 describe('RP2040.reset(): DMA DREQ', () => {
   it('PWM wrap DREQ를 내려 리셋 뒤 PWM 페이싱 DMA가 바로 전송하지 않는다', () => {
     const rp2040 = createRP2040();
-    rp2040.dma.setDREQ(DREQChannel.DREQ_PWM_WRAP0);
+    rp2040.dreq.set(DREQChannel.DREQ_PWM_WRAP0, true);
     rp2040.reset();
-    expect(rp2040.dma.dreq[DREQChannel.DREQ_PWM_WRAP0]).toBe(false);
+    expect(rp2040.dreq.isHigh(DREQChannel.DREQ_PWM_WRAP0)).toBe(false);
   });
 });
 
