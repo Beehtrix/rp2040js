@@ -52,7 +52,8 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
   - WFI는 PRIMASK를 무시했을 때 활성 예외를 선점할 우선순위의 pending 예외가 있으면 풀린다. 진입할 때 이미 있으면 잠들지 않는다. IRQ 라인(GPIO 입력, `uart.feedByte()` 등), SysTick, ICSR·NVIC `ISPR` 쓰기와 pending IRQ를 enable하는 `ISER`, 우선순위 레지스터 쓰기가 해당한다. 비활성 IRQ는 대기를 풀지 않는다.
   - 대기를 푼 예외는 다음 명령 경계에서 받는다. PRIMASK=1이면 깨어나기만 하고 예외는 받지 않는다.
   - WFE는 이벤트 레지스터나 지금 선점할 수 있는 pending 예외로 풀린다. SCR.SEVONPEND가 켜져 있으면 비활성 IRQ를 포함해 새로 pending된 예외가 이벤트를 세운다. SCR의 SLEEPDEEP·SLEEPONEXIT는 저장만 한다.
-  - `rp2040.core.reset()`은 대기와 lockup을 푼다.
+  - `rp2040.core.reset()`은 대기와 lockup을 푼다. VTOR을 0으로 돌려 0번지 벡터 테이블에서 SP·PC를 읽는다. NVIC enable·우선순위, SHPR2·SHPR3, ICSR·`ISPR`로 세운 pending을 지우고 SysTick을 멈춘다. 주변장치가 high로 유지하는 IRQ 라인은 다시 pending이 된다.
+  - 부트 ROM 없이 시작했다면 `core.reset()` 뒤 `bootFromFlash()`와 SP를 다시 설정한다. 빈 0번지 벡터 테이블에서는 SP·PC가 0이다.
 - 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
 
 ## 주변장치 연결

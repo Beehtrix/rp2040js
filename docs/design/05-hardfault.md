@@ -35,6 +35,8 @@
 - 동작: `executeInstruction()`은 1사이클만 쓰고 아무것도 실행하지 않는다. 명령 시작의 예외 진입이 lockup으로 끝난 step도 명령을 실행하지 않는다. 인터럽트·NMI를 받지 않는다. `Simulator`는 WFI처럼 다음 알람까지 시계를 진행하므로 타이머·주변장치는 계속 돈다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로 기다린다.
 - 해제: `core.reset()`만 푼다. `rp2040.reset()`도 이 메서드를 부른다. 워치독은 리셋하지 않고 `onWatchdogTrigger` 훅을 부른다.
 - `core.reset()`은 IPSR, 스레드 모드, PRIMASK, CONTROL도 리셋 값으로 돌린다. HardFault 처리 중 값이 남으면 리셋 뒤 첫 fault가 바로 lockup이 된다.
+- `core.reset()`은 VTOR을 0으로 돌린 뒤 0번지 벡터 테이블에서 SP·PC를 읽는다. NVIC enable·우선순위, SHPR2·SHPR3, ICSR·`ISPR`로 세운 pending, SVCall pending도 지우고 SysTick을 리셋한다. 주변장치가 high로 유지하는 IRQ 라인은 다시 pending이 된다(ARMv6-M B1.5.5).
+- 예외 진입은 벡터의 bit 0(Thumb 비트)을 지운 주소를 PC에 둔다(B1.5.6).
 - 가정: NMI 처리 중 fault를 lockup으로 본다. 이 저장소의 데이터시트 발췌에는 근거 절이 없다. ARMv6-M은 우선순위 -2 이하 처리 중 fault를 lockup으로 둔다.
 - 가정: lockup 상태의 NMI 동작은 데이터시트에 없어 받지 않는다.
 

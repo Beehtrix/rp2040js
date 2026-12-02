@@ -25,6 +25,13 @@ const STACK_TOP = 0x20001000;
 // 스택 프레임: r0-r3, r12, LR, ReturnAddress, xPSR 순서
 const FRAME_RETURN_ADDRESS = 0x18;
 
+/** core.reset()은 VTOR을 0으로 돌리므로 0번지(bootrom)에 같은 리셋·HardFault 벡터를 둔다. */
+function useBootromVectors(rp2040: RP2040) {
+  rp2040.bootrom[0] = STACK_TOP;
+  rp2040.bootrom[1] = CODE | 1;
+  rp2040.bootrom[EXC_HARDFAULT] = HANDLER | 1;
+}
+
 // 최소 코어: 코드 영역과 HardFault 벡터만 둔다
 function createCore() {
   const rp2040 = new RP2040();
@@ -51,8 +58,8 @@ describe('HardFault 진입', () => {
     rp2040.writeUint16(CODE, 0xb100);
     rp2040.step();
     expect(core.IPSR).toEqual(EXC_HARDFAULT);
-    // 벡터의 Thumb 비트가 PC에 남는다. 실행할 때는 PC & ~1을 쓴다
-    expect(core.PC).toEqual(HANDLER | 1);
+    // 벡터의 Thumb 비트(bit 0)는 PC에 남지 않는다
+    expect(core.PC).toEqual(HANDLER);
     expect(core.SP).toEqual(STACK_TOP - 0x20);
     expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
   });
@@ -160,6 +167,7 @@ describe('lockup', () => {
 
   it('core.reset()은 lockup과 함께 Handler 상태(IPSR, 모드, PRIMASK)를 지워 다음 fault가 lockup이 아니다', () => {
     const { rp2040, core } = enterLockup();
+    useBootromVectors(rp2040);
     core.PM = true;
     core.reset();
     expect(core.IPSR).toEqual(0);
@@ -200,6 +208,7 @@ describe('lockup', () => {
 
   it('core.reset()이 lockup을 푼다', () => {
     const { rp2040, core } = enterLockup();
+    useBootromVectors(rp2040);
     core.reset();
     expect(core.lockedUp).toBe(false);
     expect(core.PC).toEqual(CODE);

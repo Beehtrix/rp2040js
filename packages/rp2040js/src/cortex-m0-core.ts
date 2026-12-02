@@ -97,6 +97,8 @@ export class CortexM0Core {
   public interruptNMIMask = 0;
   pendingInterrupts: number = 0;
   enabledInterrupts: number = 0;
+  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤 high인 라인은 다시 pending이 된다.
+  private irqLineLevels = 0;
   interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
   pendingNMI: boolean = false;
   pendingPendSV: boolean = false;
@@ -133,6 +135,20 @@ export class CortexM0Core {
     this.nPRIV = false;
     this.SPSEL = StackPointerBank.SPmain;
     this.interruptsUpdated = true;
+    // NVIC·SCB 상태를 리셋값으로 돌린다(ARMv6-M B1.5.5). VTOR이 0이라 리셋 벡터는 0번지에서 읽는다.
+    // IRQ 라인은 주변장치가 구동하므로 high인 라인만 pending으로 남긴다.
+    this.VTOR = 0;
+    this.SHPR2 = 0;
+    this.SHPR3 = 0;
+    this.enabledInterrupts = 0;
+    this.pendingInterrupts = this.irqLineLevels;
+    this.interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
+    this.pendingNMI = false;
+    this.pendingPendSV = false;
+    this.pendingSVCall = false;
+    this.pendingSystick = false;
+    // SysTick도 코어(PPB) 레지스터라 함께 리셋한다. 켜 둔 채로 두면 리셋 직후 SysTick 예외가 들어온다.
+    this.rp2040.ppb.reset();
     this.SP = this.rp2040.readUint32(this.VTOR);
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
@@ -361,7 +377,8 @@ export class CortexM0Core {
     this.IPSR = exceptionNumber;
     this.switchStack(StackPointerBank.SPmain);
     this.eventRegistered = true;
-    this.PC = vector;
+    // 벡터의 bit 0은 Thumb 상태 비트다. PC에는 지운 주소를 둔다(ARMv6-M B1.5.6).
+    this.PC = vector & 0xfffffffe;
   }
 
   /**
@@ -540,6 +557,11 @@ export class CortexM0Core {
 
   setInterrupt(irq: number, value: boolean) {
     const irqBit = 1 << irq;
+    if (value) {
+      this.irqLineLevels |= irqBit;
+    } else {
+      this.irqLineLevels &= ~irqBit;
+    }
     if (value && !(this.pendingInterrupts & irqBit)) {
       this.pendingInterrupts |= irqBit;
       this.exceptionStateChanged(true);
