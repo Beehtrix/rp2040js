@@ -221,11 +221,6 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     this.updateDMARequests();
   }
 
-  protected peekUint32(offset: number) {
-    // SSPDR은 읽으면 RX FIFO에서 꺼낸다.
-    return offset === SSPDR ? 0 : super.peekUint32(offset);
-  }
-
   readUint32(offset: number) {
     switch (offset) {
       case SSPCR0:

@@ -41,9 +41,10 @@ export class BasePeripheral implements Peripheral {
   ) {}
 
   /**
-   * 별칭(SET·CLR·XOR) 쓰기가 합칠 현재 값. 읽기 부작용이 있는 레지스터(FIFO 데이터, 읽으면 지워지는
-   * 레지스터)는 하위 클래스가 override해 0을 돌려준다. 별칭 쓰기가 읽기 부작용을 일으키지 않고,
-   * 저장된 값이 없는 레지스터는 0에서 시작한다고 본다(가정. 데이터시트 §2.1.2에 근거가 없다).
+   * 별칭(SET·CLR·XOR) 쓰기가 합칠 현재 값. 기본은 `readUint32`와 같다. 칩이 별칭을 레지스터에서
+   * 직접 처리해 읽기 없이 적용하는 주변장치(데이터시트 §2.1.2)는, 읽기 부작용이 있는 레지스터를
+   * override해 0을 돌려준다. I2C·UART·SPI·SSI는 칩의 bus interposer가 별칭 쓰기를 실제 읽기-수정-쓰기로
+   * 바꾸므로 override하지 않는다. 읽기 부작용도 칩과 같다.
    */
   protected peekUint32(offset: number) {
     return this.readUint32(offset);

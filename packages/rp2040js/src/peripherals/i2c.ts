@@ -549,27 +549,6 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.abort(ARB_LOST);
   }
 
-  protected peekUint32(offset: number) {
-    switch (offset) {
-      // IC_DATA_CMD는 읽으면 RX FIFO에서 꺼내고, IC_CLR_*는 읽으면 인터럽트를 지운다.
-      case IC_DATA_CMD:
-      case IC_CLR_INTR:
-      case IC_CLR_RX_UNDER:
-      case IC_CLR_RX_OVER:
-      case IC_CLR_TX_OVER:
-      case IC_CLR_RD_REQ:
-      case IC_CLR_TX_ABRT:
-      case IC_CLR_RX_DONE:
-      case IC_CLR_ACTIVITY:
-      case IC_CLR_STOP_DET:
-      case IC_CLR_START_DET:
-      case IC_CLR_GEN_CALL:
-      case IC_CLR_RESTART_DET:
-        return 0;
-    }
-    return super.peekUint32(offset);
-  }
-
   readUint32(offset: number) {
     switch (offset) {
       case IC_CON:
