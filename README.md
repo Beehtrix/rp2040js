@@ -9,6 +9,7 @@ JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에
 [![Kaluma](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml)
 [![zeptoforth](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml)
 [![mcujs](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml)
+[![PicoRuby](https://github.com/cp949/rp2040js/actions/workflows/ci-picoruby.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-picoruby.yml)
 
 ## 개요
 
@@ -165,6 +166,22 @@ timeout 30 pnpm test:mcujs
 - USB CDC REPL에 JavaScript 명령을 보내 REPL 평가, `setTimeout`, GPIO25 출력, FAT 파일 쓰기·읽기를 확인한다.
 - 마지막으로 `/index.js`를 쓰고 `.usbreset`으로 재부팅한다. 다시 부팅한 펌웨어가 `index.js`를 실행하는지 확인한다.
 - 모두 확인하면 `MCUJS TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
+
+### PicoRuby
+
+[PicoRuby](https://github.com/picoruby/picoruby)의 R2P2는 RP2040용 Ruby 셸이다. 릴리스 4.0.5의 [R2P2-FEMTORUBY-4.0.5-PICO-20260929-604666ec.uf2.gz](https://github.com/picoruby/picoruby/releases/download/4.0.5/R2P2-FEMTORUBY-4.0.5-PICO-20260929-604666ec.uf2.gz)를 받아 압축을 풀고 `apps/demo/picoruby.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 60 pnpm test:picoruby
+```
+
+- 펌웨어는 USB CDC를 3개 노출한다. 셸이 있는 첫 CDC로 명령을 보낸다.
+- `irb`에서 Ruby 평가, `sleep_ms`, GPIO25 출력, LittleFS 파일 쓰기·읽기를 확인한다.
+- `Watchdog.reboot(10)`으로 재부팅한 뒤 셸의 `cat`으로 flash에 남은 파일을, `Watchdog.caused_reboot?`로 리셋 원인을 확인한다.
+- 모두 확인하면 `PICORUBY TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
 - `--image <경로>`로 다른 UF2를 적재한다.
 
 ## 온라인 예제

@@ -12,6 +12,7 @@
     "test:bootrom-boot": "tsx test/bootrom-boot-test.ts",
     "test:kaluma": "tsx test/kaluma-test.ts",
     "test:mcujs": "tsx test/mcujs-test.ts",
+    "test:picoruby": "tsx test/picoruby-test.ts",
     "test:zeptoforth": "tsx test/zeptoforth-test.ts",
     "check-types": "tsc --noEmit"
   },
