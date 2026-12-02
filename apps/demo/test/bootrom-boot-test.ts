@@ -1,6 +1,7 @@
 // bootrom B1을 리셋부터 실행해 CHIP_RESET 검사와 BOOTSEL 판정을 확인한다(데이터시트 §2.8.1, §2.12.6, 표 192).
 // - PSM_RESTART_FLAG가 서 있으면 bootrom은 flag를 지우고 safe mode의 WFI 루프(PC 0x30)에 머문다.
-// - QSPI SS를 외부에서 low로 구동하면(BOOTSEL 버튼) flash 부팅을 건너뛴다.
+// - QSPI SS를 외부에서 low로 구동하면(BOOTSEL 버튼) flash 부팅을 건너뛴다. 이 경로에서 bootrom이 켠
+//   클록 복구(RESUS)는 발동하지 않고 clk_sys는 PLL_SYS 48 MHz다(§2.15.5).
 // - flag가 없고 SS가 high면 flash 부팅을 한다. 03h 읽기로 부트 2단계 256바이트를
 //   SRAM5 끝 256바이트(0x20041f00)에 복사하고 CRC32가 맞으면 그 주소로 들어간다(§2.8.1.2, §2.8.1.3.1).
 // - 같은 인스턴스에서 reset()하면 flash를 지우지 않으므로 같은 명령 수로 부트 2단계에 다시 들어간다.
@@ -78,6 +79,9 @@ function step(simulator: Simulator) {
 
 // BOOTSEL 판정 명령 수. 판정이 없으면 첫 flash CS 하강(XIP exit sequence)은 약 5,300개 명령 뒤다.
 const BOOTSEL_STEPS = 1_000_000;
+// CLOCKS 클록 복구 레지스터(표 238·239)
+const CLK_SYS_RESUS_CTRL = 0x40008078;
+const CLK_SYS_RESUS_STATUS = 0x4000807c;
 
 // SS를 low로 구동하면 flash에 CS를 한 번도 내리지 않고 부트 2단계에도 들어가지 않는다.
 // ssPadHigh는 OUTOVER 구동만 보고 외부 구동은 보지 않는다. 그래서 bootrom이 CS를 내리는지 구분할 수 있다.
@@ -93,6 +97,19 @@ const BOOTSEL_STEPS = 1_000_000;
     if (mcu.core.PC === BOOT2_ENTRY) {
       fail('BOOTSEL을 누른 상태에서 부트 2단계에 들어갔다');
     }
+  }
+  // USB 부트는 XOSC·PLL이 꺼진 채 클록 복구를 켜고(RESUS_CTRL 0x1ff), PLL_SYS 48 MHz가 켜진 뒤 clk_sys를 옮긴다.
+  // 복구가 잘못 발동하면 RESUSSED가 남고 clk_sys가 clk_ref(ROSC)가 된다. bootrom은 RESUSSED를 지우지 않는다.
+  const resusCtrl = mcu.readUint32(CLK_SYS_RESUS_CTRL);
+  if (resusCtrl !== 0x1ff) {
+    fail(`BOOTSEL 경로에서 RESUS_CTRL이 0x${resusCtrl.toString(16)}이다 (기대 0x1ff)`);
+  }
+  if (mcu.readUint32(CLK_SYS_RESUS_STATUS) !== 0) {
+    fail('BOOTSEL 경로에서 클록 복구가 발동했다');
+  }
+  const sysHz = mcu.clocks.frequency('sys');
+  if (sysHz !== 48_000_000) {
+    fail(`BOOTSEL 경로에서 clk_sys가 ${sysHz} Hz다 (기대 48 MHz)`);
   }
 }
 
