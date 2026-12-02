@@ -35,6 +35,7 @@ import { RPVregAndChipReset } from './peripherals/vreg-and-chip-reset.js';
 import { RPWatchdog } from './peripherals/watchdog.js';
 import { RPXIPCtrl } from './peripherals/xip-ctrl.js';
 import { RPXOSC } from './peripherals/xosc.js';
+import { ResetBlock, ResetSequence } from './reset-sequence.js';
 import { RPSIO } from './sio.js';
 import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
 
@@ -55,10 +56,14 @@ export type { ClockListener } from './peripherals/clocks.js';
 // bootFromFlash가 쓰는 레지스터 오프셋. IO_QSPI GPIO_QSPI_SS_CTRL(표 327)과 SSI SER(표 603)이다.
 const IO_QSPI_SS_CTRL = 0x0c;
 const SSI_SER = 0x10;
-// RESETS RESET 오프셋과 bootrom B1이 flash 부팅에서 리셋을 푸는 블록(표 203 bit 21 TIMER, 6 IO_QSPI, 9 PADS_QSPI).
+// RESETS RESET 오프셋과 bootrom B1이 flash 부팅에서 리셋을 푸는 블록(TIMER, IO_QSPI, PADS_QSPI).
 // bootrom 실행 기록에서 얻은 값이다. test:bootrom-boot가 부트 2단계 진입 때 RESET 값으로 확인한다.
 const RESETS_RESET = 0x0;
-const BOOTROM_UNRESET_BLOCKS = (1 << 21) | (1 << 9) | (1 << 6);
+const BOOTROM_UNRESET_BLOCKS =
+  (1 << ResetBlock.TIMER) | (1 << ResetBlock.PADS_QSPI) | (1 << ResetBlock.IO_QSPI);
+
+/** `mask`에 `block` 비트가 켜져 있다. */
+const has = (mask: number, block: number) => (mask & (1 << block)) !== 0;
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -286,6 +291,97 @@ export class RP2040 {
   private readonly bus = new RPBus(this);
 
   /**
+   * 내부용. 칩 리셋(`reset()`)과 RESETS 블록 리셋(RESETS.RESET 쓰기)이 함께 쓰는 순서표다. 계약은 `docs/design/08-reset-sequence.md`.
+   * 행 순서가 리셋 순서다. 시계 알람을 쓰는 블록부터 멈춘다. `block`이 없는 행은 칩 리셋에서만 돈다.
+   */
+  readonly resetSequence = new ResetSequence(
+    [
+      { block: ResetBlock.TIMER, reset: () => this.timer.reset() },
+      { reset: () => this.watchdog.reset() },
+      { block: ResetBlock.RTC, reset: () => this.rtc.reset() },
+      // DREQ는 주변장치가 내는 신호다. DMA 블록을 리셋해도 레벨은 그대로이고 칩 리셋만 내린다.
+      { reset: () => this.dreq.reset() },
+      { block: ResetBlock.DMA, reset: () => this.dma.reset() },
+      { block: ResetBlock.PIO0, reset: () => this.pio[0].reset() },
+      { block: ResetBlock.PIO1, reset: () => this.pio[1].reset() },
+      { block: ResetBlock.USBCTRL, reset: () => this.usbCtrl.reset() },
+      { block: ResetBlock.ADC, reset: () => this.adc.reset() },
+      { block: ResetBlock.PWM, reset: () => this.pwm.reset() },
+      { block: ResetBlock.UART0, reset: () => this.uart[0].reset() },
+      { block: ResetBlock.UART1, reset: () => this.uart[1].reset() },
+      { block: ResetBlock.SPI0, reset: () => this.spi[0].reset() },
+      { block: ResetBlock.SPI1, reset: () => this.spi[1].reset() },
+      { block: ResetBlock.I2C0, reset: () => this.i2c[0].reset() },
+      { block: ResetBlock.I2C1, reset: () => this.i2c[1].reset() },
+      { reset: () => this.sio.reset() },
+      // 발진기·PLL을 먼저 돌리고 CLOCKS가 주파수를 다시 정해 리스너에 알린다. 칩 dormant도 여기서 풀린다.
+      // PLL 블록만 리셋하면 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 RPClocks가 마지막 값을 유지하고,
+      // 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
+      { reset: () => this.xosc.reset() },
+      { reset: () => this.rosc.reset() },
+      { block: ResetBlock.PLL_SYS, reset: () => this.pllSys.reset() },
+      { block: ResetBlock.PLL_USB, reset: () => this.pllUsb.reset() },
+      { reset: () => this.clocks.reset() },
+      { reset: () => this.resets.reset() },
+      { reset: () => this.psm.reset() },
+      { block: ResetBlock.BUSCTRL, reset: () => this.busCtrl.reset() },
+      { block: ResetBlock.SYSCFG, reset: () => this.sysCfg.reset() },
+      // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
+      { reset: () => this.xipCtrl.reset() },
+      { reset: () => this.ssi.reset() },
+      { block: ResetBlock.IO_QSPI, reset: () => this.ioQspi.reset() },
+      { block: ResetBlock.PADS_QSPI, reset: () => this.padsQspi.reset() },
+      // PADS_BANK0와 IO_BANK0는 짝이다. GPIO pad 레지스터는 PADS_BANK0 블록이다.
+      // - IO_BANK0만 리셋하면 pad는 그대로다.
+      // - PADS_BANK0만 리셋하면 pad 레지스터에 리셋값을 쓴 것처럼 돌아간다.
+      // - 둘을 함께 리셋하면 RPIO.reset()이 pad와 CTRL·인터럽트를 함께 맞춘다.
+      {
+        block: ResetBlock.PADS_BANK0,
+        reset: (mask) => {
+          this.padsBank0.reset();
+          if (!has(mask, ResetBlock.IO_BANK0)) {
+            this.padsBank0.resetGpioPads();
+          }
+        },
+      },
+      {
+        block: ResetBlock.IO_BANK0,
+        reset: (mask) => this.ioBank0.reset(has(mask, ResetBlock.PADS_BANK0)),
+      },
+      {
+        reset: () => {
+          this.currentCore = this.core;
+        },
+      },
+      { reset: () => this.cores[0].reset() },
+      { reset: () => this.cores[1].reset() },
+      // 모델에 바뀌는 상태가 없어 아무것도 하지 않는다
+      { block: ResetBlock.JTAG, reset: () => {} },
+      { block: ResetBlock.SYSINFO, reset: () => {} },
+      { block: ResetBlock.TBMAN, reset: () => {} },
+    ],
+    [
+      // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
+      (mask) => {
+        if (has(mask, ResetBlock.IO_QSPI) || has(mask, ResetBlock.PADS_QSPI)) {
+          this.ssi.updateChipSelect();
+        }
+      },
+      // IO_BANK0 리셋은 RPIO.reset()이 핀을 다시 맞춘다. 그 밖에 핀 출력을 바꾸는 블록을 리셋했으면 GPIO에 알린다.
+      (mask) => {
+        if (
+          !has(mask, ResetBlock.IO_BANK0) &&
+          (has(mask, ResetBlock.PIO0) || has(mask, ResetBlock.PIO1) || has(mask, ResetBlock.PWM))
+        ) {
+          for (const pin of this.gpio) {
+            pin.checkForUpdates();
+          }
+        }
+      },
+    ],
+  );
+
+  /**
    * 폴트 접근 수. 버스는 미매핑 주소 접근, 32비트 비정렬 접근, XIP 미러 쓰기마다 1씩 올린다.
    * 코어의 LDRH·LDRSH·STRH는 홀수 주소에서 1 올린다.
    * 버스는 접근한 쪽(코어, DMA, GDB)을 가리지 않고 센다. 코어는 명령 하나 전후의 값을 비교해
@@ -347,122 +443,13 @@ export class RP2040 {
    * - 주변장치가 예약한 시계 알람은 취소한다. 외부 입력(GPIO 외부 구동, ADC 채널 값, 콜백)은 그대로다.
    */
   reset() {
-    const steps: Array<() => void> = [
-      // 시계 알람을 쓰는 블록부터 멈춘다
-      () => this.timer.reset(),
-      () => this.watchdog.reset(),
-      () => this.rtc.reset(),
-      () => this.dreq.reset(),
-      () => this.dma.reset(),
-      ...this.pio.map((pio) => () => pio.reset()),
-      () => this.usbCtrl.reset(),
-      () => this.adc.reset(),
-      () => this.pwm.reset(),
-      ...this.uart.map((uart) => () => uart.reset()),
-      ...this.spi.map((spi) => () => spi.reset()),
-      ...this.i2c.map((i2c) => () => i2c.reset()),
-      () => this.sio.reset(),
-      // 발진기·PLL을 먼저 돌리고 CLOCKS가 주파수를 다시 정해 리스너에 알린다. 칩 dormant도 여기서 풀린다.
-      () => this.xosc.reset(),
-      () => this.rosc.reset(),
-      () => this.pllSys.reset(),
-      () => this.pllUsb.reset(),
-      () => this.clocks.reset(),
-      () => this.resets.reset(),
-      () => this.psm.reset(),
-      () => this.busCtrl.reset(),
-      () => this.sysCfg.reset(),
-      // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
-      () => this.xipCtrl.reset(),
-      () => this.ssi.reset(),
-      () => this.ioQspi.reset(),
-      () => this.padsQspi.reset(),
-      // PADS_BANK0와 IO_BANK0는 함께 돌린다. RPIO.reset()이 GPIO pad와 CTRL·인터럽트를 맞춘다.
-      () => this.padsBank0.reset(),
-      () => this.ioBank0.reset(),
-      () => {
-        this.currentCore = this.core;
-      },
-      ...this.cores.map((core) => () => core.reset()),
-      // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
-      () => this.ssi.updateChipSelect(),
-    ];
-    // 클록·GPIO 리스너가 예외를 던져도 나머지를 끝까지 리셋한다. 첫 예외는 마지막에 다시 던진다.
-    let failed = false;
-    let error: unknown;
-    for (const step of steps) {
-      try {
-        step();
-      } catch (e) {
-        if (!failed) {
-          failed = true;
-          error = e;
-        }
-      }
-    }
-    if (failed) {
-      throw error;
-    }
+    this.resetSequence.resetChip();
   }
 
   /** 내부용. `CoreScheduler.setDebugHalted()`가 부른다. 디버그 모드를 따르는 watchdog·TIMER에 알린다. */
   debugHaltChanged() {
     this.watchdog.updateRunning();
     this.timer.updateDebugPause();
-  }
-
-  /**
-   * 내부용. RESETS.RESET 쓰기가 부른다. 직접 부르면 RESET·RESET_DONE은 바뀌지 않는다.
-   * `mask`(표 203 비트)의 블록을 리셋값으로 돌린다(§2.14).
-   * - 비트 순서: 0 ADC, 1 BUSCTRL, 2 DMA, 3 I2C0, 4 I2C1, 5 IO_BANK0, 6 IO_QSPI, 7 JTAG, 8 PADS_BANK0,
-   *   9 PADS_QSPI, 10 PIO0, 11 PIO1, 12 PLL_SYS, 13 PLL_USB, 14 PWM, 15 RTC, 16 SPI0, 17 SPI1, 18 SYSCFG,
-   *   19 SYSINFO, 20 TBMAN, 21 TIMER, 22 UART0, 23 UART1, 24 USBCTRL.
-   * - JTAG·SYSINFO·TBMAN은 모델에 바뀌는 상태가 없어 아무것도 하지 않는다.
-   * - GPIO pad 레지스터는 PADS_BANK0 블록이다. IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면
-   *   pad 레지스터에 리셋값을 쓴 것처럼 돌아간다. 둘을 함께 리셋하면 RPIO.reset()이 함께 돌린다.
-   * - PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 RPClocks가 마지막 값을 유지한다.
-   *   펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
-   * - DREQ는 주변장치가 내는 신호다. DMA를 리셋해도 다른 주변장치의 DREQ 레벨은 그대로 둔다.
-   * - PIO·PWM을 리셋하고 IO_BANK0는 리셋하지 않으면 바뀐 핀 출력을 GPIO에 알린다.
-   * - 순서는 reset()과 같다. 시계 알람을 쓰는 블록부터 멈춘다.
-   */
-  resetBlocks(mask: number) {
-    const has = (bit: number) => (mask & (1 << bit)) !== 0;
-    if (has(21)) this.timer.reset();
-    if (has(15)) this.rtc.reset();
-    if (has(2)) {
-      this.dma.reset();
-    }
-    if (has(10)) this.pio[0].reset();
-    if (has(11)) this.pio[1].reset();
-    if (has(24)) this.usbCtrl.reset();
-    if (has(0)) this.adc.reset();
-    if (has(14)) this.pwm.reset();
-    if (has(22)) this.uart[0].reset();
-    if (has(23)) this.uart[1].reset();
-    if (has(16)) this.spi[0].reset();
-    if (has(17)) this.spi[1].reset();
-    if (has(3)) this.i2c[0].reset();
-    if (has(4)) this.i2c[1].reset();
-    if (has(12)) this.pllSys.reset();
-    if (has(13)) this.pllUsb.reset();
-    if (has(1)) this.busCtrl.reset();
-    if (has(18)) this.sysCfg.reset();
-    if (has(6)) this.ioQspi.reset();
-    if (has(9)) this.padsQspi.reset();
-    if (has(8)) {
-      this.padsBank0.reset();
-      if (!has(5)) this.padsBank0.resetGpioPads();
-    }
-    if (has(5)) this.ioBank0.reset(has(8));
-    // 리셋한 IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
-    if (has(6) || has(9)) this.ssi.updateChipSelect();
-    // IO_BANK0 리셋은 RPIO.reset()이 핀을 다시 맞춘다
-    if (!has(5) && (has(10) || has(11) || has(14))) {
-      for (const pin of this.gpio) {
-        pin.checkForUpdates();
-      }
-    }
   }
 
   /** `core`의 PPB. PPB는 코어마다 하나다. */

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from './clock/mock-clock.js';
 import { DREQLines } from './dreq.js';
 import { DREQChannel } from './peripherals/dma.js';
+import { ResetBlock } from './reset-sequence.js';
 import { RP2040 } from './rp2040.js';
 
 describe('DREQLines', () => {
@@ -140,7 +141,7 @@ describe('RP2040.dreq와 DMA 채널', () => {
   it('DMA 블록 리셋은 다른 주변장치가 낸 레벨을 지우지 않는다', () => {
     const { rp2040 } = setup(false);
     rp2040.dreq.set(DREQChannel.DREQ_ADC, true);
-    rp2040.resetBlocks(1 << 2);
+    rp2040.resetSequence.resetBlocks(1 << ResetBlock.DMA);
     expect(rp2040.dreq.isHigh(DREQChannel.DREQ_ADC)).toBe(true);
   });
 
