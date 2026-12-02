@@ -75,7 +75,7 @@ describe('RPROSC: CTRL.ENABLE', () => {
     { name: '0', enable: 0x000 },
     { name: '0x123', enable: 0x123 },
     { name: '0xfac', enable: 0xfac },
-  ])('잘못된 ENABLE 값 $name은 발진기를 켜고 BADWRITE를 켠다', ({ enable }) => {
+  ])('잘못된 ENABLE 값($name)은 발진기를 켜고 BADWRITE를 켠다', ({ enable }) => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | FREQ_RANGE_RESET);
     rp2040.writeUint32(CTRL, (enable << 12) | FREQ_RANGE_RESET);
@@ -117,7 +117,7 @@ describe('RPROSC: DORMANT', () => {
     { name: '0', value: 0 },
     { name: 'coma보다 1 큰 값', value: DORMANT_COMA + 1 },
     { name: 'wake보다 1 큰 값', value: DORMANT_WAKE + 1 },
-  ])('잘못된 값 $name을 쓰면 WAKE를 선택하고 BADWRITE를 켠다', ({ value }) => {
+  ])('잘못된 값($name)을 쓰면 WAKE를 선택하고 BADWRITE를 켠다', ({ value }) => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(DORMANT, DORMANT_COMA);
     rp2040.writeUint32(DORMANT, value);

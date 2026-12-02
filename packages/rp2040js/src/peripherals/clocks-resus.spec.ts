@@ -666,7 +666,7 @@ describe('CLOCKS WAKE_EN·SLEEP_EN·ENABLED 레지스터', () => {
     { register: 'WAKE_EN1', address: WAKE_EN1, mask: EN1_MASK },
     { register: 'SLEEP_EN0', address: SLEEP_EN0, mask: 0xffffffff },
     { register: 'SLEEP_EN1', address: SLEEP_EN1, mask: EN1_MASK },
-  ])('$register는 쓴 값을 정의된 비트만 저장하고 경고하지 않는다', ({ address, mask }) => {
+  ])('$register 레지스터는 쓴 값을 정의된 비트만 저장하고 경고하지 않는다', ({ address, mask }) => {
     const { rp2040 } = createRP2040();
     const warn = vi.fn();
     rp2040.logger = { debug() {}, info() {}, warn, error() {} };

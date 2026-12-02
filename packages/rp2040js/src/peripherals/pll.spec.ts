@@ -57,7 +57,7 @@ describe.each([
   it.each([
     { bit: 'PD', value: PWR_PD },
     { bit: 'VCOPD', value: PWR_VCOPD },
-  ])('BYPASS가 0일 때 $bit가 1이면 LOCK이 0이고 주파수가 0이다', ({ value }) => {
+  ])('BYPASS가 0일 때 $bit 비트가 1이면 LOCK이 0이고 주파수가 0이다', ({ value }) => {
     const rp2040 = new RP2040(new MockClock());
     configure(rp2040, base);
     rp2040.writeUint32(base + PWR, value);

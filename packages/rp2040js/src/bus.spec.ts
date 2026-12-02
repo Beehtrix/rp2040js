@@ -640,7 +640,7 @@ describe('16비트 홀수 주소 접근', () => {
     { name: 'flash XIP', address: 0x10000101, expected: 0x3322, hex: '0x3322' },
     { name: 'XIP 미러', address: 0x11000101, expected: 0x2211, hex: '0x2211' },
     { name: 'XIP 미러 +3', address: 0x11000103, expected: 0x3433, hex: '0x3433' },
-  ])('$name 읽기는 $hex를 돌려준다', ({ address, expected }) => {
+  ])('$name 읽기는 $hex 값을 돌려준다', ({ address, expected }) => {
     const rp2040 = createRP2040();
     rp2040.flashView.setUint32(0x100, WORD, true);
     expect(rp2040.readUint16(address)).toEqual(expected);
