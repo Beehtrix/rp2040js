@@ -70,7 +70,6 @@ const has = (mask: number, block: number) => (mask & (1 << block)) !== 0;
 
 const KB = 1024;
 const MB = 1024 * KB;
-const MHz = 1_000_000;
 
 export class RP2040 {
   readonly bootrom = new Uint32Array(4 * KB);
