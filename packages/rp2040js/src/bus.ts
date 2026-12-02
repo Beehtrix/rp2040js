@@ -132,7 +132,8 @@ export class RPBus {
         `read from address ${address.toString(16)}, which is not 32 bit aligned`,
       );
       // 하드웨어는 HardFault를 낸다(데이터시트 §2.4.8 표 110 CCR.UNALIGN_TRP).
-      // 코어는 폴트 카운터로 이를 알아 HardFault로 진입한다. 값은 DMA·GDB가 쓸 수 있게 내림 정렬한 워드를 읽는다.
+      // 코어 명령의 비정렬 접근은 CortexM0Core가 먼저 막아 여기 오지 않는다. 여기 오는 DMA·GDB·테스트 접근은
+      // 폴트를 세고 내림 정렬한 워드를 읽는다.
       this.rp2040.busFaults++;
       address = (address & 0xfffffffc) >>> 0;
     }
@@ -219,7 +220,7 @@ export class RPBus {
         LOG_NAME,
         `write to address ${address.toString(16)}, which is not 32 bit aligned`,
       );
-      // 읽기와 같이 폴트를 알리고 내림 정렬한 워드에 쓴다(§2.4.8 표 110).
+      // 읽기와 같이 폴트를 세고 내림 정렬한 워드에 쓴다(§2.4.8 표 110). 코어 명령은 여기 오지 않는다.
       this.rp2040.busFaults++;
       address = (address & 0xfffffffc) >>> 0;
     }
