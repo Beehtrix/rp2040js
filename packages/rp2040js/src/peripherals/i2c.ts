@@ -637,6 +637,11 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_DATA_CMD:
+        if (!(this.enable & ENABLE)) {
+          // §4.3.10.2.1: 꺼진 동안 버퍼를 비운 채 유지한다. 이때 쓴 데이터와 명령은 잃는다.
+          // 표 484: 꺼지면 TX FIFO는 리셋 상태로 묶여 가득 차지 않는다. 그래서 TX_OVER도 서지 않는다.
+          return;
+        }
         if (this.intRaw & R_TX_ABRT) {
           // 표 484: TX_ABRT를 지우기 전에는 TX FIFO가 flushed 상태라 쓰기를 받지 않는다.
           // IC_CLR_INTR도 TX_ABRT를 지우므로 같이 푼다(표 487, 가정).

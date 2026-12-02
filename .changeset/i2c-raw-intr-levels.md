@@ -9,4 +9,4 @@ I2C raw 인터럽트 `TX_EMPTY`·`RX_FULL`이 FIFO 수준과 `IC_ENABLE`을 따�
 - 수정: `IC_ENABLE`=0은 `TX_OVER`·`RX_OVER`·`RX_UNDER`·`ACTIVITY`·`GEN_CALL`을 지운다. `TX_ABRT`·`START_DET`·`STOP_DET`는 남는다. IRQ 라인은 위 값과 `IC_INTR_MASK`로 다시 계산한다.
 - 추가: `RPI2C.rawStatus`가 `IC_RAW_INTR_STAT` 값을 돌려준다. `intRaw`는 저장한 사건 비트만 담는다.
 - 한계: 꺼진 동안의 상태 머신 활동은 보지 않는다. `IC_ENABLE`=0을 쓰면 `TX_EMPTY`는 바로 0이 되고 상태 비트도 바로 지운다. 진행 중이던 외부 콜백(`completeWrite()` 등)은 계속 실행된다.
-- 한계: 꺼진 동안에도 `IC_DATA_CMD` 쓰기와 늦게 온 읽기 데이터가 FIFO에 들어간다. abort는 TX FIFO만 비운다.
+- 한계: 꺼진 동안 늦게 온 읽기 데이터는 RX FIFO에 들어간다.

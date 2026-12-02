@@ -1110,3 +1110,44 @@ describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
     expect(irqLineHigh(rp2040)).toBe(false);
   });
 });
+
+// §4.3.10.2.1 IC_DATA_CMD 쓰기 단계: 꺼진 동안 버퍼를 비운 채 유지한다. 켜기 전에 쓴 데이터와 명령은 잃는다.
+describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
+  // 쓰기 바이트를 기록하고 주소·쓰기에 ACK하는 I2C0을 만든다
+  function createWriter() {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    const writes: number[] = [];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onWriteByte = (value) => {
+      writes.push(value);
+      i2c.completeWrite(true);
+    };
+    return { rp2040, writes };
+  }
+
+  it('꺼진 동안 쓴 값은 TX FIFO에 쌓이지 않고 켠 뒤에도 전송되지 않는다', () => {
+    const { rp2040, writes } = createWriter();
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(writes).toEqual([]);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_STOP);
+    expect(writes).toEqual([0x22]);
+  });
+
+  it('TX_CMD_BLOCK만 켜고 ENABLE이 0이면 꺼진 상태라 쓰기를 버린다', () => {
+    const { rp2040 } = createWriter();
+    rp2040.writeUint32(IC_ENABLE, IC_ENABLE_TX_CMD_BLOCK);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+  });
+
+  it('꺼진 동안 버린 쓰기는 오류 비트를 세우지 않는다', () => {
+    const { rp2040 } = createWriter();
+    const before = rp2040.readUint32(IC_RAW_INTR_STAT);
+    // TX FIFO 깊이(16)를 넘겨 써도 TX_OVER가 서지 않아야 한다
+    for (let i = 0; i < 17; i++) rp2040.writeUint32(IC_DATA_CMD, i);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT)).toBe(before);
+  });
+});
