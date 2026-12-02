@@ -1,3 +1,4 @@
+import { PacingTimer } from '../dma-pacing.js';
 import { DMASequence } from '../dma-sequence.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
@@ -293,7 +294,8 @@ export class RPDMAChannel {
   }
 
   /**
-   * 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이 높거나 신용이 있거나 Permanent이면 0, 페이싱 타이머이면 간격이다.
+   * 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이 높거나 신용이 있거나 Permanent이면 0, 페이싱 타이머이면 다음 TREQ까지다.
+   * 그 밖의 DREQ(레벨이 낮음)와 TREQ_SEL 40~58은 `null`이라 기다린다.
    * 신용은 TREQ_SEL이 고른 펄스 신호에서만 쌓이므로 Permanent·페이싱 타이머 채널은 항상 0이다.
    */
   private nextDelay() {
@@ -304,8 +306,7 @@ export class RPDMAChannel {
     ) {
       return 0;
     }
-    const delay = this.dma.getTimer(this.treqValue);
-    return delay ? delay * 1000 : null;
+    return this.dma.pacingDelay(this.treqValue);
   }
 
   /** 완료 인터럽트를 올리고 CHAIN_TO 채널을 시작한다. BUSY는 이미 꺼져 있다. */
@@ -502,10 +503,15 @@ export class RPDMA extends BasePeripheral implements Peripheral {
       clear: [INTR, INTS0, INTS1],
     },
   );
-  private timer0 = 0;
-  private timer1 = 0;
-  private timer2 = 0;
-  private timer3 = 0;
+  /** TIMER0~3 레지스터에 쓴 값 */
+  private readonly timerValues = [0, 0, 0, 0];
+  /** 칩 전체에 하나씩인 페이싱 타이머. 같은 타이머를 고른 채널은 같은 TREQ 시각을 본다. */
+  private readonly pacingTimers = [
+    new PacingTimer(),
+    new PacingTimer(),
+    new PacingTimer(),
+    new PacingTimer(),
+  ];
   private sniffCtrl = 0;
   private sniffData = 0;
 
@@ -517,10 +523,10 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     for (const channel of this.channels) {
       channel.reset();
     }
-    this.timer0 = 0;
-    this.timer1 = 0;
-    this.timer2 = 0;
-    this.timer3 = 0;
+    this.timerValues.fill(0);
+    for (const timer of this.pacingTimers) {
+      timer.restart(0, 0, 0);
+    }
     this.sniffCtrl = 0;
     this.sniffData = 0;
     this.interrupts.reset();
@@ -533,13 +539,10 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     }
     switch (offset) {
       case TIMER0:
-        return this.timer0;
       case TIMER1:
-        return this.timer1;
       case TIMER2:
-        return this.timer2;
       case TIMER3:
-        return this.timer3;
+        return this.timerValues[(offset - TIMER0) >> 2];
       case SNIFF_CTRL:
         return this.sniffCtrl;
       case SNIFF_DATA: {
@@ -585,16 +588,10 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     }
     switch (offset) {
       case TIMER0:
-        this.timer0 = value;
-        return;
       case TIMER1:
-        this.timer1 = value;
-        return;
       case TIMER2:
-        this.timer2 = value;
-        return;
       case TIMER3:
-        this.timer3 = value;
+        this.writeTimer((offset - TIMER0) >> 2, value);
         return;
       case SNIFF_CTRL:
         this.sniffCtrl = value & SNIFF_CTRL_MASK;
@@ -679,7 +676,7 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   }
 
   /** DREQ 레벨이 오른 채널을 TREQ로 기다리는 활성 채널의 전송을 예약한다. */
-  wakeChannels(dreqChannel: DREQChannel) {
+  wakeChannels(dreqChannel: number) {
     for (const channel of this.channels) {
       if (channel.treq === dreqChannel) {
         channel.wake();
@@ -688,41 +685,27 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   }
 
   /**
-   * TREQ 사이 간격을 µs로 돌려준다. 0은 TREQ를 내지 않는다는 뜻이다.
-   * - 데이터시트 §2.5 TIMER0~3 레지스터: TREQ 속도는 (X/Y) * clk_sys다.
-   * - 같은 설명에 따라 TREQ는 clk_sys 한 주기에 한 번까지만 낸다. 간격은 최소 clk_sys 1주기다.
-   * - X=0이면 속도가 0이다.
-   * - Y=0의 동작은 데이터시트에 없다. 이 구현은 TREQ를 내지 않는 것으로 둔다.
+   * TIMERn을 쓴다. 누산기를 0으로 하고 지금부터 위상을 새로 센다(§2.5.5.1은 초기화 규칙을 말하지 않아 정한 가정).
+   * 그 타이머를 TREQ로 고른 채널은 이미 걸린 알람을 새 위상으로 다시 건다.
    */
-  getTimer(treq: TREQ) {
-    let dividend = 0,
-      divisor = 1;
-    switch (treq) {
-      case TREQ.Permanent:
-        dividend = 1;
-        divisor = 1;
-        break;
-      case TREQ.Timer0:
-        dividend = this.timer0 >>> 16;
-        divisor = this.timer0 & 0xffff;
-        break;
-      case TREQ.Timer1:
-        dividend = this.timer1 >>> 16;
-        divisor = this.timer1 & 0xffff;
-        break;
-      case TREQ.Timer2:
-        dividend = this.timer2 >>> 16;
-        divisor = this.timer2 & 0xffff;
-        break;
-      case TREQ.Timer3:
-        dividend = this.timer3 >>> 16;
-        divisor = this.timer3 & 0xffff;
-        break;
+  private writeTimer(index: number, value: number) {
+    this.timerValues[index] = value >>> 0;
+    this.pacingTimers[index].restart(value >>> 16, value & 0xffff, this.rp2040.clock.nanos);
+    this.wakeChannels(TREQ.Timer0 + index);
+  }
+
+  /**
+   * 페이싱 타이머 TREQ까지 남은 시간(ns)을 돌려준다. 타이머가 아니거나 X나 Y가 0이면 `null`이다.
+   * TREQ는 clk_sys 한 주기에 한 번까지만 나온다. 주기는 지금 clk_sys 주파수로 계산한다.
+   * 이미 건 알람은 clk_sys가 바뀌어도 그대로다. 다음 조회부터 새 주기로 위상을 다시 시작한다.
+   */
+  pacingDelay(treq: number) {
+    const timer = this.pacingTimers[treq - TREQ.Timer0];
+    if (!timer) {
+      return null;
     }
-    if (dividend === 0 || divisor === 0) {
-      return 0;
-    }
-    const cycles = Math.max(divisor / dividend, 1);
-    return (cycles * 1e6) / this.rp2040.clocks.frequency('sys');
+    const now = this.rp2040.clock.nanos;
+    const next = timer.nextTreq(now, 1e9 / this.rp2040.clocks.frequency('sys'));
+    return next === null ? null : next - now;
   }
 }
