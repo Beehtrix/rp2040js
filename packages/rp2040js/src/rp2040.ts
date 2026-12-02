@@ -306,7 +306,7 @@ export class RP2040 {
   readonly resetSequence = new ResetSequence(
     [
       { block: ResetBlock.TIMER, reset: () => this.timer.reset() },
-      // TICK은 watchdog 레지스터지만 박자를 받는 TIMER·SysTick이 먼저 멈춘 뒤 돌린다
+      // TICK은 watchdog 레지스터다. TIMER가 알람을 지운 뒤, watchdog을 리셋하기 전에 박자를 리셋값으로 돌린다
       { reset: () => this.tickGenerator.reset() },
       { reset: () => this.watchdog.reset() },
       { block: ResetBlock.RTC, reset: () => this.rtc.reset() },
