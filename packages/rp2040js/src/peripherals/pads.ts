@@ -36,9 +36,8 @@ export class RPPADS extends BasePeripheral implements Peripheral {
       // GPIOPin 기본 padValue는 GPIO 리셋값(0x56)이라 QSPI pad만 여기서 덮어쓴다.
       QSPI_PAD_RESET.forEach((reset, padIndex) => {
         const pin = rp2040.qspi[QSPI_PAD_TO_PIN[padIndex]];
-        pin.padValue = reset;
-        // pull이 켜진 핀은 리셋 직후 pull 값을 읽는다.
-        pin.settlePad();
+        // GPIOPin 리셋값으로 돌리고 pad만 QSPI 값으로 덮어쓴다. pull이 켜진 핀은 리셋 직후 pull 값을 읽는다.
+        pin.reset(reset);
       });
     }
   }
@@ -93,13 +92,7 @@ export class RPPADS extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     if (offset >= this.firstPadRegister && offset <= this.lastPadRegister) {
       const gpio = this.getPinFromOffset(offset);
-      const oldPadValue = gpio.padValue;
-      gpio.padValue = value;
-      gpio.checkForUpdates();
-      // IE·PUE·PDE·OD가 바뀌면 입력 값이 바뀔 수 있다.
-      if (oldPadValue !== gpio.padValue) {
-        gpio.refreshInput();
-      }
+      gpio.writePad(value);
       return;
     }
     switch (offset) {

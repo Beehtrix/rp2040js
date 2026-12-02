@@ -5,6 +5,7 @@ import { CoreScheduler } from './core-scheduler.js';
 import { CortexM0Core } from './cortex-m0-core.js';
 import { DebugControl } from './debug-control.js';
 import { DREQLines } from './dreq.js';
+import { ALL_GPIO_PINS, GpioOutputSources } from './gpio-output-sources.js';
 import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
 import { RPADC } from './peripherals/adc.js';
@@ -145,6 +146,8 @@ export class RP2040 {
   /** core0의 PPB(NVIC·SCB·SysTick). core1 것은 `ppbFor(cores[1])`로 얻는다. */
   readonly ppb = new RPPPB(this, 'PPB', this.cores[0]);
   private readonly ppb1 = new RPPPB(this, 'PPB1', this.cores[1]);
+  /** FUNCSEL별 GPIO 출력 소스 등록부. sio, pwm, pio가 생성자에서 등록하므로 이들보다 먼저 만든다. */
+  readonly gpioOutputSources = new GpioOutputSources((pin) => this.gpio[pin].checkForUpdates());
   readonly sio = new RPSIO(this);
 
   readonly uart = [
@@ -370,17 +373,9 @@ export class RP2040 {
           this.ssi.updateChipSelect();
         }
       },
-      // IO_BANK0 리셋은 RPIO.reset()이 핀을 다시 맞춘다. 그 밖에 핀 출력을 바꾸는 블록을 리셋했으면 GPIO에 알린다.
-      (mask) => {
-        if (
-          !has(mask, ResetBlock.IO_BANK0) &&
-          (has(mask, ResetBlock.PIO0) || has(mask, ResetBlock.PIO1) || has(mask, ResetBlock.PWM))
-        ) {
-          for (const pin of this.gpio) {
-            pin.checkForUpdates();
-          }
-        }
-      },
+      // 블록 리셋으로 주변장치의 핀 출력이 바뀌었을 수 있다. 모든 핀을 다시 평가해 바뀐 핀의 리스너와 입력에 알린다.
+      // IO_BANK0 리셋이 이미 맞춘 핀은 값이 같아 아무 일도 하지 않는다.
+      () => this.gpioOutputSources.outputChanged(ALL_GPIO_PINS),
     ],
   );
 

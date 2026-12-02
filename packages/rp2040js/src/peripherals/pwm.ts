@@ -1,5 +1,5 @@
 import { IClock } from '../clock/clock.js';
-import { FUNCTION_PWM } from '../gpio-pin.js';
+import { FUNCTION_PWM } from '../gpio-output-sources.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
@@ -368,6 +368,10 @@ export class RPPWM extends BasePeripheral implements Peripheral {
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
+    rp2040.gpioOutputSources.register(FUNCTION_PWM, {
+      outputEnable: () => this.gpioDirection,
+      outputValue: () => this.gpioValue,
+    });
     rp2040.clocks.onChange('sys', (hz) => {
       for (const channel of this.channels) {
         channel.timer.frequency = hz;
@@ -435,7 +439,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     const newGpioValue = value ? this.gpioValue | bit : this.gpioValue & ~bit;
     if (this.gpioValue != newGpioValue) {
       this.gpioValue = newGpioValue;
-      this.rp2040.gpio[index].checkForUpdates();
+      this.rp2040.gpioOutputSources.outputChanged(bit);
     }
   }
 
@@ -444,7 +448,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     const newGpioDirection = output ? this.gpioDirection | bit : this.gpioDirection & ~bit;
     if (this.gpioDirection != newGpioDirection) {
       this.gpioDirection = newGpioDirection;
-      this.rp2040.gpio[index].checkForUpdates();
+      this.rp2040.gpioOutputSources.outputChanged(bit);
     }
   }
 
@@ -470,7 +474,8 @@ export class RPPWM extends BasePeripheral implements Peripheral {
 
   reset() {
     this.gpioDirection = 0xffffffff;
-    // 리셋하면 출력도 low다. 핀에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 핀 갱신으로 맞춘다.
+    // 리셋하면 출력도 low다. 핀에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 리셋 후처리로 맞춘다.
+    // 출력 enable을 먼저 켜 두는 순서가 중요하다. 채널 리셋이 enable을 다시 켜도 값이 같아 알림이 나가지 않는다.
     this.gpioValue = 0;
     for (const channel of this.channels) {
       channel.reset();

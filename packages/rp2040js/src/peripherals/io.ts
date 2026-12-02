@@ -1,4 +1,4 @@
-import { FUNCTION_PWM, GPIOPin } from '../gpio-pin.js';
+import { GPIOPin } from '../gpio-pin.js';
 import { RP2040 } from '../rp2040.js';
 import { GPIO_PAD_RESET } from './pads.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -22,7 +22,7 @@ const DORMANT_WAKE_INTS0 = 0x180;
 const DORMANT_WAKE_INTS3 = 0x18c;
 
 export class RPIO extends BasePeripheral implements Peripheral {
-  // dormant_wake의 핀별 4비트 INTE·INTF. GPIOPin의 공개 필드를 늘리지 않으려고 여기에 둔다.
+  // dormant_wake의 핀별 4비트 INTE·INTF. 핀 상태가 아니라 이 블록의 레지스터 값이라 여기에 둔다. INTS 식은 `GPIOPin.irqMasked`가 맡는다.
   private readonly dormantWakeEnable: Uint8Array;
   private readonly dormantWakeForce: Uint8Array;
   // core1(proc1)의 핀별 4비트 INTE·INTF. proc0 값은 GPIOPin이 가진다.
@@ -77,7 +77,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
   }
 
   private proc1Status(pin: GPIOPin) {
-    return (pin.irqStatus & this.proc1Enable[pin.index]) | this.proc1Force[pin.index];
+    return pin.irqMasked(this.proc1Enable[pin.index], this.proc1Force[pin.index]);
   }
 
   /** dormant_wake INTS가 하나라도 켜져 있으면 true다. 어느 핀·비트든 깨우기 조건이다. */
@@ -85,9 +85,8 @@ export class RPIO extends BasePeripheral implements Peripheral {
     return this.rp2040.gpio.some((pin) => this.dormantWakeStatus(pin) !== 0);
   }
 
-  // 표 323은 INTS를 masking·forcing 뒤 상태라고만 쓴다. proc0 INTS와 같은 식 (INTR & INTE) | INTF로 해석한다.
   private dormantWakeStatus(pin: GPIOPin) {
-    return (pin.irqStatus & this.dormantWakeEnable[pin.index]) | this.dormantWakeForce[pin.index];
+    return pin.irqMasked(this.dormantWakeEnable[pin.index], this.dormantWakeForce[pin.index]);
   }
 
   // 레지스터 하나가 담는 핀 8개의 니블을 낮은 핀부터 낮은 비트에 모아 읽는다.
@@ -120,10 +119,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
         case PROC0_INTF0:
           return this.readNibbles(offset, (pin) => pin.irqForceMask);
         case PROC0_INTS0:
-          return this.readNibbles(
-            offset,
-            (pin) => (pin.irqStatus & pin.irqEnableMask) | pin.irqForceMask,
-          );
+          return this.readNibbles(offset, (pin) => pin.irqMaskedStatus);
       }
       return 0;
     }
@@ -154,15 +150,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
     if (offset <= GPIO_CTRL_LAST) {
       const { gpio, isCtrl } = this.getPinFromOffset(offset);
       if (isCtrl) {
-        const prevCtrl = gpio.ctrl;
-        const wasPwm = gpio.functionSelect === FUNCTION_PWM;
-        gpio.ctrl = value;
-        gpio.checkForUpdates();
-        // FUNCSEL·INOVER가 바뀌면 PWM이 보는 B 입력 레벨이 바뀔 수 있다(§2.19.1, 그림 36).
-        // 핀 입력이 그대로여도 B 게이트와 에지를 다시 계산한다.
-        if (value !== prevCtrl && (wasPwm || gpio.functionSelect === FUNCTION_PWM)) {
-          this.rp2040.pwm.gpioOnInput(gpio.index);
-        }
+        gpio.writeCtrl(value);
       }
       return;
     }
@@ -182,16 +170,10 @@ export class RPIO extends BasePeripheral implements Peripheral {
             pin.updateIRQValue(pinRawWriteValue);
             break;
           case PROC0_INTE0:
-            if (pin.irqEnableMask !== pinValue) {
-              pin.irqEnableMask = pinValue;
-              this.rp2040.updateIOInterrupt();
-            }
+            pin.writeIrqEnable(pinValue);
             break;
           case PROC0_INTF0:
-            if (pin.irqForceMask !== pinValue) {
-              pin.irqForceMask = pinValue;
-              this.rp2040.updateIOInterrupt();
-            }
+            pin.writeIrqForce(pinValue);
             break;
         }
       }

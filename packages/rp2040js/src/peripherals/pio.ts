@@ -1,3 +1,4 @@
+import { FUNCTION_PIO0, FUNCTION_PIO1 } from '../gpio-output-sources.js';
 import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
 import { FIFO } from '../utils/fifo.js';
@@ -1178,7 +1179,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
 
   /**
    * 명령 메모리, 상태 머신, IRQ 플래그, FDEBUG, 인터럽트 레지스터를 리셋값으로 돌리고 예약한 알람을 취소한다.
-   * 핀 출력은 0으로 둔다. GPIO에는 알리지 않는다. IO_BANK0 리셋이 핀을 다시 맞춘다.
+   * 핀 출력은 0으로 둔다. GPIO에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 리셋 후처리로 핀을 다시 맞춘다.
    */
   reset() {
     this.alarm.cancel();
@@ -1209,6 +1210,11 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     readonly index: number,
   ) {
     super(rp2040, name);
+    // PIO0과 PIO1만 있다. 다른 index는 FUNCSEL이 정해지지 않아 등록에서 RangeError가 난다.
+    rp2040.gpioOutputSources.register([FUNCTION_PIO0, FUNCTION_PIO1][index], {
+      outputEnable: () => this.pinDirections,
+      outputValue: () => this.pinValues,
+    });
     this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
       bits: 0xfff,
       intr: INTR,
@@ -1420,13 +1426,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       this.oldPinDirections = this.pinDirections;
       this.oldPinValues = this.pinValues;
 
-      // Notify GPIO about the changed pins
-      const { gpio } = this.rp2040;
-      for (let gpioIndex = 0; gpioIndex < gpio.length; gpioIndex++) {
-        if (changedPins & (1 << gpioIndex)) {
-          gpio[gpioIndex].checkForUpdates();
-        }
-      }
+      this.rp2040.gpioOutputSources.outputChanged(changedPins);
     }
   }
 

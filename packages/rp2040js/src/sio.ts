@@ -1,3 +1,4 @@
+import { FUNCTION_SIO } from './gpio-output-sources.js';
 import { Interpolator } from './interpolator.js';
 import { IRQ } from './irq.js';
 import { RP2040 } from './rp2040.js';
@@ -119,7 +120,12 @@ export class RPSIO {
   private readonly fifoWriteOverflow = [false, false];
   private readonly fifoReadUnderflow = [false, false];
 
-  constructor(private readonly rp2040: RP2040) {}
+  constructor(private readonly rp2040: RP2040) {
+    rp2040.gpioOutputSources.register(FUNCTION_SIO, {
+      outputEnable: () => this.gpioOutputEnable,
+      outputValue: () => this.gpioValue,
+    });
+  }
 
   private get local() {
     return this.coreLocal[this.rp2040.currentCore.index];
@@ -571,13 +577,6 @@ export class RPSIO {
     }
     const pinsToUpdate =
       (this.gpioValue ^ prevGpioValue) | (this.gpioOutputEnable ^ prevGpioOutputEnable);
-    if (pinsToUpdate) {
-      const { gpio } = this.rp2040;
-      for (let gpioIndex = 0; gpioIndex < gpio.length; gpioIndex++) {
-        if (pinsToUpdate & (1 << gpioIndex)) {
-          gpio[gpioIndex].checkForUpdates();
-        }
-      }
-    }
+    this.rp2040.gpioOutputSources.outputChanged(pinsToUpdate);
   }
 }

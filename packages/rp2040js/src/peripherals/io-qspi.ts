@@ -1,3 +1,4 @@
+import { resolvePadLevel } from '../gpio-pad.js';
 import { applyOverride } from '../gpio-pin.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
@@ -62,15 +63,16 @@ export class RPIOQSPI extends BasePeripheral implements Peripheral {
 
   private resolveSsLevel(outToPad: boolean, oeToPad: boolean) {
     const pad = this.rp2040.qspi[SS_PIN];
-    let level: boolean;
-    if (oeToPad && !pad.outputDisable) {
-      level = outToPad;
-    } else if (pad.pullupEnabled !== pad.pulldownEnabled) {
-      // SS pad는 리셋 때 pull-up이라 구동하는 쪽이 없으면 high다.
-      level = pad.pullupEnabled;
-    } else {
-      level = this.lastSsLevel;
-    }
+    // SS pad는 외부 구동을 모델링하지 않는다. 리셋 때 pull-up이라 구동하는 쪽이 없으면 high다.
+    const level = resolvePadLevel({
+      external: null,
+      outputEnable: oeToPad,
+      outputDisable: pad.outputDisable,
+      outputValue: outToPad,
+      pullUp: pad.pullupEnabled,
+      pullDown: pad.pulldownEnabled,
+      previous: this.lastSsLevel,
+    });
     this.lastSsLevel = level;
     return level;
   }

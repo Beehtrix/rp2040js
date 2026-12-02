@@ -3,18 +3,21 @@
 // §2.19.3(레벨·에지 인터럽트는 핀의 논리 값 기준), 표 346(PADS 비트).
 import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from './clock/mock-clock.js';
-import { GPIOPinState } from './gpio-pin.js';
+import { GPIOPin, GPIOPinState } from './gpio-pin.js';
 import { RP2040 } from './rp2040.js';
-import { pioWAIT } from './utils/pio-assembler.js';
+import { PIO_DEST_PINDIRS, PIO_DEST_PINS, pioSET, pioWAIT } from './utils/pio-assembler.js';
 
 const PADS_BANK0_GPIO0 = 0x4001c004;
 const IO_BANK0_BASE = 0x40014000;
+const RESETS_RESET = 0x4000c000;
+const RESETS_ALL_BLOCKS = 0x1ffffff;
 const INTR0 = IO_BANK0_BASE + 0xf0;
 const SIO_GPIO_IN = 0xd0000004;
 const SIO_GPIO_OUT = 0xd0000010;
 const SIO_GPIO_OE = 0xd0000020;
 const PIO0_CTRL = 0x50200000;
 const PIO0_SM0_INSTR = 0x502000d8;
+const PIO1_SM0_INSTR = 0x503000d8;
 
 // 표 346: PDE=bit 2, PUE=bit 3, IE=bit 6, OD=bit 7. 리셋값 0x56은 PDE가 켜져 있다.
 const PAD_IE = 0x40;
@@ -28,6 +31,9 @@ const PAD_KEEPER = PAD_IE | PAD_PUE | PAD_PDE;
 
 const FUNCSEL_PWM = 4;
 const FUNCSEL_SIO = 5;
+// FUNCSEL 6, 7은 구현의 상수를 import하지 않고 표 280의 번호를 그대로 둔다. 상수가 틀려도 이 테스트가 잡는다.
+const FUNCSEL_PIO0 = 6;
+const FUNCSEL_PIO1 = 7;
 
 // 핀마다 4비트다. bit 0 LEVEL_LOW, bit 1 LEVEL_HIGH, bit 2 EDGE_LOW, bit 3 EDGE_HIGH(표 315).
 const LEVEL_LOW = 1 << 0;
@@ -180,6 +186,107 @@ describe('GPIO 입력: 핀 자신의 출력', () => {
   });
 });
 
+// 핀이 FUNCSEL에 맞는 출력 소스만 읽는지 본다. 주변장치의 출력 enable·값 비트를 직접 세운다.
+describe('GPIO 출력 소스 선택', () => {
+  const PIN = 3;
+  const PIN_BIT = 1 << PIN;
+
+  function setAllSources(rp2040: RP2040, bits: number) {
+    rp2040.pwm.gpioDirection = bits;
+    rp2040.pwm.gpioValue = bits;
+    rp2040.sio.gpioOutputEnable = bits;
+    rp2040.sio.gpioValue = bits;
+    rp2040.pio[0].pinDirections = bits;
+    rp2040.pio[0].pinValues = bits;
+    rp2040.pio[1].pinDirections = bits;
+    rp2040.pio[1].pinValues = bits;
+  }
+
+  // 주변장치 하나만 GPIO3의 출력 enable·값 비트를 켠다. 나머지는 0으로 둔다.
+  const raiseOnly: Record<number, (rp2040: RP2040) => void> = {
+    [FUNCSEL_PWM]: (rp2040) => {
+      rp2040.pwm.gpioDirection = PIN_BIT;
+      rp2040.pwm.gpioValue = PIN_BIT;
+    },
+    [FUNCSEL_SIO]: (rp2040) => {
+      rp2040.sio.gpioOutputEnable = PIN_BIT;
+      rp2040.sio.gpioValue = PIN_BIT;
+    },
+    [FUNCSEL_PIO0]: (rp2040) => {
+      rp2040.pio[0].pinDirections = PIN_BIT;
+      rp2040.pio[0].pinValues = PIN_BIT;
+    },
+    [FUNCSEL_PIO1]: (rp2040) => {
+      rp2040.pio[1].pinDirections = PIN_BIT;
+      rp2040.pio[1].pinValues = PIN_BIT;
+    },
+  };
+
+  it('FUNCSEL 4~7은 각각 PWM, SIO, PIO0, PIO1의 출력만 핀에 낸다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[PIN];
+    for (const raised of [FUNCSEL_PWM, FUNCSEL_SIO, FUNCSEL_PIO0, FUNCSEL_PIO1]) {
+      setAllSources(rp2040, 0);
+      raiseOnly[raised](rp2040);
+      for (const funcsel of [FUNCSEL_PWM, FUNCSEL_SIO, FUNCSEL_PIO0, FUNCSEL_PIO1]) {
+        setFunction(rp2040, PIN, funcsel);
+        expect(pin.rawOutputEnable).toBe(funcsel === raised);
+        expect(pin.rawOutputValue).toBe(funcsel === raised);
+      }
+    }
+  });
+
+  it('핀은 자기 번호의 비트만 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    // GPIO3 이외의 모든 비트를 켠다.
+    setAllSources(rp2040, ~PIN_BIT);
+    for (const funcsel of [FUNCSEL_PWM, FUNCSEL_SIO, FUNCSEL_PIO0, FUNCSEL_PIO1]) {
+      setFunction(rp2040, PIN, funcsel);
+      expect(rp2040.gpio[PIN].rawOutputEnable).toBe(false);
+      expect(rp2040.gpio[PIN].rawOutputValue).toBe(false);
+    }
+  });
+
+  it('출력 소스가 없는 FUNCSEL의 핀은 주변장치가 켜져 있어도 출력하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    setAllSources(rp2040, PIN_BIT);
+    for (const funcsel of [0, 1, 2, 3, 8, 9, 31]) {
+      setFunction(rp2040, PIN, funcsel);
+      expect(rp2040.gpio[PIN].rawOutputEnable).toBe(false);
+      expect(rp2040.gpio[PIN].rawOutputValue).toBe(false);
+    }
+  });
+
+  it('칩 리셋과 모든 블록 리셋 뒤에도 출력 소스 등록이 남아 있다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const expectAllSourcesConnected = () => {
+      for (const raised of [FUNCSEL_PWM, FUNCSEL_SIO, FUNCSEL_PIO0, FUNCSEL_PIO1]) {
+        setAllSources(rp2040, 0);
+        raiseOnly[raised](rp2040);
+        setFunction(rp2040, PIN, raised);
+        expect(rp2040.gpio[PIN].rawOutputEnable).toBe(true);
+        expect(rp2040.gpio[PIN].rawOutputValue).toBe(true);
+      }
+    };
+    rp2040.reset();
+    expectAllSourcesConnected();
+    // RESET 비트를 모두 세웠다가 풀면 sio·pwm·pio가 블록 리셋된다.
+    rp2040.writeUint32(RESETS_RESET, 0);
+    rp2040.writeUint32(RESETS_RESET, RESETS_ALL_BLOCKS);
+    rp2040.writeUint32(RESETS_RESET, 0);
+    expectAllSourcesConnected();
+  });
+
+  it('QSPI 핀은 출력 소스를 읽지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    setAllSources(rp2040, 0x3f);
+    for (const pin of rp2040.qspi) {
+      expect(pin.rawOutputEnable).toBe(false);
+      expect(pin.rawOutputValue).toBe(false);
+    }
+  });
+});
+
 describe('GPIO 입력: pad 변경 뒤 재평가', () => {
   it('풀업만 켠 핀은 LEVEL_HIGH와 EDGE_HIGH가 켜지고 LEVEL_LOW는 꺼진다', () => {
     const rp2040 = new RP2040(new MockClock());
@@ -258,5 +365,309 @@ describe('GPIO 핀 리스너: pad OD', () => {
     rp2040.gpio[5].addListener(listener);
     setPad(rp2040, 5, PAD_PULL_UP);
     expect(listener).toHaveBeenLastCalledWith(GPIOPinState.High, GPIOPinState.InputPullUp);
+  });
+});
+
+// 핀 값이 바뀔 수 있는 경로(주변장치 출력, pad, CTRL, 리셋)가 알림을 내는 순서와 횟수를 고정한다.
+describe('GPIO 핀 갱신 알림', () => {
+  // RESETS 레지스터의 블록 비트(데이터시트 표 203). 리셋 순서 표가 쓰는 이름과 맞춘다.
+  const RESET_PIO0 = 1 << 10;
+  const RESET_PIO1 = 1 << 11;
+  const RESET_UART0 = 1 << 22;
+  const RESET_PWM = 1 << 14;
+  const RESET_IO_BANK0 = 1 << 5;
+  const RESET_PADS_BANK0 = 1 << 8;
+
+  function releaseAllBlocks(rp2040: RP2040) {
+    rp2040.writeUint32(RESETS_RESET, 0);
+  }
+
+  function resetBlocks(rp2040: RP2040, mask: number) {
+    rp2040.writeUint32(RESETS_RESET, mask);
+    rp2040.writeUint32(RESETS_RESET, 0);
+  }
+
+  // PIO0 상태 머신 0이 핀 0을 high로 구동하게 한다.
+  function driveFromPio0(rp2040: RP2040) {
+    setFunction(rp2040, 0, FUNCSEL_PIO0);
+    rp2040.writeUint32(PIO0_SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 1));
+    rp2040.writeUint32(PIO0_SM0_INSTR, pioSET(PIO_DEST_PINS, 1));
+    rp2040.pio[0].step();
+  }
+
+  // PWM 핀 0을 high로 구동하게 한다. 내부 진입점(gpioSet)을 쓴다. 이 describe는 알림 경로를 고정하는 데 목적이 있어 레지스터로 만들지 않는다.
+  function driveFromPwm(rp2040: RP2040) {
+    setFunction(rp2040, 0, FUNCSEL_PWM);
+    rp2040.pwm.gpioSet(0, true);
+  }
+
+  it('SIO 한 번 쓰기로 여러 핀이 바뀌면 핀 번호 오름차순으로 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const order: number[] = [];
+    for (const pin of [9, 2, 5]) {
+      setFunction(rp2040, pin, FUNCSEL_SIO);
+      rp2040.gpio[pin].addListener(() => order.push(pin));
+    }
+    rp2040.writeUint32(SIO_GPIO_OUT, (1 << 2) | (1 << 5) | (1 << 9));
+    rp2040.writeUint32(SIO_GPIO_OE, (1 << 2) | (1 << 5) | (1 << 9));
+    expect(order).toEqual([2, 5, 9]);
+  });
+
+  it('출력 값이 그대로면 SIO를 다시 써도 리스너를 부르지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, true);
+    const listener = vi.fn();
+    rp2040.gpio[5].addListener(listener);
+    rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
+    rp2040.writeUint32(SIO_GPIO_OE, 1 << 5);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('리스너가 불릴 때 핀의 입력 값과 INTR은 이미 새 값이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    setFunction(rp2040, 5, FUNCSEL_SIO);
+    rp2040.writeUint32(SIO_GPIO_OE, 1 << 5);
+    const seen: { input: boolean; intr: number }[] = [];
+    rp2040.gpio[5].addListener(() => {
+      seen.push({ input: rp2040.gpio[5].inputValue, intr: readIntr(rp2040, 5) });
+    });
+    rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
+    expect(seen).toEqual([{ input: true, intr: EDGE_HIGH | LEVEL_HIGH }]);
+  });
+
+  it('PIO가 핀 출력을 바꾸면 핀 리스너를 부른다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    driveFromPio0(rp2040);
+    expect(listener).toHaveBeenLastCalledWith(GPIOPinState.High, expect.anything());
+  });
+
+  it('출력이 바뀌면 PIO WAIT GPIO가 풀린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(PIO0_CTRL, 1);
+    rp2040.writeUint32(PIO0_SM0_INSTR, pioWAIT(true, 0, 10));
+    expect(rp2040.pio[0].machines[0].waiting).toBe(true);
+    driveFromSio(rp2040, 10, true);
+    expect(rp2040.pio[0].machines[0].waiting).toBe(false);
+  });
+
+  it('PIO0 블록과 IO_BANK0·PADS_BANK0를 함께 리셋해도 구동하던 핀의 리스너는 한 번 불린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    driveFromPio0(rp2040);
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    resetBlocks(rp2040, RESET_PIO0 | RESET_IO_BANK0 | RESET_PADS_BANK0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.InputPullDown, GPIOPinState.High);
+  });
+
+  it('PIO1 블록만 리셋하면 구동하던 핀이 pull 값으로 돌아가고 리스너가 한 번 불린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    setFunction(rp2040, 0, FUNCSEL_PIO1);
+    rp2040.writeUint32(PIO1_SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 1));
+    rp2040.writeUint32(PIO1_SM0_INSTR, pioSET(PIO_DEST_PINS, 1));
+    rp2040.pio[1].step();
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    resetBlocks(rp2040, RESET_PIO1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.InputPullUp, GPIOPinState.High);
+  });
+
+  it('핀 출력과 관계없는 블록을 리셋해도 핀 리스너를 부르지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    driveFromSio(rp2040, 5, true);
+    const listener = vi.fn();
+    rp2040.gpio[5].addListener(listener);
+    resetBlocks(rp2040, RESET_UART0);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('칩 리셋은 PIO가 구동하던 핀의 리스너를 한 번만 부른다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    driveFromPio0(rp2040);
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    rp2040.reset();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.InputPullDown, GPIOPinState.High);
+  });
+
+  it('PWM 블록과 IO_BANK0·PADS_BANK0를 함께 리셋해도 구동하던 핀의 리스너는 한 번 불린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    driveFromPwm(rp2040);
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    resetBlocks(rp2040, RESET_PWM | RESET_IO_BANK0 | RESET_PADS_BANK0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.InputPullDown, GPIOPinState.High);
+  });
+
+  it('PIO0 블록과 PADS_BANK0만 함께 리셋하면 pad가 바뀐 시점에 한 번 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    driveFromPio0(rp2040);
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    resetBlocks(rp2040, RESET_PIO0 | RESET_PADS_BANK0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.InputPullDown, GPIOPinState.High);
+  });
+
+  it('PWM 블록과 PADS_BANK0만 함께 리셋하면 pad 쓰기가 한 번 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    releaseAllBlocks(rp2040);
+    setPad(rp2040, 0, PAD_PULL_UP);
+    driveFromPwm(rp2040);
+    const listener = vi.fn();
+    rp2040.gpio[0].addListener(listener);
+    resetBlocks(rp2040, RESET_PWM | RESET_PADS_BANK0);
+    // PWM 리셋은 출력 enable을 모두 켜고 출력 값을 low로 돌린다.
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(GPIOPinState.Low, GPIOPinState.High);
+  });
+});
+
+// IO_BANK0 인터럽트 니블(INTR·INTE·INTF·INTS)의 계산과 쓰기를 레지스터 없이 핀 자신의 interface로 확인한다.
+describe('GPIO 핀 인터럽트 니블', () => {
+  const LEVEL_HIGH = 1 << 1;
+
+  it('INTS는 INTR과 INTE의 AND에 INTF를 OR한 값이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    // 리셋 직후 입력이 low라 INTR은 LEVEL_LOW(비트 0)만 켜져 있다.
+    expect(pin.irqStatus).toBe(1);
+    expect(pin.irqMasked(0b0001, 0)).toBe(0b0001);
+    expect(pin.irqMasked(0b0010, 0)).toBe(0);
+    expect(pin.irqMasked(0b0010, 0b1000)).toBe(0b1000);
+    expect(pin.irqMasked(0b0001, 0b1000)).toBe(0b1001);
+  });
+
+  it('core0 INTS는 쓴 INTE·INTF를 적용한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    expect(pin.irqMaskedStatus).toBe(0);
+    expect(pin.rawInterrupt).toBe(false);
+    pin.writeIrqEnable(0b0001);
+    expect(pin.irqEnableMask).toBe(0b0001);
+    expect(pin.irqMaskedStatus).toBe(0b0001);
+    expect(pin.rawInterrupt).toBe(true);
+    pin.writeIrqEnable(0);
+    pin.writeIrqForce(LEVEL_HIGH);
+    expect(pin.irqForceMask).toBe(LEVEL_HIGH);
+    expect(pin.irqMaskedStatus).toBe(LEVEL_HIGH);
+  });
+
+  it('INTE·INTF 값이 바뀔 때만 IRQ 13 라인을 다시 계산한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    const pin = rp2040.gpio[3];
+    pin.writeIrqEnable(0b0100);
+    pin.writeIrqEnable(0b0100);
+    pin.writeIrqForce(0b0010);
+    pin.writeIrqForce(0b0010);
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it('리셋은 INTE·INTF를 지운다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    pin.writeIrqEnable(0b1111);
+    pin.writeIrqForce(0b1111);
+    pin.reset(0x56);
+    expect(pin.irqEnableMask).toBe(0);
+    expect(pin.irqForceMask).toBe(0);
+  });
+
+  const IRQOVER_SHIFT = 28;
+  const IRQOVER_NORMAL = 0;
+  const IRQOVER_INVERT = 1;
+  const IRQOVER_LOW = 2;
+  const IRQOVER_HIGH = 3;
+  const PROC1_INTE0 = 0x130;
+  const IRQ_IO_BANK0 = 13;
+  const STATUS_IRQTOPROC = 1 << 26;
+  const STATUS_IRQFROMPAD = 1 << 24;
+
+  // IRQOVER는 CTRL의 비트 29:28이다. 표 285의 IRQTOPROC은 IRQOVER 적용 뒤, IRQFROMPAD는 적용 전 값이다.
+  function setIrqOver(pin: GPIOPin, mode: number) {
+    pin.writeCtrl((pin.ctrl & ~(0x3 << IRQOVER_SHIFT)) | (mode << IRQOVER_SHIFT));
+  }
+
+  it('core0 IRQOVER는 INTS가 켜진 핀의 인터럽트 라인을 반전·강제한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    // 리셋 직후 LEVEL_LOW가 켜져 있으므로 INTE의 비트 0이 INTS를 켠다.
+    pin.writeIrqEnable(0b0001);
+    const cases: [number, boolean][] = [
+      [IRQOVER_NORMAL, true],
+      [IRQOVER_INVERT, false],
+      [IRQOVER_LOW, false],
+      [IRQOVER_HIGH, true],
+    ];
+    for (const [mode, expected] of cases) {
+      setIrqOver(pin, mode);
+      expect(pin.irqValue).toBe(expected);
+    }
+  });
+
+  it('core0 IRQOVER는 INTS가 꺼진 핀도 반전·강제한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    const cases: [number, boolean][] = [
+      [IRQOVER_NORMAL, false],
+      [IRQOVER_INVERT, true],
+      [IRQOVER_LOW, false],
+      [IRQOVER_HIGH, true],
+    ];
+    for (const [mode, expected] of cases) {
+      setIrqOver(pin, mode);
+      expect(pin.irqValue).toBe(expected);
+    }
+  });
+
+  it('STATUS의 IRQFROMPAD는 IRQOVER 전, IRQTOPROC은 IRQOVER 뒤 값이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    pin.writeIrqEnable(0b0001);
+    expect(pin.status & STATUS_IRQFROMPAD).toBe(STATUS_IRQFROMPAD);
+    expect(pin.status & STATUS_IRQTOPROC).toBe(STATUS_IRQTOPROC);
+    setIrqOver(pin, IRQOVER_INVERT);
+    expect(pin.status & STATUS_IRQFROMPAD).toBe(STATUS_IRQFROMPAD);
+    expect(pin.status & STATUS_IRQTOPROC).toBe(0);
+  });
+
+  // IRQOVER를 쓴 뒤 PROC1_INTE0를 써서 IRQ 13 라인을 다시 계산하게 하고 core1 pending을 읽는다.
+  function core1Irq13Pending(mode: number, proc1Enable: number) {
+    const rp2040 = new RP2040(new MockClock());
+    setIrqOver(rp2040.gpio[0], mode);
+    rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, proc1Enable);
+    return !!(rp2040.cores[1].nvic.pending & (1 << IRQ_IO_BANK0));
+  }
+
+  it('core1 IRQ 13 라인은 PROC1 INTS에 IRQOVER를 적용한다', () => {
+    // PROC1_INTE0의 비트 0은 GPIO0의 LEVEL_LOW다. 리셋 직후 켜져 있다.
+    expect(core1Irq13Pending(IRQOVER_NORMAL, 0b0001)).toBe(true);
+    expect(core1Irq13Pending(IRQOVER_INVERT, 0b0001)).toBe(false);
+    expect(core1Irq13Pending(IRQOVER_LOW, 0b0001)).toBe(false);
+    expect(core1Irq13Pending(IRQOVER_HIGH, 0b0001)).toBe(true);
+  });
+
+  it('core1 IRQ 13 라인은 INTS가 꺼진 핀도 IRQOVER로 반전·강제한다', () => {
+    expect(core1Irq13Pending(IRQOVER_NORMAL, 0)).toBe(false);
+    expect(core1Irq13Pending(IRQOVER_INVERT, 0)).toBe(true);
+    expect(core1Irq13Pending(IRQOVER_LOW, 0)).toBe(false);
+    expect(core1Irq13Pending(IRQOVER_HIGH, 0)).toBe(true);
   });
 });

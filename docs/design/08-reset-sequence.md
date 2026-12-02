@@ -39,7 +39,7 @@ IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면 pad 
 모든 행 뒤에 같은 마스크로 돈다.
 
 - CS 재계산: IO_QSPI 또는 PADS_QSPI 비트가 켜졌으면 `ssi.updateChipSelect()`로 리셋한 값에서 CS 레벨을 다시 계산해 flash에 알린다.
-- GPIO 핀 갱신: IO_BANK0 비트가 꺼졌고 PIO0·PIO1·PWM 중 하나가 켜졌으면 모든 핀의 `checkForUpdates()`를 부른다. IO_BANK0를 함께 리셋하면 `RPIO.reset()`이 핀을 다시 맞춘다.
+- GPIO 핀 갱신: 리셋한 블록과 관계없이 모든 핀을 한 번 다시 평가한다. `gpioOutputSources.outputChanged`에 GPIO 0~29 전체 마스크를 넘긴다. 근거는 `12-gpio-pin.md`의 출력 변경 알림 절이다.
 
 ## 오류 처리
 

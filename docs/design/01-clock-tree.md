@@ -126,7 +126,7 @@
 
 - 진입: 발진기(`RPXOSC`·`RPROSC`)가 `DORMANT`에 쓴 뒤 `oscillatorDormantChanged()`를 부른다. `sysOscillator`(clk_sys 근원 발진기)가 dormant이면 `core.dormant`를 켠다. 진입 시점에 깨우기 조건이 이미 충족돼 있으면 바로 깬다.
 - 근원 판정: clk_sys가 clk_ref이면 clk_ref의 근원(ROSC·XOSC·AUX의 PLL_USB)을 따른다. clk_sys가 AUX이면 AUXSRC를 따른다. PLL은 XOSC에서 나오므로 xosc로 본다. GPIN은 발진기가 없어 멈추지 않는다.
-- 깨우기: IO_BANK0의 dormant_wake INTS가 하나라도 켜지면 dormant인 발진기를 모두 깨운다. INTE·INTF 쓰기와 입력 변화에서 `checkDormantWake()`를 부른다. IO_BANK0은 `registerDormantWakeSource()`로 판정 함수를 등록한다.
+- 깨우기: IO_BANK0의 dormant_wake INTS가 하나라도 켜지면 dormant인 발진기를 모두 깨운다. INTE·INTF 쓰기와 입력 변화에서 `checkDormantWake()`를 부른다. IO_BANK0은 `registerDormantWakeSource()`로 판정 함수를 등록한다. INTS는 `GPIOPin.irqMasked(enable, force)`로 계산한다.
 - 근원 변경: `CLK_REF_CTRL`·`CLK_SYS_CTRL`을 쓰면 `update()`보다 먼저 `oscillatorDormantChanged()`를 불러 정지 여부를 다시 판단한다.
 - 가정: 데이터시트는 "DORMANT does not halt PLLs"라고 쓴다. 에뮬레이터는 PLL이 XOSC에서 나오므로 XOSC가 dormant이면 PLL 근원도 멈춘 것으로 본다. SDK는 PLL을 끈 뒤에 dormant에 들어가므로 준수 펌웨어에는 영향이 없다.
 - `RP2040.reset()`은 발진기·PLL·CLOCKS를 리셋하고 `core.dormant`를 지운다. 주파수는 생성 직후 값(clk_sys 125 MHz 등)으로 돌아가고 바뀐 클록의 리스너를 부른다.
