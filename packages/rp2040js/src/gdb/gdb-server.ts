@@ -81,6 +81,8 @@ export class GDBServer {
   public logger: Logger = new ConsoleLogger(LogLevel.Warn, true);
 
   private readonly connections = new Set<GDBConnection>();
+  // vCont;s 처리 중이면 true다. 그동안 BKPT 정지는 단계 응답으로만 알린다.
+  private stepping = false;
 
   constructor(readonly target: IGDBTarget) {}
 
@@ -134,7 +136,13 @@ export class GDBServer {
           return;
         }
         if (cmd.startsWith('vCont;s')) {
-          rp2040.step();
+          // 단계 실행 중의 BKPT는 아래 단계 응답이 정지를 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다.
+          this.stepping = true;
+          try {
+            rp2040.step();
+          } finally {
+            this.stepping = false;
+          }
           const registerStatus = [];
           for (let i = 0; i < 17; i++) {
             const value = i === 16 ? core.xPSR : core.registers[i];
@@ -279,6 +287,9 @@ export class GDBServer {
       // BKPT를 실행한 코어의 PC만 되돌린다. GDB가 보여 주는 레지스터는 core0 것이다.
       const core = rp2040.currentCore;
       core.PC -= core.breakRewind;
+      if (this.stepping) {
+        return;
+      }
       for (const connection of this.connections) {
         connection.onBreakpoint();
       }

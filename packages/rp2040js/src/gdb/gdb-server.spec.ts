@@ -61,4 +61,31 @@ describe('GDBServer 정지', () => {
     expect(core0.PC).toBe(0x20000000);
     expect(breaks).toBe(1);
   });
+
+  it('vCont;s 중에 BKPT를 실행해도 정지 응답은 단계 실행 응답 하나다', () => {
+    const { rp2040, server } = createServer();
+    let breaks = 0;
+    server.addConnection({
+      onBreakpoint() {
+        breaks++;
+      },
+    } as unknown as GDBConnection);
+    // 가짜 bootrom을 실으면 core1이 잡혀 있지 않다
+    const rom = new Uint32Array(64);
+    rom[0] = 0x20041000;
+    rom[1] = 0x101;
+    rp2040.loadBootrom(rom);
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, 0xbf00); // NOP
+    rp2040.writeUint16(0x20001000, 0xbe00); // BKPT
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    // core0이 앞서 있어 core1 차례가 먼저 온다
+    core0.aheadNanos = 8;
+    const reply = server.processGDBMessage('vCont;s');
+    expect(reply?.startsWith('$T05')).toBe(true);
+    expect(breaks).toBe(0);
+    expect(core1.PC).toBe(0x20001000);
+    expect(core0.PC).toBe(0x20000002);
+  });
 });
