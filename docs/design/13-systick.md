@@ -64,7 +64,8 @@
 - 기준 tick의 속도가 바뀌면 `reference.onChange`로 그때까지 센 tick을 반영하고 알람을 다시 잡는다. CLKSOURCE=1이면 아무것도 하지 않는다.
 - CLKSOURCE=0은 시계가 아니라 `reference.ticks`의 증가분으로 센다. 센 tick 수는 정수이고 `reference`가 소수 µs를 처리한다.
 - CLKSOURCE나 clk_sys가 바뀌면 그 시각까지 센 tick을 먼저 반영한다. 그 뒤 새 클록으로 이어서 센다.
-- ENABLE·CLKSOURCE가 바뀐 시각과 CLKSOURCE=1에서 clk_sys가 바뀐 시각의 1 tick 미만 경과는 버린다.
+- CLKSOURCE=1로 세는 동안 ENABLE·CLKSOURCE가 바뀐 시각과 clk_sys가 바뀐 시각의 1 tick 미만 경과는 버린다.
+- CLKSOURCE=0은 기준 tick의 경계에서 센다. ENABLE·CLKSOURCE를 바꾸거나 CVR을 쓴 뒤 첫 tick은 다음 기준 tick 경계다.
 - CLKSOURCE=1에서 프로세서 클록이 0 Hz이면 카운터가 멈추고 알람이 없다. 0 Hz 규칙은 [클록 트리](01-clock-tree.md)를 따른다.
 - CLKSOURCE=0일 때 clk_sys가 바뀌어도 카운터는 영향을 받지 않는다.
 

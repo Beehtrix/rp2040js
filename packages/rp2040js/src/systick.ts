@@ -153,7 +153,10 @@ export class SysTick {
     return SYSTICK_CALIB;
   }
 
-  /** 지금 시각을 세기 시작하는 기준으로 삼는다. 1 tick 미만의 경과는 버린다. */
+  /**
+   * 지금 시각을 세기 시작하는 기준으로 삼는다.
+   * CLKSOURCE=1은 1 tick 미만의 경과를 버린다. CLKSOURCE=0은 다음 기준 tick 경계부터 센다.
+   */
   private rebase() {
     this.baseNanos = this.clock.nanos;
     this.baseTicks = this.reference.ticks;

@@ -431,6 +431,25 @@ describe('SysTick 클록 선택', () => {
     expect(systick.readCvr()).toBe(0xffffff - 10 * 125);
   });
 
+  it('CLKSOURCE=0이면 ENABLE을 켠 시각과 관계없이 기준 tick 경계에서 센다', () => {
+    const { clock, systick } = createSysTick();
+    clock.tick(500);
+    systick.writeCsr(ENABLE);
+    // 켠 시각의 1 tick 미만 경과를 버리지 않는다. 첫 tick은 1000 ns의 기준 tick 경계다
+    clock.tick(500);
+    expect(systick.readCvr()).toBe(0xffffff - 1);
+  });
+
+  it('CLKSOURCE=1에서 0으로 바꾸면 다음 기준 tick 경계부터 센다', () => {
+    const { clock, systick } = createSysTick();
+    systick.writeCsr(ENABLE | CLKSOURCE);
+    // 125 MHz로 500 ns는 62.5 tick이라 62 tick이다
+    clock.tick(500);
+    systick.writeCsr(ENABLE);
+    clock.tick(500);
+    expect(systick.readCvr()).toBe(0xffffff - 62 - 1);
+  });
+
   it('CLKSOURCE=1이면 기준 tick의 속도가 바뀌어도 알람을 다시 잡지 않는다', () => {
     const { clock, reference, systick, state } = createSysTick();
     start(systick, 124, ENABLE | TICKINT | CLKSOURCE);
