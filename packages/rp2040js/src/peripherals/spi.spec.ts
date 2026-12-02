@@ -648,6 +648,18 @@ describe('RPSPI: SSPCR1.LBM 루프백', () => {
     expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toBe(SSPRORINTR);
   });
 
+  it('RXIM을 켜면 루프백으로 RX FIFO가 반 이상 찰 때 SPI0_IRQ가 pending이 된다', () => {
+    const SSPIMSC = SPI0_BASE + 0x014;
+    const NVIC_ISPR = 0xe000e200;
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPIMSC, SSPRIS_RXRIS); // RXIM
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    for (let i = 0; i < 3; i++) rp2040.writeUint32(SSPDR, i);
+    expect(rp2040.readUint32(NVIC_ISPR) & (1 << IRQ.SPI0)).toBe(0);
+    rp2040.writeUint32(SSPDR, 3);
+    expect(rp2040.readUint32(NVIC_ISPR) & (1 << IRQ.SPI0)).toBe(1 << IRQ.SPI0);
+  });
+
   it('RXDMAE가 켜져 있으면 돌아온 값으로 RX DREQ가 선다', () => {
     const { rp2040 } = createRecorder();
     rp2040.writeUint32(SSPDMACR, RXDMAE);
