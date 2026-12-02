@@ -598,3 +598,88 @@ describe('RPSPI: 수신 값 데이터 크기', () => {
     expect(rp2040.readUint32(SSPDR)).toBe(0xcd);
   });
 });
+
+const LBM = 1 << 0;
+const SSPRIS_RXRIS = 1 << 2;
+const RNE = 1 << 2;
+
+// 표 519 LBM: 1이면 송신 시프터 출력이 수신 시프터 입력에 내부로 연결된다.
+// 외부 장치(onTransmit)로 보내지 않는 것은 가정이다.
+describe('RPSPI: SSPCR1.LBM 루프백', () => {
+  it('LBM=1이면 보낸 값이 RX FIFO로 돌아오고 onTransmit을 부르지 않는다', () => {
+    const { rp2040, sent } = createRecorder(); // DSS 8비트
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    rp2040.writeUint32(SSPDR, 0xa5);
+    expect(sent).toEqual([]);
+    expect(rp2040.readUint32(SSPDR)).toBe(0xa5);
+  });
+
+  it('루프백 값은 전송 시점의 DSS로 자른다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    rp2040.writeUint32(SSPCR1, LBM); // SSE=0이라 기다린다
+    rp2040.writeUint32(SSPDR, 0x1234);
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    expect(rp2040.readUint32(SSPDR)).toBe(0x34);
+  });
+
+  it('SSE=0이면 돌아오지 않고 SSE를 켜면 기다리던 값이 순서대로 돌아온다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPCR1, LBM);
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPDR, 0x33);
+    expect(rp2040.readUint32(SSPSR) & RNE).toBe(0);
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    expect([0, 1, 2].map(() => rp2040.readUint32(SSPDR))).toEqual([0x11, 0x22, 0x33]);
+  });
+
+  it('RX FIFO 8칸을 넘으면 RORRIS가 서고 반 이상 차면 RXRIS가 선다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    for (let i = 0; i < 3; i++) rp2040.writeUint32(SSPDR, i);
+    expect(rp2040.readUint32(SSPRIS) & SSPRIS_RXRIS).toBe(0);
+    rp2040.writeUint32(SSPDR, 3);
+    expect(rp2040.readUint32(SSPRIS) & SSPRIS_RXRIS).toBe(SSPRIS_RXRIS);
+    for (let i = 4; i < 8; i++) rp2040.writeUint32(SSPDR, i);
+    expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toBe(0); // 8칸이 찼을 뿐이다
+    rp2040.writeUint32(SSPDR, 8);
+    expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toBe(SSPRORINTR);
+  });
+
+  it('RXDMAE가 켜져 있으면 돌아온 값으로 RX DREQ가 선다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPDMACR, RXDMAE);
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    expect(spiDREQ(rp2040).rx).toBe(false);
+    rp2040.writeUint32(SSPDR, 0x5a);
+    expect(spiDREQ(rp2040).rx).toBe(true);
+  });
+
+  it('LBM은 프레임 시작 시점에 판정해 LBM=0으로 시작한 프레임은 외부 값으로 끝난다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    const sent: number[] = [];
+    spi.onTransmit = (value) => sent.push(value); // 전송 완료는 테스트가 부른다
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    spi.completeTransmit(0x77);
+    expect(sent).toEqual([0x11]);
+    expect([0, 1].map(() => rp2040.readUint32(SSPDR))).toEqual([0x77, 0x22]);
+  });
+
+  it('LBM을 끄면 다시 onTransmit으로 외부 장치에 보낸다', () => {
+    const { rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x22);
+    expect(sent).toEqual([0x22]);
+    // 외부 장치가 0을 돌려줬다
+    expect([0, 1].map(() => rp2040.readUint32(SSPDR))).toEqual([0x11, 0]);
+  });
+});

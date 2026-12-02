@@ -179,6 +179,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
 
   /**
    * SSE=1이고 진행 중 프레임이 없으면 TX FIFO의 다음 값을 보낸다(표 519).
+   * LBM=1이면 외부 장치 대신 RX FIFO로 바로 돌려보낸다.
    * §4.4.3.3: 꺼져 있을 때 TX FIFO를 미리 채울 수 있고, 켜면 전송이 시작된다.
    */
   private doTX() {
@@ -186,6 +187,12 @@ export class RPSPI extends BasePeripheral implements Peripheral {
       // 표 520: DSS 크기 밖의 상위 비트는 전송 로직이 무시한다. 그래서 전송 시점의 DSS로 자른다.
       const value = this.txFIFO.pull() & this.dataMask;
       this.busy = true;
+      if (this.control1 & LBM) {
+        // 표 519 LBM: 송신 시프터 출력이 수신 시프터 입력에 내부로 연결된다.
+        // 외부 장치(onTransmit)로는 보내지 않는다(가정). 기본 onTransmit처럼 바로 프레임을 끝낸다.
+        this.completeTransmit(value);
+        return;
+      }
       this.onTransmit(value);
       this.fifosUpdated();
     }
@@ -193,6 +200,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
 
   /**
    * 진행 중 프레임을 끝내고 외부 장치가 보낸 값을 RX FIFO에 넣는다.
+   * LBM=1이면 doTX()가 보낸 값으로 직접 부른다.
    * 표 520: 수신 로직은 값을 오른쪽 정렬한다. 그래서 DSS 크기 밖의 상위 비트는 버린다.
    * 프레임 중 DSS가 바뀌는 경우는 데이터시트에 없다. 완료 시점의 DSS로 자른다(가정).
    */
