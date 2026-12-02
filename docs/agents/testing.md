@@ -15,7 +15,7 @@
 - Cortex-M0+ 명령어 실행 결과, 레지스터, 플래그, 사이클 수.
 - 주변장치 레지스터의 읽기·쓰기 마스크, 쓰기로 지우는 비트, 원자적 레지스터 접근.
 - 가상 시계 기준의 타이머 카운터, 알람, `clk_sys` 변경 뒤의 실행 시간.
-- UF2 적재, 파일시스템 이미지 적재, USB CDC 입출력. 이 계약은 [MicroPython 통합 테스트](#micropython-통합-테스트)와 [Kaluma 통합 테스트](#kaluma-통합-테스트)가 확인한다. UART0 입출력은 [zeptoforth 통합 테스트](#zeptoforth-통합-테스트)가 확인한다.
+- UF2 적재, 파일시스템 이미지 적재, USB CDC 입출력. 이 계약은 [MicroPython 통합 테스트](#micropython-통합-테스트), [Kaluma 통합 테스트](#kaluma-통합-테스트), [mcujs 통합 테스트](#mcujs-통합-테스트)가 확인한다. UART0 입출력은 [zeptoforth 통합 테스트](#zeptoforth-통합-테스트)가 확인한다.
 - 통합 테스트로 쓰지 않은 외부 펌웨어의 실행 결과와 실패 원인은 [외부 펌웨어 호환성](../firmware-compatibility.md)에 있다. 새 펌웨어 통합 테스트를 추가하거나 결과가 바뀌면 이 문서도 고친다.
 
 ## 개발과 실행
@@ -97,6 +97,24 @@ timeout 30 pnpm test:kaluma
 - `Error`가 든 줄을 받으면 종료 코드 1로 끝난다. 프롬프트나 결과가 오지 않으면 `timeout`이 종료 코드 124로 끝낸다.
 - Kaluma는 RP2040 Pico용 UF2를 1.2.x까지만 배포한다. 이후 릴리스의 UF2는 RP2350용이다.
 - Kaluma 1.2.1의 `fs.writeFile`은 TypedArray만 받는다. Node.js의 `writeFileSync`는 없다.
+- 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
+
+## mcujs 통합 테스트
+
+데모가 mcujs(JavaScript 런타임) UF2를 실행하고 USB CDC REPL로 명령을 보낸다. 절차는 `.github/workflows/ci-mcujs.yml`과 같다. 펌웨어 버전과 SHA-256은 워크플로의 `env`가 정한다.
+
+```sh
+pnpm build
+cd apps/demo
+curl -fsSL -o mcujs.uf2 https://github.com/mcu-js/mcujs/releases/download/v0.1.0/mcujs-0.1.0-pico.uf2
+timeout 30 pnpm test:mcujs
+```
+
+- CDC를 열면 펌웨어가 배너와 첫 프롬프트(`> `)를 보낸다. 첫 프롬프트를 받은 뒤 명령을 하나씩 보낸다.
+- 기대 문자열은 명령 안에서 조립한다. Kaluma 테스트와 같은 이유다.
+- GPIO 단계는 결과 줄을 받은 뒤 호스트 쪽 `rp2040.gpio[25].value`가 high인지도 확인한다.
+- 재부팅 단계는 기본 `onWatchdogTrigger`를 감싸 리셋 횟수를 센다. 리셋 횟수가 1이고 `index.js`의 출력이 와야 통과한다. 칩을 리셋하지 않으면 출력이 오지 않아 `timeout`이 종료 코드 124로 끝낸다.
+- `Error`가 든 줄을 받으면 종료 코드 1로 끝난다.
 - 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 
 ## zeptoforth 통합 테스트

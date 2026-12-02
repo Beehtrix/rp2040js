@@ -8,6 +8,7 @@ JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에
 [![Pico dormant](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml)
 [![Kaluma](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml)
 [![zeptoforth](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml)
+[![mcujs](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml)
 
 ## 개요
 
@@ -150,6 +151,21 @@ timeout 30 pnpm test:zeptoforth
 - 모두 확인하면 `ZEPTOFORTH TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
 - `--image <경로>`로 다른 UF2를 적재한다.
 - `reboot`는 watchdog 만료로 칩을 리셋한다. 라이브러리의 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
+
+### mcujs
+
+[mcujs](https://github.com/mcu-js/mcujs)는 JerryScript 기반 RP2040용 JavaScript 런타임이다. RP2040 Pico용 UF2 [mcujs-0.1.0-pico.uf2](https://github.com/mcu-js/mcujs/releases/download/v0.1.0/mcujs-0.1.0-pico.uf2)를 받아 `apps/demo/mcujs.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 30 pnpm test:mcujs
+```
+
+- USB CDC REPL에 JavaScript 명령을 보내 REPL 평가, `setTimeout`, GPIO25 출력, FAT 파일 쓰기·읽기를 확인한다.
+- 마지막으로 `/index.js`를 쓰고 `.usbreset`으로 재부팅한다. 다시 부팅한 펌웨어가 `index.js`를 실행하는지 확인한다.
+- 모두 확인하면 `MCUJS TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
 
 ## 온라인 예제
 

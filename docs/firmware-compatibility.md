@@ -2,7 +2,7 @@
 
 공개 배포된 RP2040 펌웨어를 에뮬레이터에서 실행한 결과다. 새 통합 테스트 후보를 고르거나 에뮬레이터 결함을 찾을 때 참고한다.
 
-- 확인 기준: `dev` 881fdf6(표의 첫 7개)·2130727(나머지), 2026-12-02. 두 커밋 사이에 라이브러리 소스 변경은 없다.
+- 확인 기준: 2026-12-02. 기본 `onWatchdogTrigger`가 칩을 리셋하는 `dev` 6bf413d를 기준으로 한다. PicoMite와 mcujs는 이 기준에서 다시 실행했다. 나머지는 그 전 커밋(881fdf6·2130727)에서 실행했다.
 - 이미지: 각 프로젝트가 배포한 RP2040 Pico용 UF2. 직접 빌드한 이미지는 없다.
 - 콘솔: 펌웨어가 쓰는 USB CDC 또는 UART0의 출력을 기록했다.
 - 에뮬레이터를 고치면 결과가 바뀔 수 있다. 표를 인용하기 전에 해당 펌웨어를 다시 실행한다.
@@ -18,7 +18,7 @@
 | AtomVM 0.6.6                  | USB CDC | 부팅 통과 | 수동 실행                                   |
 | PicoRuby R2P2-FEMTORUBY 4.0.5 | USB CDC | 실패      | 수동 실행                                   |
 | PicoMite 6.03.00              | USB CDC | 실패      | 수동 실행                                   |
-| mcujs 0.1.0                   | USB CDC | 통과      | 수동 실행                                   |
+| mcujs 0.1.0                   | USB CDC | 통과      | `pnpm test:mcujs`, `ci-mcujs.yml`           |
 | Pimoroni MicroPython 1.29.0-2 | USB CDC | 통과      | 수동 실행                                   |
 | CPICOM 0.1c                   | USB CDC | 통과      | 수동 실행                                   |
 | GP2040-CE 0.7.12              | USB HID | 실패      | 수동 실행                                   |
@@ -62,7 +62,8 @@
 
 - JerryScript 기반 JavaScript 런타임이다.
 - 파일시스템을 포맷하고 `No index.js found. Starting REPL...`과 배너를 출력한다.
-- `6*7`에 `42`로 응답한다.
+- REPL 평가, 타이머, GPIO 출력, FAT 쓰기·읽기, watchdog 재부팅 뒤 `index.js` 자동 실행을 확인한다. 절차는 [테스트 지침](agents/testing.md#mcujs-통합-테스트)에 있다.
+- 확인 기준에서 `pnpm test:mcujs`가 종료 코드 0으로 끝났다.
 - 입력을 기다리는 동안에도 코어가 잠들지 않는다(`waiting=false`). 30초(wall) 동안 약 20억 사이클을 실행했다.
 
 ### Pimoroni MicroPython
@@ -91,8 +92,8 @@ rp2040js는 코어를 하나만 구현한다. SIO FIFO(`FIFO_ST` 0x50, `FIFO_WR`
 | debugprobe | RAM(`0x20002806`)에서 FIFO를 계속 읽는다. CDC가 연결되지 않는다.                                                                                       |
 | PicoMite   | 아래 절을 따른다.                                                                                                                                      |
 
-- 증상은 `Read from invalid SIO address: 50`·`58` 경고가 초당 수십만 줄 나오는 것이다.
-- 이 경고는 `console.warn`으로 나와 `rp2040.logger` 설정으로 끌 수 없다. 30초 실행에 로그가 1 GB 가까이 쌓였다.
+- 증상은 `rp2040.logger`의 `SIO: Read from invalid SIO address: 50`·`58` 경고다. 초당 수십만 줄 나온다.
+- 로그 수준을 `LogLevel.Error`로 두면 이 경고가 나오지 않는다.
 
 ### PicoRuby R2P2-FEMTORUBY
 
@@ -106,8 +107,8 @@ rp2040js는 코어를 하나만 구현한다. SIO FIFO(`FIFO_ST` 0x50, `FIFO_WR`
 
 ### PicoMite
 
-- 기본 `onWatchdogTrigger`(경고 로그만 남김)에서는 아무것도 출력하지 않는다. 부팅 중 watchdog 만료를 기다린다.
-- 처리기에서 `RP2040.reset()`을 부르면 리셋 뒤 SIO FIFO(`FIFO_ST` 0x50, `FIFO_RD` 0x58)를 계속 읽는다. core1 기동 응답을 기다리는 것으로 보인다.
+- 부팅 중 watchdog을 만료시켜 칩을 리셋한다. 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
+- 리셋 뒤 SIO FIFO(`FIFO_ST` 0x50, `FIFO_RD` 0x58)를 계속 읽는다. 아무것도 출력하지 않는다. core1 기동 응답을 기다리는 것으로 보인다.
 - 원인: [core1이 필요한 펌웨어](#core1이-필요한-펌웨어)와 같다.
 - 이미지: `PicoMite_Firmware.zip`의 `PicoMiteRP2040USBV6.03.00.uf2`.
 

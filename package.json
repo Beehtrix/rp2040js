@@ -22,6 +22,7 @@
     "test:flash-write": "pnpm --filter @rp2040js/demo test:flash-write",
     "test:bootrom-boot": "pnpm --filter @rp2040js/demo test:bootrom-boot",
     "test:kaluma": "pnpm --filter @rp2040js/demo test:kaluma",
+    "test:mcujs": "pnpm --filter @rp2040js/demo test:mcujs",
     "test:zeptoforth": "pnpm --filter @rp2040js/demo test:zeptoforth"
   },
   "devDependencies": {
