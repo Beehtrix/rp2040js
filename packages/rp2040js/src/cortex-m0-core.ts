@@ -1161,7 +1161,8 @@ export class CortexM0Core {
       if (P) {
         this.SP = address + 4;
         this.BXWritePC(this.readUint32(address));
-        deltaCycles += 2;
+        // 표 82 주석 c: PC를 읽으면 3+N이고 N에 PC가 든다. 위 반복은 PC 밖의 레지스터만 센다
+        deltaCycles += 3;
       } else {
         this.SP = address;
       }
@@ -1184,6 +1185,8 @@ export class CortexM0Core {
       }
       if (opcode & (1 << 8)) {
         this.writeUint32(address, this.registers[14]);
+        // 표 82: PUSH는 1+N이고 N에 LR이 든다
+        deltaCycles++;
       }
       this.SP -= 4 * bitCount;
     }
