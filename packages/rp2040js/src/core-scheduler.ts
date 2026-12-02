@@ -1,3 +1,4 @@
+import type { SimulationClock } from './clock/simulation-clock.js';
 import type { CortexM0Core } from './cortex-m0-core.js';
 import type { RP2040 } from './rp2040.js';
 
@@ -5,11 +6,18 @@ import type { RP2040 } from './rp2040.js';
  * 두 코어를 명령 단위로 번갈아 실행하는 순서. 계약은 `docs/design/06-multicore.md`의 "실행 순서"다.
  *
  * 코어마다 시계보다 앞선 시간(`aheadNanos`)을 둔다. 가장 뒤처진 실행 대상 코어가 명령 하나를 실행하고,
- * 부르는 쪽(`Simulator`)이 `clockLead`만큼 시계를 진행한 뒤 `advance()`로 코어 시각을 줄인다.
+ * 시계를 `clockLead`만큼 진행한 뒤 `advance()`로 코어 시각을 줄인다. 이 걸음을 `executeNext()`가 묶는다.
  * core1이 실행 대상이 아니면 명령마다 `cycles × clk_sys 주기`만큼 진행해 단일 코어 때와 같다.
+ *
+ * 시계를 진행하는 쪽은 `executeNext()`뿐이다. `step()`·`stepAlone()`은 코어 시각만 줄이고 시계는 진행하지 않는다.
  */
 export class CoreScheduler {
-  constructor(private readonly rp2040: RP2040) {}
+  private readonly core0: CortexM0Core;
+  private readonly core1: CortexM0Core;
+
+  constructor(private readonly rp2040: RP2040) {
+    [this.core0, this.core1] = rp2040.cores;
+  }
 
   private readonly halted = [false, false];
 
@@ -17,7 +25,7 @@ export class CoreScheduler {
    * 코어마다 시계보다 앞선 시간(ns). 인덱스는 `core.index`다.
    * 명령을 실행하면 늘고, 시계가 진행하면 그만큼 준다. 코어 리셋은 `resetCoreTime()`으로 0으로 돌린다.
    */
-  readonly aheadNanos = [0, 0];
+  readonly aheadNanos = new Float64Array(2);
 
   /** `core`가 리셋됐다. 잠들거나 잡혀 있던 동안의 시간을 몰아서 실행하지 않도록 코어 시각을 0으로 돌린다. */
   resetCoreTime(core: CortexM0Core) {
@@ -54,7 +62,7 @@ export class CoreScheduler {
    * @param cycleNanos 명령 시작 시점의 clk_sys 주기(ns)
    */
   runNext(cycleNanos: number) {
-    const [core0, core1] = this.rp2040.cores;
+    const { core0, core1 } = this;
     const run0 = this.isRunnable(core0);
     const run1 = this.isRunnable(core1);
     let core: CortexM0Core;
@@ -74,7 +82,7 @@ export class CoreScheduler {
    * `runNext`와 GDB의 한 코어 단계 실행(`rp2040.stepAlone`)이 쓴다.
    */
   run(core: CortexM0Core, cycleNanos: number) {
-    const [core0, core1] = this.rp2040.cores;
+    const { core0, core1 } = this;
     const other = core === core0 ? core1 : core0;
     const otherWasRunnable = this.isRunnable(other);
     const cycles = core.executeInstruction();
@@ -87,6 +95,57 @@ export class CoreScheduler {
         this.aheadNanos[core.index],
       );
     }
+  }
+
+  /**
+   * 실행 한 걸음: 실행할 코어가 명령 하나를 실행하고 시계를 진행한다. `Simulator`의 실행 루프가 부른다.
+   * 실행 대상이 없으면 다음 시계 알람까지 시계를 진행한다. chip dormant 중에는 명령도 시계도 진행하지 않는다(§2.11.3).
+   * @param clock 진행할 시계. `IClock`에는 시계를 진행하는 메서드가 없어 `Simulator`가 가진 `SimulationClock`을 받는다.
+   * @returns 소비한 예산. 명령 하나는 1이고, 알람까지 건너뛴 시간은 그 시간 동안 실행했을 명령 수만큼 더한다.
+   *   0이면 더 진행할 것이 없다는 뜻이다. 부르는 쪽은 루프를 끝내고 호스트에 양보한다.
+   */
+  executeNext(clock: SimulationClock) {
+    const { core0, core1, aheadNanos, halted, rp2040 } = this;
+    // dormant 동안은 명령을 실행하지 않고 시계도 진행하지 않는다. GPIO 입력 같은 외부 쓰기가 dormant를 풀면
+    // 다음 호출이 이어서 달린다.
+    if (core0.dormant) {
+      return 0;
+    }
+    // CPU는 clk_sys로 동작한다. 펌웨어나 알람이 클럭을 바꾸면 다음 명령부터 반영되도록 매번 읽는다.
+    // 명령 실행 전에 읽어서, 클럭을 바꾸는 명령 자체는 이전 주기로 계산한다.
+    const cycleNanos = 1e9 / rp2040.clocks.frequency('sys');
+    // core1이 잠들었거나 잡혀 있고 두 코어가 시계와 같은 시각이면 단일 코어 경로를 탄다.
+    // 아래 일반 경로와 결과가 같다(core-scheduler.spec의 경로 비교 시험). core1이 bootrom에서 잠든 대부분의 펌웨어에서 명령당 비용을 줄인다.
+    // 조건은 isRunnable()을 풀어 쓴 것이다. 명령마다 검사하므로 필드만 읽는다.
+    if (
+      (core1.waiting || core1.lockedUp || rp2040.core1Held || halted[1]) &&
+      aheadNanos[1] === 0 &&
+      aheadNanos[0] === 0 &&
+      !core0.waiting &&
+      !core0.lockedUp &&
+      !halted[0]
+    ) {
+      clock.tick(core0.executeInstruction() * cycleNanos);
+      return 1;
+    }
+    const ran = this.runNext(cycleNanos);
+    // 시계는 실행 대상 코어 시각의 최솟값까지 진행한다. 알람은 이 진행 안에서 울린다.
+    const lead = this.clockLead;
+    if (lead > 0) {
+      this.advance(lead);
+      clock.tick(lead);
+    } else if (!ran) {
+      // 두 코어 모두 WFI·WFE 대기, lockup, 리셋 유지 중이다.
+      // 알람이 없으면 시계를 진행할 시점이 없다. 양보한다.
+      // pending 예외(IRQ 라인, ICSR·ISPR 쓰기)가 대기를 풀거나 core.reset()이 lockup·대기를 풀면 다음 호출이 이어서 달린다.
+      if (!clock.hasAlarm) {
+        return 0;
+      }
+      const { nanosToNextAlarm } = clock;
+      clock.tick(nanosToNextAlarm);
+      return 1 + nanosToNextAlarm / cycleNanos;
+    }
+    return 1;
   }
 
   /**

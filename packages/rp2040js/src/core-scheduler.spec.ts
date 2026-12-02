@@ -67,7 +67,7 @@ function setupSevWake(rp2040: RP2040, gap: number) {
   rp2040.writeUint16(b, opcodeBT2(CODE[1] - (b + 4)));
 }
 
-/** Simulator.execute()에서 단일 코어 빠른 경로만 뺀 루프. 알람이 없는 시험용이다. */
+/** CoreScheduler.executeNext()에서 단일 코어 빠른 경로만 뺀 루프. 알람이 없는 시험용이다. */
 function executeGeneralPath(sim: Simulator, iterations: number) {
   const { rp2040, clock } = sim;
   const { scheduler } = rp2040;
@@ -401,5 +401,128 @@ describe('CoreScheduler 디버거 정지(debugHalted)', () => {
     expect(sim.rp2040.cores[0].cycles).toBe(0);
     expect(sim.rp2040.cores[1].cycles).toBeGreaterThan(0);
     expect(sim.clock.nanos).toBeGreaterThan(0);
+  });
+});
+
+describe('CoreScheduler 실행 한 걸음(executeNext)', () => {
+  function create() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    setupBothCores(rp2040);
+    return { clock, rp2040 };
+  }
+
+  it('core1이 잡혀 있으면 명령 하나를 실행하고 cycles × clk_sys 주기만큼 시계를 진행해 1을 돌려준다', () => {
+    const { clock, rp2040 } = create();
+    holdCore1(rp2040);
+    expect(rp2040.scheduler.executeNext(clock)).toBe(1);
+    expect(rp2040.cores[0].PC).toBe(CODE[0] + 2);
+    expect(clock.nanos).toBe(8);
+  });
+
+  it('두 코어가 모두 실행 대상이면 core0부터 번갈아 실행하고 시계는 코어 시각의 최솟값까지만 진행한다', () => {
+    const { clock, rp2040 } = create();
+    const [core0, core1] = rp2040.cores;
+    expect(rp2040.scheduler.executeNext(clock)).toBe(1);
+    expect(core0.PC).toBe(CODE[0] + 2);
+    expect(core1.PC).toBe(CODE[1]);
+    // core1은 아직 실행하지 않아 시각이 0이므로 시계가 진행하지 않는다
+    expect(clock.nanos).toBe(0);
+    expect(rp2040.scheduler.executeNext(clock)).toBe(1);
+    expect(core1.PC).toBe(CODE[1] + 2);
+    expect(clock.nanos).toBe(8);
+  });
+
+  it('chip dormant 중에는 0을 돌려주고 명령도 시계도 진행하지 않는다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.core.dormant = true;
+    expect(rp2040.scheduler.executeNext(clock)).toBe(0);
+    expect(rp2040.core.PC).toBe(CODE[0]);
+    expect(clock.nanos).toBe(0);
+  });
+
+  it('두 코어 모두 실행 대상이 아니고 알람도 없으면 0을 돌려주고 시계를 진행하지 않는다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].waiting = true;
+    expect(rp2040.scheduler.executeNext(clock)).toBe(0);
+    expect(clock.nanos).toBe(0);
+  });
+
+  it('두 코어 모두 실행 대상이 아니면 다음 알람까지 시계를 진행하고 건너뛴 명령 수를 더해 돌려준다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].waiting = true;
+    let fired = 0;
+    clock.createAlarm(() => fired++).schedule(800);
+    // 800 ns는 8 ns 명령 100개 분량이다. 걸음 자체 1을 더한다
+    expect(rp2040.scheduler.executeNext(clock)).toBe(101);
+    expect(clock.nanos).toBe(800);
+    expect(fired).toBe(1);
+  });
+
+  it.each(['step', 'stepAlone'] as const)(
+    '%s는 코어 시각만 늘리고 시계는 진행하지 않는다',
+    (method) => {
+      const { clock, rp2040 } = create();
+      holdCore1(rp2040);
+      rp2040[method](rp2040.cores[0]);
+      expect(rp2040.cores[0].PC).toBe(CODE[0] + 2);
+      expect(clock.nanos).toBe(0);
+    },
+  );
+});
+
+describe('CoreScheduler 실행 가능 판정(isRunnable)', () => {
+  type Setup = (rp2040: RP2040, index: 0 | 1) => void;
+  const states: Array<[string, Setup]> = [
+    [
+      'WFI·WFE 대기',
+      (rp2040, index) => {
+        rp2040.cores[index].waiting = true;
+      },
+    ],
+    [
+      'lockup',
+      (rp2040, index) => {
+        rp2040.cores[index].lockedUp = true;
+      },
+    ],
+    [
+      '디버거 정지',
+      (rp2040, index) => {
+        rp2040.scheduler.setDebugHalted(rp2040.cores[index], true);
+      },
+    ],
+  ];
+
+  it.each([0, 1] as const)('core%i은 아무 상태도 걸리지 않으면 실행 대상이다', (index) => {
+    const rp2040 = createRP2040();
+    expect(rp2040.scheduler.isRunnable(rp2040.cores[index])).toBe(true);
+  });
+
+  for (const [name, setup] of states) {
+    it.each([0, 1] as const)(
+      `${name} 상태인 core%i은 실행 대상이 아니고 다른 코어는 영향이 없다`,
+      (index) => {
+        const rp2040 = createRP2040();
+        setup(rp2040, index);
+        expect(rp2040.scheduler.isRunnable(rp2040.cores[index])).toBe(false);
+        expect(rp2040.scheduler.isRunnable(rp2040.cores[1 - index])).toBe(true);
+      },
+    );
+  }
+
+  it('PSM이 잡은 core1만 실행 대상이 아니고 core0은 영향이 없다', () => {
+    const rp2040 = createRP2040();
+    holdCore1(rp2040);
+    expect(rp2040.scheduler.isRunnable(rp2040.cores[0])).toBe(true);
+    expect(rp2040.scheduler.isRunnable(rp2040.cores[1])).toBe(false);
+  });
+
+  it('chip dormant는 isRunnable이 보지 않고 부르는 쪽이 본다', () => {
+    const rp2040 = createRP2040();
+    rp2040.core.dormant = true;
+    expect(rp2040.scheduler.isRunnable(rp2040.cores[0])).toBe(true);
   });
 });
