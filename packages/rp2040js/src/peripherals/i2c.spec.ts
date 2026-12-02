@@ -524,3 +524,166 @@ describe('RPI2C: IC_CON.SPEED 보정', () => {
     expect(rp2040.i2c[0].speed).toBe(expected);
   });
 });
+
+const IC_TX_ABRT_SOURCE = I2C0_BASE + 0x80;
+const IC_TXFLR = I2C0_BASE + 0x74;
+const IC_ENABLE_ABORT = 1 << 1;
+const ATOMIC_CLEAR = 0x3000; // 원자적 비트 지우기 별칭(§2.1.2)
+const R_TX_ABRT = 1 << 6;
+const ABRT_USER_ABRT = 1 << 16;
+const ABRT_7B_ADDR_NOACK = 1 << 0;
+const TX_FLUSH_CNT_SHIFT = 23;
+
+// §4.3.10.4, IC_ENABLE ABORT: 현재 전송을 마친 뒤 STOP을 내고 TX FIFO를 비운다.
+// 그다음 TX_ABRT를 세우고 ABORT 비트는 저절로 0이 된다.
+describe('RPI2C: IC_ENABLE.ABORT', () => {
+  // 주소·쓰기에 ACK하고 STOP을 기록하는 I2C0을 만든다
+  function createMaster() {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    const events: string[] = [];
+    i2c.onStart = () => {
+      events.push('start');
+      i2c.completeStart();
+    };
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onWriteByte = (value) => {
+      events.push(`write ${value}`);
+      i2c.completeWrite(true);
+    };
+    i2c.onStop = () => {
+      events.push('stop');
+      i2c.completeStop();
+    };
+    rp2040.writeUint32(IC_ENABLE, 1);
+    return { rp2040, i2c, events };
+  }
+
+  it('STOP 없이 쓰기를 마쳐 버스를 잡은 상태에서 ABORT를 쓰면 STOP을 내고 유휴로 돌아간다', () => {
+    const { rp2040, events } = createMaster();
+    rp2040.writeUint32(IC_DATA_CMD, 0x55); // STOP 비트 없음
+    expect(events).toEqual(['start', 'write 85']);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    expect(events).toEqual(['start', 'write 85', 'stop']);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(rp2040.readUint32(IC_STATUS) & IC_STATUS_ACTIVITY).toBe(0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & (R_TX_ABRT | R_STOP_DET)).toBe(
+      R_TX_ABRT | R_STOP_DET,
+    );
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
+  });
+
+  it('ABORT로 유휴가 된 뒤 다음 IC_DATA_CMD는 START부터 시작한다', () => {
+    const { rp2040, events } = createMaster();
+    rp2040.writeUint32(IC_DATA_CMD, 0x55);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    rp2040.readUint32(IC_CLR_INTR); // TX_ABRT를 지운다
+    events.length = 0;
+    rp2040.writeUint32(IC_DATA_CMD, 0x66);
+    expect(events).toEqual(['start', 'write 102']);
+  });
+
+  it('전송 중 ABORT는 현재 바이트를 마치고 STOP 뒤에 TX FIFO를 비우고 TX_ABRT를 세운다', () => {
+    const { rp2040, i2c, events } = createMaster();
+    i2c.onWriteByte = (value) => events.push(`write ${value}`); // 쓰기 완료는 테스트가 부른다
+    // STOP을 낼 때는 아직 TX FIFO를 비우지 않고 TX_ABRT도 세우지 않는다
+    i2c.onStop = () => {
+      const raw = rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT;
+      events.push(`stop raw=${raw} txflr=${rp2040.readUint32(IC_TXFLR)}`);
+      i2c.completeStop();
+    };
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22);
+    rp2040.writeUint32(IC_DATA_CMD, 0x33);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    // 아직 abort가 끝나지 않았다
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1 | IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+    i2c.completeWrite(true);
+    expect(events).toEqual(['start', 'write 17', 'stop raw=0 txflr=2']);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2); // 0x22, 0x33을 비웠다
+  });
+
+  it('ENABLE=1이고 진행 중인 전송이 없으면 ABORT는 STOP 없이 바로 0이 된다', () => {
+    const { rp2040, events } = createMaster();
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & (R_TX_ABRT | R_STOP_DET)).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  it('전송 중 IC_ENABLE=0으로 끈 뒤 ABORT를 쓰면 ENABLE이 0이었으므로 무시한다', () => {
+    const { rp2040, events } = createMaster();
+    rp2040.writeUint32(IC_DATA_CMD, 0x55); // STOP 없이 버스를 잡는다
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(events).toEqual(['start', 'write 85']);
+  });
+
+  it('ABORT가 진행 중이면 소프트웨어가 ABORT를 지울 수 없다', () => {
+    const { rp2040, i2c } = createMaster();
+    i2c.onWriteByte = () => {}; // 쓰기 완료를 미룬다
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1 | IC_ENABLE_ABORT);
+    rp2040.writeUint32(IC_ENABLE | ATOMIC_CLEAR, IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1 | IC_ENABLE_ABORT);
+  });
+
+  it('ABORT 대기 중 중재를 잃으면 ABORT가 끝나고 다음 전송은 START부터 시작한다', () => {
+    const { rp2040, i2c, events } = createMaster();
+    i2c.onWriteByte = (value) => events.push(`write ${value}`);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    i2c.arbitrationLost();
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
+    rp2040.readUint32(IC_CLR_INTR);
+    events.length = 0;
+    rp2040.writeUint32(IC_DATA_CMD, 0x22);
+    expect(events).toEqual(['start', 'write 34']);
+  });
+
+  it('ENABLE이 이미 1이 아니면 ABORT 쓰기를 무시한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+  });
+
+  it('ABORT 중 주소 NACK가 나면 두 abort 원인 비트가 모두 남는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => {}; // 주소 응답은 테스트가 부른다
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    i2c.completeConnect(false);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & (ABRT_USER_ABRT | ABRT_7B_ADDR_NOACK)).toBe(
+      ABRT_USER_ABRT | ABRT_7B_ADDR_NOACK,
+    );
+    // NACK가 비운 1개를 STOP 뒤의 ABORT가 0으로 덮지 않는다
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(1);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
+  });
+
+  it('주소 NACK abort는 TX_FLUSH_CNT를 bit 31:23에 쓰고 원인 비트를 남긴다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.i2c[0].onStart = () => {}; // START를 멈춰 TX FIFO를 채운다
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22);
+    rp2040.i2c[0].completeStart(); // 기본 onConnect는 주소에 NACK한다
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2);
+  });
+});
