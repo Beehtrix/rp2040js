@@ -270,6 +270,35 @@ describe('USBCDC host', () => {
     expect(reads[1]).toEqual({ endpoint: 2, data: [0x33] });
   });
 
+  it('장치가 읽지 않는 동안 2000바이트를 보내도 순서대로 하나도 잃지 않고 전달한다', () => {
+    const { cdc, usb, reads } = createEnumeratedCDC();
+    const sent = Array.from({ length: 2000 }, (_, i) => (i * 7 + 3) & 0xff);
+    for (const byte of sent) {
+      cdc.sendSerialByte(byte);
+    }
+    // 장치가 OUT 읽기를 걸 때마다 최대 64바이트를 받는다. 모두 비운 뒤에도 한 번 더 건다.
+    for (let i = 0; i < Math.ceil(sent.length / 64) + 1; i++) {
+      usb.onEndpointRead!(2, 64);
+    }
+    expect(reads.flatMap((read) => read.data)).toEqual(sent);
+  });
+
+  it('쌓인 데이터를 모두 읽은 뒤 다시 보내도 새로 보낸 순서대로 전달한다', () => {
+    const { cdc, usb, reads } = createEnumeratedCDC();
+    for (let i = 0; i < 600; i++) {
+      cdc.sendSerialByte(i & 0xff);
+    }
+    for (let i = 0; i < Math.ceil(600 / 64); i++) {
+      usb.onEndpointRead!(2, 64);
+    }
+    reads.length = 0;
+
+    cdc.sendSerialByte(0xa1);
+    cdc.sendSerialByte(0xa2);
+    usb.onEndpointRead!(2, 64);
+    expect(reads).toEqual([{ endpoint: 2, data: [0xa1, 0xa2] }]);
+  });
+
   it('should ignore reads on other endpoints', () => {
     const { cdc, usb, reads } = createEnumeratedCDC();
     usb.onEndpointRead!(1, 64);

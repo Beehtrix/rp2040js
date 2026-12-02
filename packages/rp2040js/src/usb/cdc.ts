@@ -1,5 +1,4 @@
 import { RPUSBController } from '../peripherals/usb.js';
-import { FIFO } from '../utils/fifo.js';
 import { DataDirection, DescriptorType, SetupRecipient, SetupType } from './interfaces.js';
 import {
   createSetupPacket,
@@ -18,7 +17,8 @@ const CDC_COMM_CLASS = 2;
 const CDC_DATA_CLASS = 10;
 const ENDPOINT_BULK = 2;
 
-const TX_FIFO_SIZE = 512;
+// 호스트가 장치로 보낼 바이트 큐의 처음 크기. 모자라면 두 배씩 늘린다.
+const INITIAL_TX_QUEUE_SIZE = 512;
 
 const ENDPOINT_ZERO = 0;
 const CONFIGURATION_DESCRIPTOR_SIZE = 9;
@@ -76,8 +76,6 @@ export function extractEndpointNumbers(descriptors: ArrayLike<number>) {
 }
 
 export class USBCDC {
-  readonly txFIFO = new FIFO(TX_FIFO_SIZE);
-
   onSerialData?: (buffer: Uint8Array) => void;
   onDeviceConnected?: () => void;
 
@@ -90,6 +88,14 @@ export class USBCDC {
   private controlInterface = 0;
   /** Size of an OUT transfer the device armed while we had no data to send. */
   private pendingReadSize: number | null = null;
+  /**
+   * 장치로 보낼 바이트 큐. 실제 호스트의 쓰기는 장치가 받을 때까지 막힐 뿐 바이트를 버리지 않는다.
+   * 이 호스트 모델은 호출한 쪽을 막을 수 없으므로, 장치가 읽지 않는 동안에도 큐를 늘려 모두 보관한다.
+   * 남은 바이트는 `txBuffer[txHead, txEnd)`다.
+   */
+  private txBuffer = new Uint8Array(INITIAL_TX_QUEUE_SIZE);
+  private txHead = 0;
+  private txEnd = 0;
 
   constructor(readonly usb: RPUSBController) {
     this.usb.onUSBEnabled = () => {
@@ -149,7 +155,7 @@ export class USBCDC {
     };
     this.usb.onEndpointRead = (endpoint, size) => {
       if (endpoint === this.outEndpoint) {
-        if (this.txFIFO.empty) {
+        if (this.txHead === this.txEnd) {
           // A real host NAKs OUT transfers until it has data to send. Completing the
           // transfer with a zero-length packet instead makes the device re-arm the
           // endpoint immediately, which floods it with USB interrupts while idle.
@@ -162,11 +168,31 @@ export class USBCDC {
   }
 
   private completeRead(size: number) {
-    const buffer = new Uint8Array(Math.min(size, this.txFIFO.itemCount));
-    for (let i = 0; i < buffer.length; i++) {
-      buffer[i] = this.txFIFO.pull();
+    const count = Math.min(size, this.txEnd - this.txHead);
+    const buffer = this.txBuffer.slice(this.txHead, this.txHead + count);
+    this.txHead += count;
+    if (this.txHead === this.txEnd) {
+      // 모두 읽었으면 처음부터 다시 쓴다.
+      this.txHead = 0;
+      this.txEnd = 0;
     }
     this.usb.endpointReadDone(this.outEndpoint, buffer);
+  }
+
+  private enqueueTx(data: number) {
+    if (this.txEnd === this.txBuffer.length) {
+      if (this.txHead >= this.txBuffer.length / 2) {
+        // 앞쪽이 절반 이상 비었으면 당겨서 재사용한다. 읽을 때마다 당기면 느리므로 이때만 한다.
+        this.txBuffer.copyWithin(0, this.txHead, this.txEnd);
+      } else {
+        const grown = new Uint8Array(this.txBuffer.length * 2);
+        grown.set(this.txBuffer.subarray(this.txHead, this.txEnd));
+        this.txBuffer = grown;
+      }
+      this.txEnd -= this.txHead;
+      this.txHead = 0;
+    }
+    this.txBuffer[this.txEnd++] = data;
   }
 
   // USB CDC PSTN 1.2 §6.3.12: 클래스·인터페이스 요청(bmRequestType 0x21)이고 wIndex는 통신 인터페이스다.
@@ -186,7 +212,7 @@ export class USBCDC {
   }
 
   sendSerialByte(data: number) {
-    this.txFIFO.push(data);
+    this.enqueueTx(data);
     if (this.pendingReadSize != null) {
       const size = this.pendingReadSize;
       this.pendingReadSize = null;
