@@ -401,3 +401,121 @@ describe('RPROSC: RANDOMBIT', () => {
     expect(new Set(bytes).size).toBeGreaterThan(1);
   });
 });
+
+// 표 274: COUNT는 ROSC 주파수로 0까지 세고 멈추는 감소 카운터다. 0이 아닌 값을 쓰면 시작한다.
+// 기본 주파수는 6.5 MHz(DIV 리셋값 16)라 1 µs에 6.5번 센다.
+describe('RPROSC: COUNT', () => {
+  const COUNT = ROSC_BASE + 0x20;
+
+  function create() {
+    const clock = new MockClock();
+    return { clock, rp2040: new RP2040(clock) };
+  }
+
+  it('쓴 값을 바로 읽고 시간이 지나면 ROSC 주파수로 줄어든다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 100);
+    expect(rp2040.readUint32(COUNT)).toBe(100);
+    clock.advance(5); // 32.5번 센 뒤: 정수로 32번 줄었다
+    expect(rp2040.readUint32(COUNT)).toBe(68);
+  });
+
+  it('0에 이르면 멈추고 그대로 0이다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 100);
+    clock.advance(16); // 104번 센 시간이라 100을 넘었다
+    expect(rp2040.readUint32(COUNT)).toBe(0);
+    clock.advance(1000);
+    expect(rp2040.readUint32(COUNT)).toBe(0);
+  });
+
+  it('0을 쓰면 멈추고, 다시 0이 아닌 값을 쓰면 그 값에서 새로 센다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 200);
+    clock.advance(10);
+    rp2040.writeUint32(COUNT, 0);
+    expect(rp2040.readUint32(COUNT)).toBe(0);
+    rp2040.writeUint32(COUNT, 50);
+    expect(rp2040.readUint32(COUNT)).toBe(50);
+    clock.advance(2); // 13번 센 뒤
+    expect(rp2040.readUint32(COUNT)).toBe(37);
+  });
+
+  it('쓰기는 하위 8비트만 쓴다', () => {
+    const { rp2040 } = create();
+    rp2040.writeUint32(COUNT, 0x1ff);
+    expect(rp2040.readUint32(COUNT)).toBe(0xff);
+  });
+
+  it('DIV를 바꾸면 그때까지는 이전 주파수로, 그 뒤는 새 주파수로 센다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 0xff);
+    clock.advance(10); // 6.5 MHz로 65번
+    rp2040.writeUint32(DIV, 0xaa0 + 8); // 분주비 8: 주파수는 13 MHz
+    clock.advance(5); // 13 MHz로 65번
+    expect(rp2040.readUint32(COUNT)).toBe(0xff - 65 - 65);
+  });
+
+  it('기준 주파수(roscFreq)를 바꿔도 바꾸기 전 구간은 이전 주파수로 센다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 200);
+    clock.advance(10); // 6.5 MHz로 65번
+    rp2040.roscFreq = 13e6;
+    clock.advance(5); // 13 MHz로 65번
+    expect(rp2040.readUint32(COUNT)).toBe(70);
+  });
+
+  it('주파수가 나누어떨어지지 않아도 정수 경계의 읽기 값이 한 칸 늦지 않는다', () => {
+    const { clock, rp2040 } = create();
+    // 분주비 12: 15 µs에 정확히 130번이다. 부동소수 계산은 129.99999999999997이다.
+    rp2040.writeUint32(DIV, 0xaa0 + 12);
+    rp2040.writeUint32(COUNT, 255);
+    clock.advance(15);
+    expect(rp2040.readUint32(COUNT)).toBe(125);
+  });
+
+  it('ROSC가 꺼져 있는 동안은 세지 않는다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 200);
+    clock.advance(10); // 65번
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | FREQ_RANGE_RESET);
+    clock.advance(1000);
+    expect(rp2040.readUint32(COUNT)).toBe(135);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_RESET);
+    clock.advance(2); // 13번
+    expect(rp2040.readUint32(COUNT)).toBe(122);
+  });
+
+  it('dormant로 멈춘 동안은 세지 않고 깨어난 뒤부터 다시 센다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 200);
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    clock.advance(1000);
+    // 외부 깨움(GPIO 등)이 없어도 ROSC에 wake를 직접 쓴다.
+    rp2040.writeUint32(DORMANT, DORMANT_WAKE);
+    expect(rp2040.readUint32(COUNT)).toBe(200);
+    clock.advance(2); // 13번
+    expect(rp2040.readUint32(COUNT)).toBe(187);
+  });
+
+  it('칩 dormant에서 GPIO로 깨어나면 멈춘 동안은 세지 않고 그 시점부터 센다', () => {
+    const { clock, rp2040 } = create();
+    // clk_sys 근원이 ROSC인 리셋 직후 상태에서 GPIO10 EDGE_HIGH를 dormant_wake에 켠다(표 315).
+    rp2040.writeUint32(0x40014000 + 0x164, 1 << (8 + 3));
+    rp2040.writeUint32(COUNT, 200);
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    clock.advance(1000);
+    rp2040.gpio[10].setInputValue(true);
+    expect(rp2040.readUint32(COUNT)).toBe(200);
+    clock.advance(2); // 13번
+    expect(rp2040.readUint32(COUNT)).toBe(187);
+  });
+
+  it('칩 리셋은 0으로 되돌린다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.writeUint32(COUNT, 200);
+    rp2040.reset();
+    clock.advance(1);
+    expect(rp2040.readUint32(COUNT)).toBe(0);
+  });
+});

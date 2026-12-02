@@ -1,4 +1,5 @@
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 import { SPIFlash } from './spi-flash.js';
 
 /* See RP2040 datasheet sect 4.10.13 */
@@ -64,6 +65,24 @@ export class RPSSI extends BasePeripheral implements Peripheral {
   private spictlr0 = SPI_CTRLR0_RESET;
   private rxsampldly = 0;
   private txddriveedge = 0;
+  // 동작이 없는 레지스터는 표가 맡는다(표 607~625). FIFO 임계값·DMA 설정·마이크로와이어·인터럽트 마스크는 저장만 한다.
+  // 인터럽트(ISR·RISR)와 읽으면 지워지는 *ICR는 인터럽트를 모델링하지 않아 0을 읽는다(전송이 바로 끝나 상태가 생기지 않는다).
+  private readonly registers = new RegisterTable([
+    { offset: SSI_MWCR, writeMask: 0x7 },
+    { offset: SSI_TXFTLR, writeMask: 0xff },
+    { offset: SSI_RXFTLR, writeMask: 0xff },
+    { offset: SSI_IMR, writeMask: 0x3f },
+    { offset: SSI_ISR, access: 'ro' },
+    { offset: SSI_RISR, access: 'ro' },
+    { offset: SSI_TXOICR, access: 'ro' },
+    { offset: SSI_RXOICR, access: 'ro' },
+    { offset: SSI_RXUICR, access: 'ro' },
+    { offset: SSI_MSTICR, access: 'ro' },
+    { offset: SSI_ICR, access: 'ro' },
+    { offset: SSI_DMACR, writeMask: 0x3 },
+    { offset: SSI_DMATDLR, writeMask: 0xff },
+    { offset: SSI_DMARDLR, writeMask: 0xff },
+  ]);
 
   /** 레지스터와 수신 FIFO를 리셋값으로 돌리고 flash 칩의 휘발성 상태를 지운다. */
   reset() {
@@ -77,6 +96,7 @@ export class RPSSI extends BasePeripheral implements Peripheral {
     this.spictlr0 = SPI_CTRLR0_RESET;
     this.rxsampldly = 0;
     this.txddriveedge = 0;
+    this.registers.reset();
     this.flashDevice.reset();
   }
 
@@ -115,6 +135,10 @@ export class RPSSI extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case SSI_TXFLR:
         return 0;
@@ -162,6 +186,9 @@ export class RPSSI extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case SSI_TXFLR:
       case SSI_RXFLR:

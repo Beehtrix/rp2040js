@@ -1,4 +1,5 @@
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 // 레지스터 오프셋(데이터시트 §2.6.3.6 표 155)
 const CTRL = 0x00;
@@ -6,6 +7,9 @@ const FLUSH = 0x04;
 const STAT = 0x08;
 const CTR_HIT = 0x0c;
 const CTR_ACC = 0x10;
+const STREAM_ADDR = 0x14;
+const STREAM_CTR = 0x18;
+const STREAM_FIFO = 0x1c;
 
 // CTRL 필드(표 156)
 const CTRL_EN = 1 << 0;
@@ -28,14 +32,23 @@ const STAT_FIFO_EMPTY = 1 << 1;
  * - `CTR_HIT`은 캐시가 없어 0을 읽는다.
  * - `CTR_ACC`는 XIP 접근을 세지 않아 0을 읽는다. 하드웨어는 XIP 접근마다 올린다(표 160).
  * - 두 카운터 쓰기(WC)는 받기만 한다.
- * - `STREAM_ADDR`·`STREAM_CTR`·`STREAM_FIFO`는 구현하지 않는다.
+ * - `STREAM_ADDR`·`STREAM_CTR`는 쓴 값을 저장만 한다(표 161·162). 스트리밍 읽기는 일어나지 않아
+ *   `STREAM_CTR`는 줄지 않고 `STREAM_FIFO`는 0을 읽는다(표 163은 RF이고 빈 FIFO의 값은 침묵한다. 가정).
  */
 export class RPXIPCtrl extends BasePeripheral implements Peripheral {
   private ctrl = CTRL_RESET;
+  private readonly registers = new RegisterTable([
+    // 표 161: [31:2]
+    { offset: STREAM_ADDR, writeMask: 0xfffffffc },
+    // 표 162: [21:0]
+    { offset: STREAM_CTR, writeMask: 0x003fffff },
+    { offset: STREAM_FIFO, access: 'ro' },
+  ]);
 
-  /** CTRL을 리셋값으로 돌린다. */
+  /** CTRL과 스트리밍 레지스터를 리셋값으로 돌린다. */
   reset() {
     this.ctrl = CTRL_RESET;
+    this.registers.reset();
   }
 
   /** XIP 미러(0x11000000~0x13ffffff) 쓰기를 버스 폴트로 낼지 여부(표 156 `ERR_BADWRITE`) */
@@ -44,6 +57,10 @@ export class RPXIPCtrl extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case CTRL:
         return this.ctrl;
@@ -63,6 +80,9 @@ export class RPXIPCtrl extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case CTRL:
         this.ctrl = value & CTRL_WRITE_BITS;

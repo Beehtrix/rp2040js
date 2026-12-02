@@ -94,6 +94,16 @@ describe('RegisterTable: 외부 저장소', () => {
     expect(table.read(0)).toBe(0xffffff00);
   });
 
+  it('set만 있으면 표도 값을 저장하고 마스크한 값을 set에 알린다(쓰기 훅)', () => {
+    const seen: number[] = [];
+    const table = new RegisterTable([
+      { offset: 0, writeMask: 0xf, set: (value) => seen.push(value) },
+    ]);
+    table.write(0, 0xff);
+    expect(seen).toEqual([0xf]);
+    expect(table.read(0)).toBe(0xf);
+  });
+
   it('reset()은 외부 저장소의 값을 건드리지 않는다', () => {
     let stored = 9;
     const table = new RegisterTable([
@@ -101,6 +111,26 @@ describe('RegisterTable: 외부 저장소', () => {
     ]);
     table.reset();
     expect(stored).toBe(9);
+  });
+});
+
+describe('RegisterTable: 표 밖 상태가 정하는 비트', () => {
+  it('liveBits는 읽을 때마다 저장값에 OR되고 쓰기로 바뀌지 않는다', () => {
+    let halted = 0;
+    const table = new RegisterTable([
+      { offset: 0, reset: 0x10000000, writeMask: 0xff000000, liveBits: () => halted },
+    ]);
+    expect(table.read(0)).toBe(0x10000000);
+    halted = 0x3;
+    expect(table.read(0)).toBe(0x10000003);
+    table.write(0, 0xffffffff);
+    halted = 0;
+    expect(table.read(0)).toBe(0xff000000);
+  });
+
+  it('읽기 전용 레지스터에도 쓸 수 있다', () => {
+    const table = new RegisterTable([{ offset: 0, access: 'ro', liveBits: () => 0x20 }]);
+    expect(table.read(0)).toBe(0x20);
   });
 });
 

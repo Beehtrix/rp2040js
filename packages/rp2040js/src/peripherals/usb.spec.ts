@@ -142,3 +142,32 @@ describe('RPUSBController: 인터럽트 레지스터와 IRQ 라인', () => {
     expect([INTE, INTF, INTR].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
   });
 });
+
+// 표 434: USB_MUXING. pico-sdk의 hw_enumeration_fix_*()가 SIE_STATUS.CONNECTED를 기다리는 busy wait를 넘기려고
+// 디지털 패드 연결(TO_DIGITAL_PAD)이고 PHY 연결(TO_PHY)이 아닐 때 CONNECTED를 올린다.
+describe('RPUSBController: USB_MUXING', () => {
+  const USB_MUXING = USBCTRL_REGS + 0x74;
+  const SIE_STATUS_CONNECTED = 1 << 16;
+  const TO_PHY = 1 << 0;
+  const TO_DIGITAL_PAD = 1 << 2;
+  const SOFTCON = 1 << 3;
+
+  it('TO_DIGITAL_PAD만 켜면 SIE_STATUS.CONNECTED가 올라간다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(0);
+    rp2040.writeUint32(USB_MUXING, TO_DIGITAL_PAD | SOFTCON);
+    expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(SIE_STATUS_CONNECTED);
+  });
+
+  it('TO_PHY도 켜면 CONNECTED를 올리지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(USB_MUXING, TO_DIGITAL_PAD | TO_PHY);
+    expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(0);
+  });
+
+  it('TO_DIGITAL_PAD 없이 SOFTCON만 켜도 올리지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(USB_MUXING, SOFTCON);
+    expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(0);
+  });
+});

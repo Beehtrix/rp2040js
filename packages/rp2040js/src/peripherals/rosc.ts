@@ -2,6 +2,7 @@ import { type ClockSource, ClockSourceNotifier } from '../clock-source.js';
 import type { RP2040 } from '../rp2040.js';
 import type { DormantOscillator } from './clocks.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 // ROSC 레지스터 오프셋(데이터시트 표 265)
 const ROSC_CTRL = 0x00;
@@ -9,8 +10,10 @@ const ROSC_FREQA = 0x04;
 const ROSC_FREQB = 0x08;
 const ROSC_DORMANT = 0x0c;
 const ROSC_DIV = 0x10;
+const ROSC_PHASE = 0x14;
 const ROSC_STATUS = 0x18;
 const ROSC_RANDOMBIT = 0x1c;
+const ROSC_COUNT = 0x20;
 
 // CTRL 비트(표 266)
 const CTRL_ENABLE_LSB = 12;
@@ -37,6 +40,14 @@ const DIV_RESET = DIV_BASE + 16;
 // 표 270: DIV를 쓰지 않은 기준 주파수는 div=16일 때다.
 const DIV_NOMINAL = 16;
 
+// PHASE(표 271): PASSWD[11:4], ENABLE[3], FLIP[2], SHIFT[1:0]. 리셋은 ENABLE만 1이다.
+const PHASE_BITS = 0xfff;
+const PHASE_RESET = 0x8;
+// COUNT(표 274): [7:0]
+const COUNT_BITS = 0xff;
+// 부동소수 오차로 정수 경계에서 한 칸 더 읽지 않게 하는 허용값(주기 단위).
+const COUNT_TOLERANCE = 1e-9;
+
 // RANDOMBIT 의사난수의 고정 시드. 첫 출력이 표 273의 리셋값 1이 되는 값이다.
 const RANDOMBIT_SEED = 0x9e3779b9;
 
@@ -52,8 +63,11 @@ function effectiveDivisor(div: number) {
 /**
  * 링 오실레이터(ROSC)의 최소 구현이다.
  *
- * CTRL.ENABLE, STATUS, DORMANT, DIV, RANDOMBIT을 처리한다. FREQA·FREQB는 저장만 하고 주파수에 영향을 주지 않는다.
- * PHASE·COUNT는 구현하지 않는다.
+ * CTRL.ENABLE, STATUS, DORMANT, DIV, RANDOMBIT, COUNT를 처리한다. FREQA·FREQB는 저장만 하고 주파수에 영향을 주지 않는다.
+ * PHASE는 저장만 한다(위상 이동 출력이 없다). BADWRITE도 켜지 않는다(위 가정과 같은 이유).
+ *
+ * COUNT(표 274)는 ROSC 주파수로 0까지 세고 멈춘다. 0이 아닌 값을 쓰면 시작하고 0을 쓰면 멈춘다.
+ * ROSC가 켜져 있고 안정적이며 dormant가 아닌 동안만 센다. 주파수나 상태가 바뀌기 전 구간은 이전 주파수로 센다.
  *
  * `frequency`는 기준 주파수 × 16 ÷ 실효 분주비다. 기준 주파수는 div=16일 때의 주파수이고 `RP2040.roscFreq`가 읽고 쓴다.
  * RANDOMBIT은 고정 시드의 의사난수 비트열이다(가정: 실물은 발진기 출력을 읽는다). 칩 리셋이 시드로 되돌린다.
@@ -86,6 +100,12 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   private enabled = true;
   private stable = true;
   private isDormant = false;
+  // COUNT의 남은 박자 수. 소수 박자까지 가진다. `countSyncNanos`까지 센 값이다.
+  private countRemaining = 0;
+  private countSyncNanos = 0;
+  private readonly registers = new RegisterTable([
+    { offset: ROSC_PHASE, reset: PHASE_RESET, writeMask: PHASE_BITS },
+  ]);
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
@@ -105,6 +125,7 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
 
   set baseFrequency(value: number) {
     if (value !== this.hz) {
+      this.syncCount();
       this.hz = value;
       this.notifier.emit();
     }
@@ -140,6 +161,9 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
     this.enabled = true;
     this.stable = true;
     this.isDormant = false;
+    this.registers.reset();
+    this.countRemaining = 0;
+    this.countSyncNanos = this.rp2040.clock.nanos;
   }
 
   get dormantActive() {
@@ -148,6 +172,7 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
 
   /** dormant에서 깨운다. 켜져 있으면 바로 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
   wake() {
+    this.syncCount();
     this.notifyIfRunningChanged(() => this.wakeUp());
   }
 
@@ -157,6 +182,16 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
       this.stable = true;
     }
     this.dormant = WAKE_VALUE;
+  }
+
+  /** COUNT를 지금 시각까지 센다. 켜져 있을 때만 줄고, 줄어드는 양은 지금 주파수로 정한다. */
+  private syncCount() {
+    const now = this.rp2040.clock.nanos;
+    if (this.countRemaining > 0 && this.running) {
+      const ticks = ((now - this.countSyncNanos) * this.frequency) / 1e9;
+      this.countRemaining -= ticks;
+    }
+    this.countSyncNanos = now;
   }
 
   /** xorshift32를 한 걸음 진행하고 최하위 비트를 돌려준다. 읽을 때마다 진행한다. */
@@ -175,9 +210,17 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   }
 
   readUint32(offset: number): number {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case ROSC_CTRL:
         return this.ctrl;
+
+      case ROSC_COUNT:
+        this.syncCount();
+        return Math.max(0, Math.ceil(this.countRemaining - COUNT_TOLERANCE));
 
       case ROSC_FREQA:
         return this.freqa;
@@ -210,11 +253,20 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   }
 
   writeUint32(offset: number, value: number): void {
+    // 상태가 바뀌기 전 구간을 이전 주파수·상태로 센다.
+    this.syncCount();
     this.notifyIfRunningChanged(() => this.writeRegister(offset, value));
   }
 
   private writeRegister(offset: number, value: number): void {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
+      case ROSC_COUNT:
+        this.countRemaining = value & COUNT_BITS;
+        break;
+
       case ROSC_CTRL: {
         // 표 266: FREQ_RANGE는 잘못된 값의 동작을 쓰지 않는다. 검증 없이 쓴 값을 저장한다(가정).
         this.ctrl = value & (CTRL_ENABLE_BITS | 0xfff);

@@ -9,6 +9,7 @@ import {
 } from '../usb/usb-device.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const ENDPOINT_COUNT = 16;
 const USB_HOST_INTERRUPT_ENDPOINTS = 15;
@@ -216,6 +217,25 @@ export class RPUSBController extends BasePeripheral {
   private intEpAddrCtrl: number[] = new Array(USB_HOST_INTERRUPT_ENDPOINTS).fill(0);
   private intEpCtrl = 0; // Interrupt endpoint control (enable bits)
   private usbPwr = 0;
+  // PHY 직접 제어와 연결 선택(표 434, 436~438). PHY 모델이 없어 값을 저장만 한다.
+  // USBPHY_DIRECT의 RX_*·과전압·과전류(RO, 22:16·21:19)는 라인 상태를 모델링하지 않아 0으로 읽는다.
+  private readonly registers = new RegisterTable([
+    {
+      offset: USB_MUXING,
+      writeMask: SOFTCON | TO_DIGITAL_PAD | TO_EXTPHY | TO_PHY,
+      // hw_enumeration_fix_force_ls_j() / hw_enumeration_fix_finish()의 busy wait를 넘기는 우회.
+      set: (value) => {
+        if (value & TO_DIGITAL_PAD && !(value & TO_PHY)) {
+          this.sieStatus |= SIE_CONNECTED;
+        }
+      },
+    },
+    // RW: TX_DIFFMODE~TX_DP_OE[15:8], DM_PULLDN_EN~DM_PULLUP_HISEL[6:4], DP_PULLDN_EN~DP_PULLUP_HISEL[2:0]
+    { offset: USBPHY_DIRECT, writeMask: 0xff77 },
+    { offset: USBPHY_DIRECT_OVERRIDE, writeMask: 0x9fff },
+    // DM_PULLDN_TRIM[12:8], DP_PULLDN_TRIM[4:0]. 리셋은 둘 다 0x1f
+    { offset: USBPHY_TRIM, reset: 0x1f1f, writeMask: 0x1f1f },
+  ]);
   private nakPoll = NAK_POLL_RESET;
   private epAbort = 0;
   private epAbortDone = 0;
@@ -275,6 +295,7 @@ export class RPUSBController extends BasePeripheral {
     this.intEpAddrCtrl.fill(0);
     this.intEpCtrl = 0;
     this.usbPwr = 0;
+    this.registers.reset();
     this.nakPoll = NAK_POLL_RESET;
     this.epAbort = 0;
     this.epAbortDone = 0;
@@ -330,6 +351,10 @@ export class RPUSBController extends BasePeripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     // Handle interrupt endpoint address registers (ADDR_ENDP1 through ADDR_ENDP15)
     if (offset >= ADDR_ENDP1 && offset <= ADDR_ENDP15 && (offset & 0x3) === 0) {
       const epIndex = (offset - ADDR_ENDP1) >> 2;
@@ -377,6 +402,9 @@ export class RPUSBController extends BasePeripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     // Handle interrupt endpoint address registers (ADDR_ENDP1 through ADDR_ENDP15)
     if (offset >= ADDR_ENDP1 && offset <= ADDR_ENDP15 && (offset & 0x3) === 0) {
       const epIndex = (offset - ADDR_ENDP1) >> 2;
@@ -436,12 +464,6 @@ export class RPUSBController extends BasePeripheral {
         break;
       case EP_STATUS_STALL_NAK:
         this.epStatusStallNak &= ~this.rawWriteValue;
-        break;
-      case USB_MUXING:
-        // Workaround for busy wait in hw_enumeration_fix_force_ls_j() / hw_enumeration_fix_finish():
-        if (value & TO_DIGITAL_PAD && !(value & TO_PHY)) {
-          this.sieStatus |= SIE_CONNECTED;
-        }
         break;
       case USB_PWR:
         this.usbPwr = value;

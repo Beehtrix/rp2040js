@@ -11,12 +11,17 @@ export interface RegisterSpec {
   /** 'rw'에서 저장할 비트. 마스크 밖 비트는 쓰기가 바꾸지 않는다. 기본은 32비트 전체. */
   writeMask?: number;
   /**
-   * 값을 표 밖(코어·다른 모듈·계산)이 가질 때의 읽기. 있으면 표의 저장값 대신 이 값을 돌려준다.
-   * 'rw'는 `set`과 함께 써야 한다.
+   * 값을 표 밖(코어·다른 모듈·계산)이 통째로 가질 때의 읽기. 있으면 표의 저장값 대신 이 값을 돌려주고
+   * 표는 값을 저장하지 않는다. 'rw'는 `set`과 함께 써야 한다.
    */
   get?: () => number;
-  /** 'rw'에서 마스크한 값을 표 대신 받는 쓰기. 쓰기 훅 역할도 한다. */
+  /**
+   * 'rw'에서 마스크한 값을 받는 쓰기. `get`이 없으면 표가 값을 저장한 뒤에 부르는 쓰기 훅이고,
+   * `get`이 있으면 값을 받는 저장소다.
+   */
   set?: (value: number) => void;
+  /** 표 밖 상태가 정하는 읽기 전용 비트(예: 코어 정지 표시). 읽을 때 저장값에 OR한다. */
+  liveBits?: () => number;
 }
 
 /**
@@ -56,7 +61,8 @@ export class RegisterTable {
     if (spec.access === 'wo') {
       return 0;
     }
-    return (spec.get ? spec.get() : this.values.get(offset)!) >>> 0;
+    const stored = spec.get ? spec.get() : this.values.get(offset)!;
+    return (stored | (spec.liveBits?.() ?? 0)) >>> 0;
   }
 
   /** 처리했으면 true. 선언하지 않았거나 쓰기 전용이면 false라서 블록이 이어받는다. */
@@ -67,13 +73,12 @@ export class RegisterTable {
     }
     if (spec.access === 'rw') {
       const masked = (value & (spec.writeMask ?? 0xffffffff)) >>> 0;
-      if (spec.set) {
-        spec.set(masked);
-      } else {
+      if (!spec.get) {
         // 읽기 전용 필드가 섞인 레지스터는 마스크 밖 비트를 그대로 둔다.
         const keep = this.values.get(offset)! & ~(spec.writeMask ?? 0xffffffff);
         this.values.set(offset, (keep | masked) >>> 0);
       }
+      spec.set?.(masked);
     }
     return true;
   }
