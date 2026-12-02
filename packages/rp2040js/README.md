@@ -88,6 +88,11 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
+- TIMER, watchdog 카운터, `CLKSOURCE=0`인 SysTick은 WATCHDOG `TICK`의 박자를 센다. 박자 주파수는 clk_ref ÷ `TICK.CYCLES`다.
+  - `CYCLES`가 0이면 1 µs로 본다. 리셋 직후 값이다.
+  - clk_ref가 ROSC(6.5 MHz)인 동안 `CYCLES`=12이면 박자는 약 541.7 kHz라 1 µs보다 느리다.
+  - `TICK.ENABLE`=0이면 이 카운터들이 선다. `TICK.COUNT`는 0으로 읽힌다.
+  - 박자 주파수와 정수 박자 수는 `rp2040.tickGenerator`의 `frequency`·`ticks`로 읽는다.
 - watchdog이 만료하거나 펌웨어가 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `rp2040.reset()`이다. 리셋 범위는 `reset()`과 같고 PSM·RESETS의 WDSEL 선택은 따르지 않는다. 기본 처리기는 watchdog의 SCRATCH·REASON을 리셋 뒤에 되살린다. `reset()`을 직접 부르면 둘도 지운다.
 - 생성 직후 CHIP_RESET은 전원 인가 리셋(`HAD_POR`)을 읽는다. `chipReset()`은 원인에 맞는 `HAD_*` 필드 하나를 세우고 VREG·BOD를 리셋값으로 되돌린다. 코어와 다른 주변장치는 리셋하지 않는다. `debug-port`는 `PSM_RESTART_FLAG`도 세우고 `power-on`·`run`은 지운다. 이 비트가 서 있으면 부트 ROM은 flash 부팅 대신 safe mode에 머문다.
 - `setInputValue(true | false)`는 외부 회로가 핀을 구동하는 값이다. `setInputValue(null)`은 구동을 풀어서 핀이 외부에서 구동되지 않는 상태가 된다. 핀이 읽는 값은 외부 구동, 핀 자신의 출력(OE가 켜졌고 pad OD가 꺼진 경우), pad의 pull-up·pull-down 순서로 정한다. PUE와 PDE가 모두 켜졌거나 pull이 없으면 직전 값을 유지한다.
