@@ -47,6 +47,9 @@
 3. ROSC `DIV` 쓰기. 첫 `update()` 전에도 계산한다.
 4. `rp2040.xoscFreq`·`roscFreq`에 다른 값을 쓸 때, XOSC·ROSC의 동작 상태가 바뀔 때. 첫 `update()` 뒤에만 다시 계산한다.
 5. `clocks.update()` 직접 호출.
+6. 클록 복구가 clk_sys를 clk_ref로 강제 전환하거나 CLEAR로 되돌릴 때.
+
+`update()`는 주파수 알림을 마친 뒤 클록 복구의 멈춤 판정을 부른다. 알림 리스너가 예외를 던져도 판정은 한다. 첫 `update()` 전에 소스의 동작 상태가 바뀌면 다시 계산하지 않고 판정만 한다.
 
 첫 `update()` 전에 발진기 주파수를 바꾸면 값만 저장한다. 다시 계산하지 않고 알리지도 않는다.
 
@@ -75,11 +78,11 @@
 
 - PWR.PD가 켜졌거나, PWR.VCOPD가 켜지고 BYPASS가 꺼진 PLL을 소스로 쓰는 클록. PLL 리셋 상태가 이 경우다. [클록 소스](15-clock-sources.md)가 PLL의 꺼짐을 정한다.
 - BYPASS가 꺼지고 `FBDIV_INT`가 0인 PLL을 소스로 쓰는 클록.
-- 이 경우 실물은 클록이 멈춘다. 에뮬레이터는 마지막 값을 유지한다.
+- 이 경우 실물은 클록이 멈춘다. 에뮬레이터는 마지막 값을 유지한다. 클록 복구가 켜져 있고 이 소스가 clk_sys의 소스이면 clk_ref로 되돌린다([클록 복구](17-clock-resus.md)).
 
 이유: 소비자가 주파수로 나눈다. 예: `Simulator`의 명령 주기 `1e9 / frequency('sys')`.
 
-XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz가 아니다. `running`은 STABLE·FC0 판정과 PLL의 출력 여부에만 쓴다.
+XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz가 아니다. `running`은 STABLE·FC0 판정, PLL의 출력 여부, 클록 복구의 멈춤 판정에 쓴다.
 
 ## 알림 순서
 

@@ -4,12 +4,13 @@
 
 ## 구성
 
-| 역할                                                | 담당                                                                                             |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| 소스 상태(`running`, `frequency`, `onChange`) 제공  | `RPXOSC`, `RPROSC`, `RPPLL`이 각자 `ClockSource`를 구현한다. PLL_SYS·PLL_USB는 같은 `RPPLL`이다. |
-| 소스를 보고 clk_ref·clk_sys·clk_peri·clk_adc를 계산 | `RPClocks`. `source(name)`으로 소스 객체를 찾는다.                                               |
-| 소스 변경 구독                                      | `RPClocks`. XOSC·ROSC는 `registerSource()`로, PLL은 생성자에서 구독한다.                         |
-| 소스와 클록 주파수를 재는 주파수 카운터 FC0         | `RPClocks`. 레지스터는 CLOCKS 블록의 0x80~0x9c다.                                                |
+| 역할                                                  | 담당                                                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 소스 상태(`running`, `frequency`, `onChange`) 제공    | `RPXOSC`, `RPROSC`, `RPPLL`이 각자 `ClockSource`를 구현한다. PLL_SYS·PLL_USB는 같은 `RPPLL`이다.       |
+| 소스를 보고 clk_ref·clk_sys·clk_peri·clk_adc를 계산   | `RPClocks`. `source(name)`으로 소스 객체를 찾는다.                                                     |
+| 소스 변경 구독                                        | `RPClocks`. XOSC·ROSC는 `registerSource()`로, PLL은 생성자에서 구독한다.                               |
+| 소스와 클록 주파수를 재는 주파수 카운터 FC0           | `RPClocks`. 레지스터는 CLOCKS 블록의 0x80~0x9c다.                                                      |
+| clk_sys 소스가 멈췄을 때 clk_ref로 되돌리는 클록 복구 | `ClockResus`. 멈춤 판정은 소스의 `running`을 읽는 `RPClocks`가 맡는다([클록 복구](17-clock-resus.md)). |
 
 중앙 모듈은 없다. 소스마다 자기 상태를 직접 낸다. `ClockSourceNotifier`는 구독자 목록만 가진 작은 도우미다.
 
@@ -23,7 +24,7 @@
 
 - `ClockSource`는 공개 진입점에서 내보내지 않는다.
 - 리스너는 등록 순서로 불린다. 리스너가 예외를 던져도 나머지 리스너를 부르고, 마친 뒤 첫 예외를 다시 던진다. [클록 트리](01-clock-tree.md)의 구독 규칙과 같다.
-- `running`은 STABLE·FC0 판정과 PLL의 출력 여부에만 쓴다. PLL의 LOCK은 `running`이 아니라 VCO 동작(PD=0, VCOPD=0)을 따른다. 클록 트리의 주파수 계산은 `frequency`만 읽는다.
+- `running`은 STABLE·FC0 판정, PLL의 출력 여부, 클록 복구의 멈춤 판정에 쓴다. PLL의 LOCK은 `running`이 아니라 VCO 동작(PD=0, VCOPD=0)을 따른다. 클록 트리의 주파수 계산은 `frequency`만 읽는다.
 
 ## 소스별 규칙
 
@@ -124,9 +125,9 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 - FC0 결과의 FRAC 단위를 데이터시트가 정하지 않아 0으로 둔다.
 - FC0_SRC=0(NULL)을 DIED로 처리한다. 표 245는 NULL의 결과를 정하지 않는다.
 - FC0 측정은 즉시 끝난다. `REF_KHZ`·`DELAY`·`INTERVAL`에 따른 실제 측정 시간과 정밀도는 모델링하지 않는다.
-- 멈춘 XOSC·ROSC를 clk_ref나 clk_sys의 근원으로 골라도 클록 주파수는 마지막 값을 유지한다. 실물에서는 클록이 멈춘다. FC0 clk_* 측정도 마지막 값을 낸다.
+- 멈춘 XOSC·ROSC를 clk_ref나 clk_sys의 근원으로 골라도 클록 주파수는 마지막 값을 유지한다. 실물에서는 클록이 멈춘다. FC0 clk_* 측정도 마지막 값을 낸다. 클록 복구가 켜져 있으면 멈춘 clk_sys 소스를 감지해 clk_ref로 되돌린다([클록 복구](17-clock-resus.md)).
 - ROSC RANDOMBIT은 발진기 출력을 읽는 실물과 달리 의사난수다. 비트열의 통계적 품질은 검증하지 않았다.
-- RESUS와 CLOCKS 인터럽트(INTR·INTE·INTF·INTS, IRQ 17)는 구현하지 않는다. `CLK_SYS_RESUS_CTRL`은 0xff를 읽고 쓰기를 무시한다.
+- 클록 복구(RESUS)와 CLOCKS 인터럽트는 [클록 복구](17-clock-resus.md)가 정한다. PLL은 기준인 XOSC가 멈추면 같이 멈춘 것으로 보는 판정을 그 문서가 쓴다. `RPPLL.running`은 바뀌지 않는다.
 
 ## 검증
 

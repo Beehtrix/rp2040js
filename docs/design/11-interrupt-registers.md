@@ -133,6 +133,7 @@ clear offset은 INTR이나 status offset과 같아도 되고 달라도 된다. �
 | SPI      | force 없는 그룹, ICR이 RT·ROR만 지움                       | FIFO 상태에서 `assign`                                                       |
 | UART     | force 없는 그룹, UARTICR이 지움                            | RX·TX 수준 비트의 `set`·`clear`·`assign`                                     |
 | RTC      | `bits: 1`, `clear: []`                                     | 알람 일치 수준을 `assign`                                                    |
+| CLOCKS   | `bits: 1`, `clear: []`, INTR 0xb8                          | RESUSSED 수준을 `assign`. INTE·INTF·INTS는 INTR 다음 표준 배치               |
 | PIO      | `computed`(FIFO와 `irq` 플래그), 그룹 둘                   | 상태 머신이 FIFO를 바꾸면 `refresh`                                          |
 | I2C      | force 없는 그룹, `computed`(TX_EMPTY·RX_FULL), `clear: []` | `IC_CLR_*` 읽기, ACTIVITY 조건부 지우기, `abortSource` 지우기, DMA 요청 갱신 |
 

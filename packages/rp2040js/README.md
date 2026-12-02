@@ -97,7 +97,12 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - CLOCKS의 주파수 카운터 FC0는 `FC0_SRC`를 쓰면 즉시 측정을 끝낸다. 지원하는 소스는 `pll_sys`·`pll_usb`·`rosc`·`xosc`·`clk_ref`·`clk_sys`·`clk_peri`·`clk_adc`다.
   - 결과는 주파수를 kHz로 내림한 값이다. `FRAC`은 0이다.
   - 꺼진 PLL·XOSC·ROSC와 지원하지 않는 소스(`NULL`, `rosc_ph`, GPIN, `clk_usb`, `clk_rtc`)는 `DIED`·`FAIL`·`DONE`으로 끝난다.
-  - `FC0_REF_KHZ`·`FC0_DELAY`·`FC0_INTERVAL`은 저장만 한다. 클록 복구(RESUS)와 CLOCKS 인터럽트는 지원하지 않는다.
+  - `FC0_REF_KHZ`·`FC0_DELAY`·`FC0_INTERVAL`은 저장만 한다.
+- CLOCKS의 클록 복구(RESUS)는 `CLK_SYS_RESUS_CTRL`의 ENABLE이 켜진 채 clk_sys의 소스(PLL·ROSC·XOSC)가 멈추면 TIMEOUT × clk_ref 주기 뒤에 clk_sys를 clk_ref로 되돌린다. 규칙은 [클록 복구 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/17-clock-resus.md)에 있다.
+  - 되돌린 동안 `CLK_SYS_CTRL`은 쓴 값 그대로 읽히고 `CLK_SYS_SELECTED`는 1이다. `CLK_SYS_RESUS_STATUS`(`RESUSSED`)는 `CLEAR`로 지운다. `FRCE`는 멈춤 없이 바로 되돌린다.
+  - clk_ref의 소스도 멈췄거나 clk_sys가 이미 clk_ref이거나 chip dormant 중이거나 소스가 GPIN이면 되돌리지 않는다. 멈춤은 소스의 동작 상태로 판정한다. PLL은 기준 XOSC가 멈추면 같이 멈춘 것으로 본다.
+  - CLOCKS 인터럽트(`INTR`·`INTE`·`INTF`·`INTS`)는 `RESUSSED`를 따르고 IRQ 17을 올린다.
+  - `CLK_WAKE_EN0/1`·`CLK_SLEEP_EN0/1`은 저장만 한다. 클록을 게이팅하지 않는다. `CLK_ENABLED0/1`은 `CLK_WAKE_EN0/1` 값을 읽는다.
 - TIMER, watchdog 카운터, `CLKSOURCE=0`인 SysTick은 WATCHDOG `TICK`의 박자를 센다. 박자 주파수는 clk_ref ÷ `TICK.CYCLES`다.
   - `CYCLES`가 0이면 1 µs로 본다. 리셋 직후 값이다.
   - clk_ref가 ROSC(6.5 MHz)인 동안 `CYCLES`=12이면 박자는 약 541.7 kHz라 1 µs보다 느리다.

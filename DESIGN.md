@@ -25,3 +25,4 @@
 | [박자 생성기](docs/design/14-tick-generator.md)                 | `TickGenerator`의 `TICK` 레지스터, 박자 주파수, 박자 수 계산, 속도 변경 규칙, TIMER·watchdog·SysTick 연결, 가정.                     |
 | [클록 소스](docs/design/15-clock-sources.md)                    | `ClockSource` 인터페이스, XOSC·ROSC·PLL의 `running`·`frequency`, PLL 꺼짐·LOCK, ROSC DIV·RANDOMBIT, 주파수 카운터 FC0, 가정과 한계.  |
 | [DMA 전송 시퀀스](docs/design/16-dma-sequence.md)               | `DMASequence`의 상태 전이, 길이 0 완료, 완료 순서, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기 값, 가정, 알려진 한계. |
+| [클록 복구](docs/design/17-clock-resus.md)                      | `ClockResus`의 상태 전이와 윈도우, clk_sys 멈춤 판정, 강제 전환, CLOCKS 인터럽트, WAKE_EN·SLEEP_EN·ENABLED, 가정과 한계.             |
