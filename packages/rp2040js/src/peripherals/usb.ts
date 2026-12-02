@@ -7,6 +7,7 @@ import {
   USBDevice,
   USBTransferResult,
 } from '../usb/usb-device.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral } from './peripheral.js';
 
 const ENDPOINT_COUNT = 16;
@@ -75,10 +76,8 @@ const USB_PWR = 0x78;
 const USBPHY_DIRECT = 0x7c;
 const USBPHY_DIRECT_OVERRIDE = 0x80;
 const USBPHY_TRIM = 0x84;
+// INTE·INTF·INTS는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
 const INTR = 0x8c;
-const INTE = 0x90;
-const INTF = 0x94;
-const INTS = 0x98;
 
 // MAIN_CTRL bits
 const SIM_TIMING = 1 << 31;
@@ -206,9 +205,6 @@ export class RPUSBController extends BasePeripheral {
   // Common registers
   private addrEndp = 0;
   private mainCtrl = 0;
-  private intRaw = 0;
-  private intEnable = 0;
-  private intForce = 0;
   private sieStatus = 0;
   private buffStatus = 0;
 
@@ -251,9 +247,11 @@ export class RPUSBController extends BasePeripheral {
   writeDelayMicroseconds = 10; // Determined empirically
   hostTransactionDelayMicroseconds = 5; // Host transaction delay
 
-  get intStatus() {
-    return (this.intRaw & this.intEnable) | this.intForce;
-  }
+  /** INTR은 읽기 전용이다. 비트는 SIE_STATUS·BUFF_STATUS를 따라 켜지고 내려가거나 호스트 이벤트가 켠다. */
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    { irq: IRQ.USBCTRL, intr: INTR, bits: 0xfffff, clear: [] },
+  );
 
   /**
    * 컨트롤러 레지스터와 호스트 모드 상태를 리셋값으로 돌리고 예약한 엔드포인트·버스 알람을 취소한다.
@@ -269,9 +267,6 @@ export class RPUSBController extends BasePeripheral {
     this.hostTransactionAlarm.cancel();
     this.addrEndp = 0;
     this.mainCtrl = 0;
-    this.intRaw = 0;
-    this.intEnable = 0;
-    this.intForce = 0;
     this.sieStatus = 0;
     this.buffStatus = 0;
     this.sieCtrl = 0;
@@ -290,7 +285,7 @@ export class RPUSBController extends BasePeripheral {
     this.pendingSetupResponse = null;
     this.controlDataPid = 1;
     this.expectingStatusPhase = false;
-    this.checkInterrupts();
+    this.interrupts.reset();
   }
 
   constructor(rp2040: RP2040, name: string) {
@@ -355,9 +350,8 @@ export class RPUSBController extends BasePeripheral {
       case SIE_STATUS:
         // In host mode, reading SIE_STATUS acknowledges the connection event
         // Clear HOST_CONN_DIS interrupt once firmware reads the status
-        if (this.hostMode && this.intRaw & INTR_HOST_CONN_DIS) {
-          this.intRaw &= ~INTR_HOST_CONN_DIS;
-          this.checkInterrupts();
+        if (this.hostMode && this.interrupts.raw & INTR_HOST_CONN_DIS) {
+          this.interrupts.clear(INTR_HOST_CONN_DIS);
         }
         return this.sieStatus;
       case INT_EP_CTRL:
@@ -378,14 +372,6 @@ export class RPUSBController extends BasePeripheral {
         return this.epStatusStallNak;
       case USB_PWR:
         return this.usbPwr;
-      case INTR:
-        return this.intRaw;
-      case INTE:
-        return this.intEnable;
-      case INTF:
-        return this.intForce;
-      case INTS:
-        return this.intStatus;
     }
     return super.readUint32(offset);
   }
@@ -473,7 +459,7 @@ export class RPUSBController extends BasePeripheral {
         // 데이터시트 표 425(SIE_STATUS)·표 439(INTR): SPEED에 쓰면 HOST_CONN_DIS 인터럽트가 지워진다.
         // SPEED 값은 연결된 장치를 나타내므로 유지한다 (TinyUSB가 해제 후 다시 읽음).
         if (this.hostMode && this.rawWriteValue & (0x3 << 8)) {
-          this.intRaw &= ~INTR_HOST_CONN_DIS;
+          this.interrupts.clear(INTR_HOST_CONN_DIS);
         }
         if (this.rawWriteValue & SIE_BUS_RESET) {
           if (!this.hostMode) {
@@ -483,14 +469,6 @@ export class RPUSBController extends BasePeripheral {
           this.sieStatus |= (SIELineState.J << SIE_LINE_STATE_SHIFT) | SIE_CONNECTED;
         }
         this.sieStatusUpdated();
-        break;
-      case INTE:
-        this.intEnable = value & 0xfffff;
-        this.checkInterrupts();
-        break;
-      case INTF:
-        this.intForce = value & 0xfffff;
-        this.checkInterrupts();
         break;
 
       default:
@@ -591,11 +569,6 @@ export class RPUSBController extends BasePeripheral {
     this.indicateBufferReady(endpoint, true);
   }
 
-  private checkInterrupts() {
-    const { intStatus } = this;
-    this.rp2040.setInterrupt(IRQ.USBCTRL, !!intStatus);
-  }
-
   resetDevice() {
     this.resetAlarm.schedule(10_000_000); // USB reset takes ~10ms
   }
@@ -612,15 +585,13 @@ export class RPUSBController extends BasePeripheral {
   }
 
   private buffStatusUpdated() {
-    if (this.buffStatus) {
-      this.intRaw |= INTR_BUFF_STATUS;
-    } else {
-      this.intRaw &= ~INTR_BUFF_STATUS;
-    }
-    this.checkInterrupts();
+    this.interrupts.assign(INTR_BUFF_STATUS, this.buffStatus ? INTR_BUFF_STATUS : 0);
   }
 
   private sieStatusUpdated() {
+    // SIE_STATUS의 비트에 대응하는 INTR 비트를 모아 한 번에 맞춘다.
+    let mask = 0;
+    let value = 0;
     if (this.hostMode) {
       // Host mode interrupt mapping
       const intRegisterMap = [
@@ -633,10 +604,9 @@ export class RPUSBController extends BasePeripheral {
         [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
       ];
       for (const [sieBit, intRawBit] of intRegisterMap) {
+        mask |= intRawBit;
         if (this.sieStatus & sieBit) {
-          this.intRaw |= intRawBit;
-        } else {
-          this.intRaw &= ~intRawBit;
+          value |= intRawBit;
         }
       }
     } else {
@@ -656,14 +626,13 @@ export class RPUSBController extends BasePeripheral {
         [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
       ];
       for (const [sieBit, intRawBit] of intRegisterMap) {
+        mask |= intRawBit;
         if (this.sieStatus & sieBit) {
-          this.intRaw |= intRawBit;
-        } else {
-          this.intRaw &= ~intRawBit;
+          value |= intRawBit;
         }
       }
     }
-    this.checkInterrupts();
+    this.interrupts.assign(mask, value);
   }
 
   // ============ Host Mode Methods ============
@@ -686,8 +655,7 @@ export class RPUSBController extends BasePeripheral {
       this.connectedDevice = null;
       // Clear speed bits to indicate disconnection
       this.sieStatus &= ~(0x3 << 8); // Clear speed bits
-      this.intRaw |= INTR_HOST_CONN_DIS;
-      this.checkInterrupts();
+      this.interrupts.set(INTR_HOST_CONN_DIS);
     }
     this.connectedDevice = null;
   }
@@ -696,8 +664,7 @@ export class RPUSBController extends BasePeripheral {
     // Set full-speed device connected (value 2 in speed field, bits 9:8)
     this.sieStatus &= ~(0x3 << 8);
     this.sieStatus |= SIE_SPEED_FS_VALUE << 8;
-    this.intRaw |= INTR_HOST_CONN_DIS;
-    this.checkInterrupts();
+    this.interrupts.set(INTR_HOST_CONN_DIS);
     this.debug('USB device connected (full-speed)');
   }
 
@@ -738,8 +705,7 @@ export class RPUSBController extends BasePeripheral {
 
   private generateSOF(): void {
     this.sofFrameNumber = (this.sofFrameNumber + 1) & 0x7ff;
-    this.intRaw |= INTR_HOST_SOF;
-    this.checkInterrupts();
+    this.interrupts.set(INTR_HOST_SOF);
 
     // Poll interrupt endpoints
     this.pollInterruptEndpoints();

@@ -2,6 +2,7 @@ import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 // Generic registers
@@ -19,12 +20,8 @@ const INSTR_MEM0 = 0x48;
 const INSTR_MEM31 = 0x0c4;
 
 const INTR = 0x128; // Raw Interrupts
-const IRQ0_INTE = 0x12c; // Interrupt Enable for irq0
-const IRQ0_INTF = 0x130; // Interrupt Force for irq0
-const IRQ0_INTS = 0x134; // Interrupt status after masking & forcing for irq0
-const IRQ1_INTE = 0x138; // Interrupt Enable for irq1
-const IRQ1_INTF = 0x13c; // Interrupt Force for irq1
-const IRQ1_INTS = 0x140; // Interrupt status after masking & forcing for irq1
+const IRQ0_INTE = 0x12c; // Interrupt Enable for irq0 (IRQ0_INTF·IRQ0_INTS는 +4, +8)
+const IRQ1_INTE = 0x138; // Interrupt Enable for irq1 (IRQ1_INTF·IRQ1_INTS는 +4, +8)
 
 // State-machine specific registers
 const TXF0 = 0x010;
@@ -239,7 +236,7 @@ export class StateMachine {
     this.updateDMATx();
     this.updateDMARx();
     this.checkWait();
-    this.pio.checkInterrupts();
+    this.pio.interrupts.refresh();
   }
 
   writeFIFO(value: number) {
@@ -252,7 +249,7 @@ export class StateMachine {
     this.updateDMATx();
     this.checkWait();
     if (this.txFIFO.full) {
-      this.pio.checkInterrupts();
+      this.pio.interrupts.refresh();
     }
   }
 
@@ -266,7 +263,7 @@ export class StateMachine {
     this.updateDMARx();
     this.checkWait();
     if (this.rxFIFO.empty) {
-      this.pio.checkInterrupts();
+      this.pio.interrupts.refresh();
     }
     return result;
   }
@@ -565,7 +562,7 @@ export class StateMachine {
           if (!this.rxFIFO.full) {
             this.rxFIFO.push(this.inputShiftReg);
             this.updateDMARx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else {
             this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
             this.pio.fdebug |= this.pio.rxStall;
@@ -585,7 +582,7 @@ export class StateMachine {
           if (!this.txFIFO.empty) {
             this.outputShiftReg = this.txFIFO.pull();
             this.updateDMATx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else {
             this.pio.txStall |= FDEBUG_TXSTALL << this.index;
             this.pio.fdebug |= this.pio.txStall;
@@ -625,7 +622,7 @@ export class StateMachine {
           if (!this.txFIFO.empty) {
             this.outputShiftReg = this.txFIFO.pull();
             this.updateDMATx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else if (block) {
             this.pio.txStall |= FDEBUG_TXSTALL << this.index;
             this.pio.fdebug |= this.pio.txStall;
@@ -647,7 +644,7 @@ export class StateMachine {
           if (!this.rxFIFO.full) {
             this.rxFIFO.push(this.inputShiftReg);
             this.updateDMARx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else if (block) {
             this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
             this.pio.fdebug |= this.pio.rxStall;
@@ -785,7 +782,7 @@ export class StateMachine {
     this.outputShiftReg = this.txFIFO.pull();
     this.outputShiftCount = 0;
     this.updateDMATx();
-    this.pio.checkInterrupts();
+    this.pio.interrupts.refresh();
   }
 
   /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이라 TX FIFO 데이터를 기다린다 */
@@ -1060,7 +1057,7 @@ export class StateMachine {
           this.rxFIFO.push(this.waitIndex);
           this.waiting = false;
           this.updateDMARx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -1070,7 +1067,7 @@ export class StateMachine {
           this.outputShiftReg = this.txFIFO.pull();
           this.waiting = false;
           this.updateDMATx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -1085,7 +1082,7 @@ export class StateMachine {
           this.updatePC = false;
           this.waiting = false;
           this.updateDMATx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -1162,10 +1159,11 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   /** `baseNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
   private sysFreq = 0;
 
-  irq0IntEnable = 0;
-  irq0IntForce = 0;
-  irq1IntEnable = 0;
-  irq1IntForce = 0;
+  /**
+   * INTR은 FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)에서 계산하는 읽기 전용 값이다.
+   * IRQ0 그룹이 `firstIrq`, IRQ1 그룹이 `firstIrq + 1` 라인을 구동한다.
+   */
+  readonly interrupts: InterruptRegisters;
 
   /**
    * 명령 메모리, 상태 머신, IRQ 플래그, FDEBUG, 인터럽트 레지스터를 리셋값으로 돌리고 예약한 알람을 취소한다.
@@ -1186,15 +1184,11 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.pinDirections = 0;
     this.oldPinValues = 0;
     this.oldPinDirections = 0;
-    this.irq0IntEnable = 0;
-    this.irq0IntForce = 0;
-    this.irq1IntEnable = 0;
-    this.irq1IntForce = 0;
     this.baseNanos = this.rp2040.clock.nanos;
     this.syncedCycles = 0;
     this.alarmCycle = 0;
     this.sysFreq = this.rp2040.clocks.frequency('sys');
-    this.checkInterrupts();
+    this.interrupts.reset();
   }
 
   constructor(
@@ -1204,6 +1198,13 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     readonly index: number,
   ) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
+      bits: 0xfff,
+      intr: INTR,
+      groups: [standardGroup(firstIrq, IRQ0_INTE), standardGroup(firstIrq + 1, IRQ1_INTE)],
+      clear: [],
+      computed: () => this.fifoAndIrqFlags,
+    });
     this.sysFreq = rp2040.clocks.frequency('sys');
     rp2040.clocks.onChange('sys', (hz) => {
       // 바뀌기 전 주파수로 지금까지의 사이클을 반영한 뒤 새 주파수로 이어간다.
@@ -1216,7 +1217,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     });
   }
 
-  get intRaw() {
+  /** FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)로 만드는 INTR 값 */
+  private get fifoAndIrqFlags() {
     return (
       ((this.irq & 0xf) << 8) |
       (!this.machines[3].txFIFO.full ? 0x80 : 0) |
@@ -1228,14 +1230,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       (!this.machines[1].rxFIFO.empty ? 0x02 : 0) |
       (!this.machines[0].rxFIFO.empty ? 0x01 : 0)
     );
-  }
-
-  get irq0IntStatus() {
-    return (this.intRaw & this.irq0IntEnable) | this.irq0IntForce;
-  }
-
-  get irq1IntStatus() {
-    return (this.intRaw & this.irq1IntEnable) | this.irq1IntForce;
   }
 
   readUint32(offset: number) {
@@ -1301,20 +1295,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         return this.pinDirections;
       case DBG_CFGINFO:
         return 0x200404;
-      case INTR:
-        return this.intRaw;
-      case IRQ0_INTE:
-        return this.irq0IntEnable;
-      case IRQ0_INTF:
-        return this.irq0IntForce;
-      case IRQ0_INTS:
-        return this.irq0IntStatus;
-      case IRQ1_INTE:
-        return this.irq1IntEnable;
-      case IRQ1_INTF:
-        return this.irq1IntForce;
-      case IRQ1_INTS:
-        return this.irq1IntStatus;
     }
     return super.readUint32(offset);
   }
@@ -1388,22 +1368,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         this.irq |= value;
         this.irqUpdated();
         break;
-      case IRQ0_INTE:
-        this.irq0IntEnable = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ0_INTF:
-        this.irq0IntForce = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ1_INTE:
-        this.irq1IntEnable = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ1_INTF:
-        this.irq1IntForce = value & 0xfff;
-        this.checkInterrupts();
-        break;
       default:
         super.writeUint32(offset, value);
     }
@@ -1423,17 +1387,11 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.pinDirections = newValue;
   }
 
-  checkInterrupts() {
-    const { firstIrq } = this;
-    this.rp2040.setInterrupt(firstIrq, !!this.irq0IntStatus);
-    this.rp2040.setInterrupt(firstIrq + 1, !!this.irq1IntStatus);
-  }
-
   irqUpdated() {
     for (const machine of this.machines) {
       machine.checkWait();
     }
-    this.checkInterrupts();
+    this.interrupts.refresh();
   }
 
   checkChangedPins() {

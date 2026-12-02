@@ -1,6 +1,7 @@
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
+import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { atomicUpdate, BasePeripheral, Peripheral } from './peripheral.js';
 
 export enum DREQChannel {
@@ -79,11 +80,9 @@ const CHANNEL_REGISTERS_MASK = 0x83f;
 
 // General DMA registers
 const INTR = 0x400; // Interrupt Status (raw)
-const INTE0 = 0x404; // Interrupt Enables for IRQ 0
-const INTF0 = 0x408; // Force Interrupts
+const INTE0 = 0x404; // Interrupt Enables for IRQ 0 (INTF0·INTS0은 +4, +8)
 const INTS0 = 0x40c; // Interrupt Status for IRQ 0
-const INTE1 = 0x414; // Interrupt Enables for IRQ 1
-const INTF1 = 0x418; // Force Interrupts for IRQ 1
+const INTE1 = 0x414; // Interrupt Enables for IRQ 1 (INTF1·INTS1은 +4, +8)
 const INTS1 = 0x41c; // Interrupt Status (masked) for IRQ 1
 const TIMER0 = 0x420; // Pacing (X/Y) Fractional Timer
 const TIMER1 = 0x424; // Pacing (X/Y) Fractional Timer
@@ -288,8 +287,7 @@ export class RPDMAChannel {
     } else {
       this.ctrl &= ~BUSY;
       if (!(this.ctrl & IRQ_QUIET)) {
-        this.dma.intRaw |= 1 << this.index;
-        this.dma.checkInterrupts();
+        this.dma.interrupts.set(1 << this.index);
       }
       if (this.chainTo !== this.index) {
         this.dma.channels[this.chainTo]?.start();
@@ -420,8 +418,7 @@ export class RPDMAChannel {
         this.start();
       } else if (this.ctrl & IRQ_QUIET) {
         // Null trigger interrupts
-        this.dma.intRaw |= 1 << this.index;
-        this.dma.checkInterrupts();
+        this.dma.interrupts.set(1 << this.index);
       }
     }
   }
@@ -455,11 +452,19 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     new RPDMAChannel(this, this.rp2040, 11),
   ];
 
-  intRaw = 0;
-  private intEnable0 = 0;
-  private intForce0 = 0;
-  private intEnable1 = 0;
-  private intForce1 = 0;
+  /**
+   * 채널 12개의 완료 인터럽트가 비트 0~11이다. raw를 두 그룹(IRQ0, IRQ1)이 공유한다.
+   * INTR과 INTS0·INTS1에 쓰면 쓴 값의 1인 비트를 지운다.
+   */
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    {
+      bits: 0xffff,
+      intr: INTR,
+      groups: [standardGroup(IRQ.DMA_IRQ0, INTE0), standardGroup(IRQ.DMA_IRQ1, INTE1)],
+      clear: [INTR, INTS0, INTS1],
+    },
+  );
   private timer0 = 0;
   private timer1 = 0;
   private timer2 = 0;
@@ -475,26 +480,13 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     for (const channel of this.channels) {
       channel.reset();
     }
-    this.intRaw = 0;
-    this.intEnable0 = 0;
-    this.intForce0 = 0;
-    this.intEnable1 = 0;
-    this.intForce1 = 0;
     this.timer0 = 0;
     this.timer1 = 0;
     this.timer2 = 0;
     this.timer3 = 0;
     this.sniffCtrl = 0;
     this.sniffData = 0;
-    this.checkInterrupts();
-  }
-
-  get intStatus0() {
-    return (this.intRaw & this.intEnable0) | this.intForce0;
-  }
-
-  get intStatus1() {
-    return (this.intRaw & this.intEnable1) | this.intForce1;
+    this.interrupts.reset();
   }
 
   readUint32(offset: number) {
@@ -511,20 +503,6 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         return this.timer2;
       case TIMER3:
         return this.timer3;
-      case INTR:
-        return this.intRaw;
-      case INTE0:
-        return this.intEnable0;
-      case INTF0:
-        return this.intForce0;
-      case INTS0:
-        return this.intStatus0;
-      case INTE1:
-        return this.intEnable1;
-      case INTF1:
-        return this.intForce1;
-      case INTS1:
-        return this.intStatus1;
       case SNIFF_CTRL:
         return this.sniffCtrl;
       case SNIFF_DATA: {
@@ -574,28 +552,6 @@ export class RPDMA extends BasePeripheral implements Peripheral {
         return;
       case TIMER3:
         this.timer3 = value;
-        return;
-      case INTR:
-      case INTS0:
-      case INTS1:
-        this.intRaw &= ~this.rawWriteValue;
-        this.checkInterrupts();
-        return;
-      case INTE0:
-        this.intEnable0 = value & 0xffff;
-        this.checkInterrupts();
-        return;
-      case INTF0:
-        this.intForce0 = value & 0xffff;
-        this.checkInterrupts();
-        return;
-      case INTE1:
-        this.intEnable1 = value & 0xffff;
-        this.checkInterrupts();
-        return;
-      case INTF1:
-        this.intForce1 = value & 0xffff;
-        this.checkInterrupts();
         return;
       case SNIFF_CTRL:
         this.sniffCtrl = value & SNIFF_CTRL_MASK;
@@ -716,10 +672,5 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     }
     const cycles = Math.max(divisor / dividend, 1);
     return (cycles * 1e6) / this.rp2040.clocks.frequency('sys');
-  }
-
-  checkInterrupts() {
-    this.rp2040.setInterrupt(IRQ.DMA_IRQ0, !!this.intStatus0);
-    this.rp2040.setInterrupt(IRQ.DMA_IRQ1, !!this.intStatus1);
   }
 }

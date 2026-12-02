@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../../test-utils/test-driver.js';
 import { SimulationClock } from '../clock/simulation-clock.js';
+import { IRQ as IRQ_NUMBER } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Simulator } from '../simulator.js';
 import {
@@ -1946,5 +1947,80 @@ describe('PIO', () => {
       pio.step();
       expect(sm.y).toBe(1);
     });
+  });
+});
+
+// INTR은 FIFO 수준과 irq 플래그에서 계산한다. IRQ0 그룹과 IRQ1 그룹이 서로 다른 라인을 구동한다.
+describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
+  const PIO0_BASE = 0x50200000;
+  const PIO_INTR = PIO0_BASE + 0x128;
+  const PIO_IRQ_FLAGS = PIO0_BASE + 0x30;
+  const PIO_IRQ_FORCE = PIO0_BASE + 0x34;
+  const IRQ0_INTF = PIO0_BASE + 0x130;
+  const IRQ0_INTS = PIO0_BASE + 0x134;
+  const IRQ1_INTE = PIO0_BASE + 0x138;
+  const IRQ1_INTF = PIO0_BASE + 0x13c;
+  const IRQ1_INTS = PIO0_BASE + 0x140;
+  const ATOMIC_XOR = 0x1000;
+  const ATOMIC_SET = 0x2000;
+  const ATOMIC_CLEAR = 0x3000;
+  const SM_IRQ0_FLAG = 1 << 8;
+  const pending = (rp2040: RP2040, irq: number) => !!(rp2040.core.nvic.pending & (1 << irq));
+
+  it('irq 플래그는 INTR 비트 8~11에 나오고 IRQ 레지스터에 쓰면 지워진다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(PIO_IRQ_FORCE, 0x1);
+    expect(rp2040.readUint32(PIO_INTR) & 0xf00).toBe(SM_IRQ0_FLAG);
+    rp2040.writeUint32(PIO_IRQ_FLAGS | ATOMIC_XOR, 0x2);
+    expect(rp2040.readUint32(PIO_INTR) & 0xf00).toBe(SM_IRQ0_FLAG);
+    rp2040.writeUint32(PIO_IRQ_FLAGS, 0x1);
+    expect(rp2040.readUint32(PIO_INTR) & 0xf00).toBe(0);
+  });
+
+  it('IRQ1_INTE는 IRQ1 라인만, IRQ0_INTF는 IRQ0 라인만 올린다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(PIO_IRQ_FORCE, 0x1);
+    rp2040.writeUint32(IRQ1_INTE, SM_IRQ0_FLAG);
+    expect(rp2040.readUint32(IRQ1_INTS)).toBe(SM_IRQ0_FLAG);
+    expect(rp2040.readUint32(IRQ0_INTS)).toBe(0);
+    expect(pending(rp2040, IRQ_NUMBER.PIO0_IRQ1)).toBe(true);
+    expect(pending(rp2040, IRQ_NUMBER.PIO0_IRQ0)).toBe(false);
+    rp2040.writeUint32(IRQ0_INTF, 0x1);
+    expect(rp2040.readUint32(IRQ0_INTS)).toBe(0x1);
+    expect(pending(rp2040, IRQ_NUMBER.PIO0_IRQ0)).toBe(true);
+  });
+
+  it('INTF의 XOR·SET·CLR 별칭은 현재 값에 적용되고 12비트로 잘린다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    for (const reg of [IRQ0_INTF, IRQ1_INTF]) {
+      rp2040.writeUint32(reg, 0xffff000f);
+      expect(rp2040.readUint32(reg)).toBe(0x00f);
+      rp2040.writeUint32(reg | ATOMIC_CLEAR, 0x3);
+      rp2040.writeUint32(reg | ATOMIC_SET, 0x30);
+      rp2040.writeUint32(reg | ATOMIC_XOR, 0xc);
+      expect(rp2040.readUint32(reg)).toBe(0x30);
+    }
+  });
+
+  it('INTR 쓰기는 값을 바꾸지 않고 리셋하면 INTE·INTF가 0이 되며 라인이 내려간다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    let level = false;
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ_NUMBER.PIO0_IRQ1) {
+        level = value;
+      }
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(PIO_IRQ_FORCE, 0x1);
+    rp2040.writeUint32(PIO_INTR, 0xfff);
+    expect(rp2040.readUint32(PIO_INTR) & 0xf00).toBe(SM_IRQ0_FLAG);
+    rp2040.writeUint32(IRQ1_INTF, 0x1);
+    rp2040.writeUint32(IRQ1_INTE, SM_IRQ0_FLAG);
+    expect(rp2040.readUint32(IRQ1_INTE)).toBe(SM_IRQ0_FLAG);
+    expect(level).toBe(true);
+    rp2040.pio[0].reset();
+    expect(level).toBe(false);
+    expect([IRQ1_INTF, IRQ1_INTE].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0]);
   });
 });

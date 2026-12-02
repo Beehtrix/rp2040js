@@ -1,6 +1,7 @@
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const UARTDR = 0x0;
@@ -16,6 +17,7 @@ const UARTIMSC = 0x38;
 const UARTIRIS = 0x3c;
 const UARTIMIS = 0x40;
 const UARTICR = 0x44;
+const UART_INT_MASK = 0x7ff;
 const UARTDMACR = 0x48;
 const UARTPERIPHID0 = 0xfe0;
 const UARTPERIPHID1 = 0xfe4;
@@ -82,8 +84,11 @@ export class RPUART extends BasePeripheral implements Peripheral {
   private dmaControlRegister = 0;
   private rxFIFO = new FIFO(FIFO_DEPTH);
   private txFIFO = new FIFO(FIFO_DEPTH);
-  private interruptMask = 0;
-  private interruptStatus = 0;
+  /**
+   * UARTRIS가 raw, UARTIMSC가 enable, UARTMIS가 status다. force가 없다.
+   * UARTICR에 쓰면 raw를 지운다.
+   */
+  readonly interrupts: InterruptRegisters;
   /**
    * 마지막으로 확인한 TX FIFO가 인터럽트 기준 이하였으면 true.
    * TXINTR는 이 값이 false에서 true로 바뀔 때만 켜진다.
@@ -111,6 +116,15 @@ export class RPUART extends BasePeripheral implements Peripheral {
     readonly dreq: IUARTDMAChannels,
   ) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters(
+      (line, level) => this.rp2040.setInterrupt(line, level),
+      {
+        bits: UART_INT_MASK,
+        intr: UARTIRIS,
+        groups: [{ irq, enable: UARTIMSC, status: UARTIMIS }],
+        clear: [UARTICR],
+      },
+    );
     // FEN=0이 리셋 상태이므로 FIFO는 1칸이다.
     this.rxFIFO.capacity = 1;
     this.txFIFO.capacity = 1;
@@ -128,8 +142,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.ctrlRegister = RXE | TXE;
     this.lineCtrlRegister = 0;
     this.dmaControlRegister = 0;
-    this.interruptMask = 0;
-    this.interruptStatus = 0;
     this.fifoLevelSelect = IFLS_RESET;
     this.intDivisor = 0;
     this.fracDivisor = 0;
@@ -139,7 +151,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.txFIFO.capacity = 1;
     // 데이터시트 표 457: TXRIS 리셋값은 0이다. 빈 FIFO는 기준 이하이므로 다음 쓰기 전까지 TXINTR가 꺼져 있다.
     this.txLevelMet = true;
-    this.checkInterrupts();
+    this.interrupts.reset();
     this.updateDMARequests();
   }
 
@@ -221,10 +233,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     }
     this.rxFIFO.capacity = depth;
     this.txFIFO.capacity = depth;
-    if (this.rxFIFO.empty) {
-      this.interruptStatus &= ~UARTRXINTR;
-    }
-    this.updateTxInterrupt();
+    this.updateTxInterrupt(this.rxFIFO.empty ? UARTRXINTR : 0);
     this.updateDMARequests();
   }
 
@@ -278,17 +287,15 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * 기준은 FIFO를 켜면 UARTIFLS.TXIFLSEL이 정하고, 끄면 holding register가 비었을 때다.
    * 데이터시트 §4.2.6.3 Note: 리셋 뒤 데이터를 쓰기 전에는 켜지지 않는다.
    */
-  private updateTxInterrupt() {
+  private updateTxInterrupt(alsoClear = 0) {
     const txLevelSelect = Math.min(this.fifoLevelSelect & TXIFLSEL_MASK, 4);
     const level = this.fifosEnabled ? TX_INTERRUPT_LEVELS[txLevelSelect] : 0;
     const met = this.txFIFO.itemCount <= level;
-    if (!met) {
-      this.interruptStatus &= ~UARTTXINTR;
-    } else if (!this.txLevelMet) {
-      this.interruptStatus |= UARTTXINTR;
-    }
+    // 기준을 넘으면 TXINTR를 끄고, 기준 아래로 새로 내려오면 켠다. 그대로면 건드리지 않는다.
+    // `alsoClear` 비트를 같이 지워 어느 경우든 IRQ 라인은 한 번만 보낸다.
+    const touchTx = !met || !this.txLevelMet;
+    this.interrupts.assign(alsoClear | (touchTx ? UARTTXINTR : 0), met && touchTx ? UARTTXINTR : 0);
     this.txLevelMet = met;
-    this.checkInterrupts();
   }
 
   get flags() {
@@ -300,10 +307,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
       (this.rxFIFO.empty ? RXFE : 0) |
       (busy ? BUSY : 0)
     );
-  }
-
-  checkInterrupts() {
-    this.rp2040.setInterrupt(this.irq, !!(this.interruptStatus & this.interruptMask));
   }
 
   /**
@@ -318,15 +321,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
     if (this.rxFIFO.full) {
       this.rsrOverrun = true;
       this.dataOverrun = true;
-      this.interruptStatus |= UARTOEINTR;
-      this.checkInterrupts();
+      this.interrupts.set(UARTOEINTR);
       return;
     }
     this.rxFIFO.push((value & 0xff) | (this.dataOverrun ? DR_OE : 0));
     this.dataOverrun = false;
     // TODO check if the FIFO has reached the threshold level
-    this.interruptStatus |= UARTRXINTR;
-    this.checkInterrupts();
+    this.interrupts.set(UARTRXINTR);
     this.updateDMARequests();
   }
 
@@ -334,12 +335,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     switch (offset) {
       case UARTDR: {
         const value = this.rxFIFO.pull();
-        if (!this.rxFIFO.empty) {
-          this.interruptStatus |= UARTRXINTR;
-        } else {
-          this.interruptStatus &= ~UARTRXINTR;
-        }
-        this.checkInterrupts();
+        this.interrupts.assign(UARTRXINTR, this.rxFIFO.empty ? 0 : UARTRXINTR);
         this.updateDMARequests();
         return value;
       }
@@ -359,12 +355,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
         return this.fifoLevelSelect;
       case UARTDMACR:
         return this.dmaControlRegister;
-      case UARTIMSC:
-        return this.interruptMask;
-      case UARTIRIS:
-        return this.interruptStatus;
-      case UARTIMIS:
-        return this.interruptStatus & this.interruptMask;
       case UARTPERIPHID0:
         return 0x11;
       case UARTPERIPHID1:
@@ -432,16 +422,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
       case UARTDMACR:
         this.dmaControlRegister = value & DMACR_MASK;
         this.updateDMARequests();
-        break;
-
-      case UARTIMSC:
-        this.interruptMask = value & 0x7ff;
-        this.checkInterrupts();
-        break;
-
-      case UARTICR:
-        this.interruptStatus &= ~this.rawWriteValue;
-        this.checkInterrupts();
         break;
 
       default:

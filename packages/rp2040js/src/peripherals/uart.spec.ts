@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
 import { RPUART } from './uart.js';
@@ -553,5 +554,79 @@ describe('UART', () => {
         expect(sent).toEqual([]);
       });
     });
+  });
+});
+
+// UARTRIS가 raw, UARTIMSC가 enable, UARTIMIS가 status다. UARTICR에 쓰면 raw를 지운다. force는 없다.
+describe('RPUART: 인터럽트 레지스터와 IRQ 라인', () => {
+  const UARTIMSC = 0x38;
+  const UARTRIS = 0x3c;
+  const UARTIMIS = 0x40;
+  const UARTICR = 0x44;
+  const RXINTR = 1 << 4;
+  const ATOMIC_XOR = 0x1000;
+  const ATOMIC_SET = 0x2000;
+  const ATOMIC_CLEAR = 0x3000;
+  const pending = (rp2040: RP2040) => !!(rp2040.core.nvic.pending & (1 << IRQ.UART0));
+
+  // 문자 하나를 받아 RXINTR가 켜진 UART0을 만든다.
+  function receivedByte() {
+    const rp2040 = new RP2040(new MockClock());
+    const uart = rp2040.uart[0];
+    uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
+    uart.feedByte(0x41);
+    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
+    return { rp2040, uart };
+  }
+
+  it('UARTIMSC로 연 비트는 UARTIMIS에 나오고 IRQ_UART0을 pending으로 만든다', () => {
+    const { rp2040, uart } = receivedByte();
+    expect(uart.readUint32(UARTIMIS)).toBe(0);
+    expect(pending(rp2040)).toBe(false);
+    uart.writeUint32(UARTIMSC, RXINTR);
+    expect(uart.readUint32(UARTIMIS)).toBe(RXINTR);
+    expect(pending(rp2040)).toBe(true);
+  });
+
+  it('UARTIMSC는 11비트만 저장하고 XOR·SET·CLR 별칭은 현재 값에 적용된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const uart = rp2040.uart[0];
+    uart.writeUint32(UARTIMSC, 0xffff);
+    expect(uart.readUint32(UARTIMSC)).toBe(0x7ff);
+    uart.writeUint32(UARTIMSC, 0x0f);
+    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_CLEAR, 0x03);
+    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_SET, 0x30);
+    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_XOR, 0x0c);
+    expect(uart.readUint32(UARTIMSC)).toBe(0x30);
+  });
+
+  it('UARTICR는 쓴 값의 1인 비트만 지우고 별칭에서도 같다', () => {
+    const { rp2040, uart } = receivedByte();
+    rp2040.writeUint32(0x40034000 + UARTICR + ATOMIC_XOR, 1 << 3);
+    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
+    rp2040.writeUint32(0x40034000 + UARTICR + ATOMIC_XOR, RXINTR);
+    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(0);
+  });
+
+  it('UARTRIS·UARTIMIS 쓰기는 값을 바꾸지 않고 리셋하면 UARTIMSC가 0이 되며 라인이 내려간다', () => {
+    const { rp2040, uart } = receivedByte();
+    let level = false;
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ.UART0) {
+        level = value;
+      }
+      setInterrupt(irq, value);
+    };
+    uart.writeUint32(UARTIMSC, RXINTR);
+    expect(level).toBe(true);
+    uart.writeUint32(UARTRIS, 0xffffffff);
+    uart.writeUint32(UARTIMIS, 0xffffffff);
+    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
+    expect(uart.readUint32(UARTIMIS) & RXINTR).toBe(RXINTR);
+    expect(level).toBe(true);
+    uart.reset();
+    expect(level).toBe(false);
+    expect([UARTIMSC, UARTRIS].map((reg) => uart.readUint32(reg))).toEqual([0, 0]);
   });
 });

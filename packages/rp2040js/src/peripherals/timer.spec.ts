@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 
 const TIMEHW = 0x40054000;
@@ -236,5 +237,42 @@ describe('RPTimer', () => {
       advanceMicros(10);
       expect(rp2040.readUint32(TIMERAWL)).toEqual(50);
     });
+  });
+});
+
+// 알람 i는 INTR 비트 i이고 IRQ 번호 TIMER_i 라인을 따로 구동한다.
+describe('RPTimer: 알람별 IRQ 라인', () => {
+  const ATOMIC_XOR = 0x1000;
+  const pendingMask = (rp2040: RP2040) => rp2040.core.nvic.pending;
+  const alarms = [ALARM0, ALARM1, ALARM2, ALARM3];
+  const irqs = [IRQ.TIMER_0, IRQ.TIMER_1, IRQ.TIMER_2, IRQ.TIMER_3];
+
+  it('알람 0~3은 각자 자기 IRQ 라인만 pending으로 만든다', () => {
+    alarms.forEach((alarm, i) => {
+      const { rp2040, advanceMicros } = createTimerTest();
+      rp2040.writeUint32(INTE, 0xf);
+      rp2040.writeUint32(alarm, 100);
+      advanceMicros(200);
+      expect(rp2040.readUint32(INTR)).toBe(1 << i);
+      expect(pendingMask(rp2040)).toBe(1 << irqs[i]);
+    });
+  });
+
+  it('INTE·INTF는 4비트로 잘리고 XOR 별칭은 현재 값에 적용된다', () => {
+    const { rp2040 } = createTimerTest();
+    for (const reg of [INTE, INTF]) {
+      rp2040.writeUint32(reg, 0xffff_ffff);
+      expect(rp2040.readUint32(reg)).toBe(0xf);
+      rp2040.writeUint32(reg | ATOMIC_XOR, 0x5);
+      expect(rp2040.readUint32(reg)).toBe(0xa);
+    }
+  });
+
+  it('리셋하면 INTE·INTF가 0이 된다', () => {
+    const { rp2040 } = createTimerTest();
+    rp2040.writeUint32(INTE, 0x3);
+    rp2040.writeUint32(INTF, 0x4);
+    rp2040.reset();
+    expect([INTE, INTF, INTS].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
   });
 });

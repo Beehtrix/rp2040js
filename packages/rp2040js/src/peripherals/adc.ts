@@ -2,6 +2,7 @@ import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const CS = 0x00; // ADC Control and Status
@@ -9,10 +10,7 @@ const RESULT = 0x04; // Result of most recent ADC conversion
 const FCS = 0x08; // FIFO control and status
 const FIFO_REG = 0x0c; // Conversion result FIFO
 const DIV = 0x10; // Clock divider.0x14 INTR Raw Interrupts
-const INTR = 0x14; // Raw Interrupts
-const INTE = 0x18; // Interrupt Enable
-const INTF = 0x1c; // Interrupt Force
-const INTS = 0x20; // Interrupt status after masking & forcing
+const INTR = 0x14; // Raw Interrupts. INTE·INTF·INTS는 InterruptRegisters가 표준 배치로 맡는다.
 
 // CS bits
 const CS_RROBIN_MASK = 0x1f;
@@ -113,8 +111,6 @@ export class RPADC extends BasePeripheral implements Peripheral {
   cs = 0;
   fcs = 0;
   clockDiv = 0;
-  intEnable = 0;
-  intForce = 0;
   result = 0;
 
   // Status
@@ -147,14 +143,20 @@ export class RPADC extends BasePeripheral implements Peripheral {
     );
   }
 
-  get intRaw() {
-    const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;
-    return this.fifo.itemCount >= thres ? FIFO_INT : 0;
-  }
-
-  get intStatus() {
-    return (this.intRaw & this.intEnable) | this.intForce;
-  }
+  /** FIFO 수준이 THRESH 이상이면 FIFO 인터럽트 비트가 켜진다. raw는 FIFO 수준을 따라가는 계산 값이다. */
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    {
+      irq: IRQ.ADC_FIFO,
+      intr: INTR,
+      bits: FIFO_INT,
+      clear: [],
+      computed: () => {
+        const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;
+        return this.fifo.itemCount >= thres ? FIFO_INT : 0;
+      },
+    },
+  );
 
   /**
    * 다중 변환이 동작하는 조건이다. EN과 START_MANY가 모두 켜져 있어야 한다.
@@ -186,10 +188,6 @@ export class RPADC extends BasePeripheral implements Peripheral {
     });
   }
 
-  checkInterrupts() {
-    this.rp2040.setInterrupt(IRQ.ADC_FIFO, !!this.intStatus);
-  }
-
   startADCRead() {
     this.busy = true;
     this.inOnADCRead = true;
@@ -212,15 +210,13 @@ export class RPADC extends BasePeripheral implements Peripheral {
     this.cs = 0;
     this.fcs = 0;
     this.clockDiv = 0;
-    this.intEnable = 0;
-    this.intForce = 0;
     this.result = 0;
     this.busy = false;
     this.err = false;
     this.currentChannel = 0;
     this.inOnADCRead = false;
     this.rp2040.dreq.set(this.dreq, false);
-    this.checkInterrupts();
+    this.interrupts.reset();
   }
 
   /** 데이터시트 §4.9.6 FCS: DREQ_EN이 켜져 있고 FIFO 수준이 THRESH 이상이면 DMA 요청을 낸다. */
@@ -252,7 +248,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
         }
         this.fifo.push(value);
         this.updateDMA();
-        this.checkInterrupts();
+        this.interrupts.refresh();
       }
     }
 
@@ -311,18 +307,12 @@ export class RPADC extends BasePeripheral implements Peripheral {
         } else {
           const value = this.fifo.pull();
           this.updateDMA();
+          // 데이터시트 §4.9.2.6: FIFO를 THRESH보다 낮게 비우면 인터럽트가 지워진다
+          this.interrupts.refresh();
           return value;
         }
       case DIV:
         return this.clockDiv;
-      case INTR:
-        return this.intRaw;
-      case INTE:
-        return this.intEnable;
-      case INTF:
-        return this.intForce;
-      case INTS:
-        return this.intStatus;
     }
     return super.readUint32(offset);
   }
@@ -358,18 +348,10 @@ export class RPADC extends BasePeripheral implements Peripheral {
         this.fcs &= ~(this.rawWriteValue & (FCS_OVER | FCS_UNDER));
         this.fcs = (this.fcs & ~FCS_WRITE_MASK) | (value & FCS_WRITE_MASK);
         this.updateDMA();
-        this.checkInterrupts();
+        this.interrupts.refresh();
         break;
       case DIV:
         this.clockDiv = value;
-        break;
-      case INTE:
-        this.intEnable = value & FIFO_INT;
-        this.checkInterrupts();
-        break;
-      case INTF:
-        this.intForce = value & FIFO_INT;
-        this.checkInterrupts();
         break;
       default:
         super.writeUint32(offset, value);

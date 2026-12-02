@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { GPIOPinState } from '../gpio-pin.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 
 const PWM_BASE = 0x40050000;
@@ -13,6 +14,9 @@ const CH1_CSR = PWM_BASE + 0x14;
 const CH1_TOP = PWM_BASE + 0x24;
 const PWM_EN = PWM_BASE + 0xa0;
 const PWM_INTR = PWM_BASE + 0xa4;
+const PWM_INTE = PWM_BASE + 0xa8;
+const PWM_INTF = PWM_BASE + 0xac;
+const PWM_INTS = PWM_BASE + 0xb0;
 
 const ATOMIC_XOR = 0x1000;
 const ATOMIC_SET = 0x2000;
@@ -790,5 +794,80 @@ describe('RPPWM', () => {
       clock.tick(100);
       expect(copied(rp2040)).toBe(2);
     });
+  });
+});
+
+// INTE·INTF·INTS와 IRQ 라인은 InterruptRegisters가 맡는다. 칩 주소로 같은 계약을 확인한다.
+describe('RPPWM: 인터럽트 레지스터와 IRQ 라인', () => {
+  const wrapPending = (rp2040: RP2040) => !!(rp2040.core.nvic.pending & (1 << IRQ.PWM_WRAP));
+
+  // 채널 0이 한 번 wrap한 상태를 만든다. TOP 9이면 10사이클(125 MHz에서 80 ns)마다 wrap한다.
+  function wrapOnce() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(CH0_TOP, 9);
+    rp2040.writeUint32(CH0_CSR, CSR_EN);
+    clock.tick(85);
+    expect(rp2040.readUint32(PWM_INTR)).toBe(1);
+    return rp2040;
+  }
+
+  it('INTE로 연 채널의 wrap은 INTS에 나오고 IRQ_PWM_WRAP을 pending으로 만든다', () => {
+    const rp2040 = wrapOnce();
+    expect(rp2040.readUint32(PWM_INTS)).toBe(0);
+    expect(wrapPending(rp2040)).toBe(false);
+    rp2040.writeUint32(PWM_INTE, 1);
+    expect(rp2040.readUint32(PWM_INTE)).toBe(1);
+    expect(rp2040.readUint32(PWM_INTS)).toBe(1);
+    expect(wrapPending(rp2040)).toBe(true);
+  });
+
+  it('INTF는 INTS에 섞이고 INTR에는 섞이지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(PWM_INTF, 0x80);
+    expect(rp2040.readUint32(PWM_INTR)).toBe(0);
+    expect(rp2040.readUint32(PWM_INTS)).toBe(0x80);
+    expect(wrapPending(rp2040)).toBe(true);
+  });
+
+  it('INTE·INTF의 XOR·SET·CLR 별칭은 현재 값에 적용된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    for (const reg of [PWM_INTE, PWM_INTF]) {
+      rp2040.writeUint32(reg, 0x0f);
+      rp2040.writeUint32(reg | ATOMIC_CLEAR, 0x03);
+      expect(rp2040.readUint32(reg)).toBe(0x0c);
+      rp2040.writeUint32(reg | ATOMIC_SET, 0x30);
+      expect(rp2040.readUint32(reg)).toBe(0x3c);
+      rp2040.writeUint32(reg | ATOMIC_XOR, 0x0c);
+      expect(rp2040.readUint32(reg)).toBe(0x30);
+    }
+  });
+
+  it('INTR에 쓴 1인 비트만 지우고 INTS 쓰기는 값을 바꾸지 않는다', () => {
+    const rp2040 = wrapOnce();
+    rp2040.writeUint32(PWM_INTS, 1);
+    expect(rp2040.readUint32(PWM_INTR)).toBe(1);
+    rp2040.writeUint32(PWM_INTR | ATOMIC_XOR, 0x02);
+    expect(rp2040.readUint32(PWM_INTR)).toBe(1);
+    rp2040.writeUint32(PWM_INTR | ATOMIC_XOR, 0x01);
+    expect(rp2040.readUint32(PWM_INTR)).toBe(0);
+  });
+
+  it('리셋하면 INTR·INTE·INTF가 0이 되고 IRQ 라인이 내려간다', () => {
+    const rp2040 = wrapOnce();
+    let level = false;
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ.PWM_WRAP) {
+        level = value;
+      }
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(PWM_INTE, 1);
+    rp2040.writeUint32(PWM_INTF, 2);
+    expect(level).toBe(true);
+    rp2040.pwm.reset();
+    expect(level).toBe(false);
+    expect([PWM_INTR, PWM_INTE, PWM_INTF].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
   });
 });

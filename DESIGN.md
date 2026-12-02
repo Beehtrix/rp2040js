@@ -2,20 +2,21 @@
 
 현재 저장소에 있는 설계 근거 문서의 목록이다. 작성 규칙은 `docs/agents/writing-styles.md`의 "문서" 절을 따른다.
 
-| 문서                                                     | 내용                                                                                                    |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| [ADR-0001](docs/adr/0001-library-and-demo-workspaces.md) | 라이브러리와 데모의 워크스페이스 분리. 데모가 패키지 진입점으로 빌드 산출물을 소비한다.                 |
-| [ADR-0002](docs/adr/0002-scoped-package-name.md)         | npm 패키지 이름 `@cp949/rp2040js`와 게시 설정.                                                          |
-| [ADR-0003](docs/adr/0003-dual-core-execution.md)         | 두 번째 코어, bootrom 기반 core1 기동, 명령 단위 교대 실행.                                             |
-| [하드웨어 정확도 검토](docs/rp2040-hardware-audit.md)    | 데이터시트와 대조한 레지스터·메모리·타이밍 차이, 수정 결과, 미검증 범위.                                |
-| [외부 펌웨어 호환성](docs/firmware-compatibility.md)     | 배포 UF2를 실행한 결과, 실패 원인, 시도하지 않은 후보와 이유.                                           |
-| [클록 트리](docs/design/01-clock-tree.md)                | `RPClocks`의 기본값, 0 Hz 규칙, 재계산 시점, 알림 순서, 구독 계약.                                      |
-| [버스](docs/design/02-bus.md)                            | `RPBus`의 주소 창 표, 창별 8·16비트 정책, 빠른 경로 순서, 정렬 처리, 데이터시트와 다르게 둔 동작.       |
-| [SSI와 flash 쓰기](docs/design/03-ssi-flash.md)          | SS 레벨 결정 규칙, CS가 올라가는 시점의 가정, flash 명령 확정 시점, bootrom을 건너뛸 때 필요한 설정.    |
-| [PIO 타이밍](docs/design/04-pio-timing.md)               | PIO 분주기와 가상 시계 알람, 명령 사이클 규칙(delay·stall·EXEC), 가정.                                  |
-| [HardFault와 lockup](docs/design/05-hardfault.md)        | HardFault 진입 조건, 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, 가정.                  |
-| [멀티코어](docs/design/06-multicore.md)                  | 코어별·공유 상태, 현재 코어 규칙, 실행 순서, SIO FIFO, SEV, 인터럽트 배선, PSM core1 리셋, 검증.        |
-| [DREQ](docs/design/07-dreq.md)                           | `DREQLines`의 레벨 갱신·깨우기 계약, 펄스, 주변장치별 요청 조건, 리셋 소유권, 가정.                     |
-| [리셋 순서표](docs/design/08-reset-sequence.md)          | 칩 리셋과 블록 리셋이 함께 쓰는 표, 비트 이름, pad·IO 짝지우기, 후처리, 오류 처리.                      |
-| [NVIC](docs/design/09-nvic.md)                           | `Nvic`의 예외 선택 순서, 코어와 주고받는 `take`·`activate`·`deactivate`, pending 래치, NMI, 리셋.       |
-| [디버그 제어](docs/design/10-debug.md)                   | `DebugPort`·`DebugControl`의 코어 멈춤, 단계 실행 반환값, BKPT 알림 붙이기·떼기, 코어 관점 메모리 접근. |
+| 문서                                                            | 내용                                                                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [ADR-0001](docs/adr/0001-library-and-demo-workspaces.md)        | 라이브러리와 데모의 워크스페이스 분리. 데모가 패키지 진입점으로 빌드 산출물을 소비한다.                                   |
+| [ADR-0002](docs/adr/0002-scoped-package-name.md)                | npm 패키지 이름 `@cp949/rp2040js`와 게시 설정.                                                                            |
+| [ADR-0003](docs/adr/0003-dual-core-execution.md)                | 두 번째 코어, bootrom 기반 core1 기동, 명령 단위 교대 실행.                                                               |
+| [하드웨어 정확도 검토](docs/rp2040-hardware-audit.md)           | 데이터시트와 대조한 레지스터·메모리·타이밍 차이, 수정 결과, 미검증 범위.                                                  |
+| [외부 펌웨어 호환성](docs/firmware-compatibility.md)            | 배포 UF2를 실행한 결과, 실패 원인, 시도하지 않은 후보와 이유.                                                             |
+| [클록 트리](docs/design/01-clock-tree.md)                       | `RPClocks`의 기본값, 0 Hz 규칙, 재계산 시점, 알림 순서, 구독 계약.                                                        |
+| [버스](docs/design/02-bus.md)                                   | `RPBus`의 주소 창 표, 창별 8·16비트 정책, 빠른 경로 순서, 정렬 처리, 데이터시트와 다르게 둔 동작.                         |
+| [SSI와 flash 쓰기](docs/design/03-ssi-flash.md)                 | SS 레벨 결정 규칙, CS가 올라가는 시점의 가정, flash 명령 확정 시점, bootrom을 건너뛸 때 필요한 설정.                      |
+| [PIO 타이밍](docs/design/04-pio-timing.md)                      | PIO 분주기와 가상 시계 알람, 명령 사이클 규칙(delay·stall·EXEC), 가정.                                                    |
+| [HardFault와 lockup](docs/design/05-hardfault.md)               | HardFault 진입 조건, 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, 가정.                                    |
+| [멀티코어](docs/design/06-multicore.md)                         | 코어별·공유 상태, 현재 코어 규칙, 실행 순서, SIO FIFO, SEV, 인터럽트 배선, PSM core1 리셋, 검증.                          |
+| [DREQ](docs/design/07-dreq.md)                                  | `DREQLines`의 레벨 갱신·깨우기 계약, 펄스, 주변장치별 요청 조건, 리셋 소유권, 가정.                                       |
+| [리셋 순서표](docs/design/08-reset-sequence.md)                 | 칩 리셋과 블록 리셋이 함께 쓰는 표, 비트 이름, pad·IO 짝지우기, 후처리, 오류 처리.                                        |
+| [NVIC](docs/design/09-nvic.md)                                  | `Nvic`의 예외 선택 순서, 코어와 주고받는 `take`·`activate`·`deactivate`, pending 래치, NMI, 리셋.                         |
+| [디버그 제어](docs/design/10-debug.md)                          | `DebugPort`·`DebugControl`의 코어 멈춤, 단계 실행 반환값, BKPT 알림 붙이기·떼기, 코어 관점 메모리 접근.                   |
+| [인터럽트 레지스터 묶음](docs/design/11-interrupt-registers.md) | `InterruptRegisters`의 설정, raw·enable·force·status 규칙, INTR 지우기와 별칭, IRQ 라인 전송 규칙, `BasePeripheral` 연결. |

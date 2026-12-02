@@ -1,6 +1,7 @@
 import { IAlarm } from '../clock/clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const RTC_CLKDIV_M1 = 0x00;
@@ -11,10 +12,8 @@ const IRQ_SETUP_0 = 0x10;
 const IRQ_SETUP_1 = 0x14;
 const RTC_RTC1 = 0x18;
 const RTC_RTC0 = 0x1c;
+// RTC_INTE·RTC_INTF·RTC_INTS는 InterruptRegisters가 RTC_INTR 다음의 표준 배치로 맡는다.
 const RTC_INTR = 0x20;
-const RTC_INTE = 0x24;
-const RTC_INTF = 0x28;
-const RTC_INTS = 0x2c;
 
 const CLKDIV_M1_MASK = 0xffff;
 
@@ -111,13 +110,18 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
 
   private irqSetup0 = 0;
   private irqSetup1 = 0;
-  private intRaw = false;
-  private intEnable = false;
-  private intForce = false;
+  /** raw는 래치가 아니라 알람 일치 수준이다. updateAlarm이 일치 여부를 assign으로 반영한다. */
+  readonly interrupts: InterruptRegisters;
   private readonly alarm: IAlarm;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
+      bits: 1,
+      intr: RTC_INTR,
+      irq: IRQ.RTC,
+      clear: [],
+    });
     this.alarm = rp2040.clock.createAlarm(() => this.updateAlarm());
   }
 
@@ -133,10 +137,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
     this.dotwOffset = 0;
     this.irqSetup0 = 0;
     this.irqSetup1 = 0;
-    this.intRaw = false;
-    this.intEnable = false;
-    this.intForce = false;
-    this.updateInterrupt();
+    this.interrupts.reset();
   }
 
   /** RTC가 센 경과 초 수. 하위 초는 버린다. */
@@ -151,10 +152,6 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
   /** date 시각의 요일. 0이 일요일이다. */
   private dotwAt(date: Date) {
     return (date.getUTCDay() + this.dotwOffset) % 7;
-  }
-
-  private get intStatus() {
-    return (this.intRaw && this.intEnable) || this.intForce;
   }
 
   private get matchEnabled() {
@@ -260,7 +257,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
     const fields = this.alarmFields;
     const nowMillis = this.nowMillis;
     const matching = this.matchEnabled && this.matches(nowMillis, fields);
-    this.setIntRaw(matching);
+    this.interrupts.assign(1, matching ? 1 : 0);
     if (!this.matchEnabled) {
       return;
     }
@@ -277,15 +274,6 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
     }
     const nextNanos = this.baselineNanos + (nextMillis - this.baseline.getTime()) * 1e6;
     this.alarm.schedule(nextNanos - this.rp2040.clock.nanos);
-  }
-
-  private setIntRaw(value: boolean) {
-    this.intRaw = value;
-    this.updateInterrupt();
-  }
-
-  private updateInterrupt() {
-    this.rp2040.setInterrupt(IRQ.RTC, this.intStatus);
   }
 
   readUint32(offset: number) {
@@ -317,14 +305,6 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
           ((date.getUTCMinutes() & RTC_1_MIN_MASK) << RTC_1_MIN_SHIFT) |
           ((date.getUTCSeconds() & RTC_1_SEC_MASK) << RTC_1_SEC_SHIFT)
         );
-      case RTC_INTR:
-        return this.intRaw ? 1 : 0;
-      case RTC_INTE:
-        return this.intEnable ? 1 : 0;
-      case RTC_INTF:
-        return this.intForce ? 1 : 0;
-      case RTC_INTS:
-        return this.intStatus ? 1 : 0;
       default:
         break;
     }
@@ -352,14 +332,6 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         break;
       case RTC_INTR:
         // 읽기 전용이다.
-        break;
-      case RTC_INTE:
-        this.intEnable = !!(value & 1);
-        this.updateInterrupt();
-        break;
-      case RTC_INTF:
-        this.intForce = !!(value & 1);
-        this.updateInterrupt();
         break;
       case RTC_CTRL:
         // Though RTC_LOAD_BITS is type SC and should be cleared on next cycle, pico-sdk write

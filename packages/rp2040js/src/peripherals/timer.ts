@@ -1,6 +1,7 @@
 import { IAlarm, IClock } from '../clock/clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const TIMEHW = 0x00;
@@ -22,10 +23,8 @@ const DBGPAUSE_DBG0 = 1 << 1;
 const DBGPAUSE_DBG1 = 1 << 2;
 const DBGPAUSE_WRITABLE = DBGPAUSE_DBG0 | DBGPAUSE_DBG1;
 const DBGPAUSE_RESET = 0x7;
+// INTE·INTF·INTS는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
 const INTR = 0x34;
-const INTE = 0x38;
-const INTF = 0x3c;
-const INTS = 0x40;
 
 const ALARM_0 = 1 << 0;
 const ALARM_1 = 1 << 1;
@@ -48,9 +47,11 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   private readonly clock: IClock;
   private latchedTimeHigh = 0;
   private readonly alarms;
-  private intRaw = 0;
-  private intEnable = 0;
-  private intForce = 0;
+  /** 알람 0~3이 비트 0~3이고 각각 자기 IRQ 라인을 구동한다. */
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    { irq: timerInterrupts, intr: INTR, bits: 0xf },
+  );
   // 카운터가 멈춰 있는지. PAUSE 레지스터와 디버거 정지(DBGPAUSE) 중 하나라도 멈추라고 하면 멈춘다.
   private paused = false;
   // PAUSE 레지스터에 쓴 값
@@ -94,9 +95,6 @@ export class RPTimer extends BasePeripheral implements Peripheral {
       alarm.targetMicros = 0;
     }
     this.latchedTimeHigh = 0;
-    this.intRaw = 0;
-    this.intEnable = 0;
-    this.intForce = 0;
     this.pauseRequested = false;
     this.dbgPause = DBGPAUSE_RESET;
     this.pendingTimeLow = 0;
@@ -104,11 +102,7 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     this.clockBaseMicros = this.clockMicros;
     // 디버거 정지는 칩 리셋으로 풀리지 않으므로 리셋 직후에도 따른다
     this.paused = this.shouldPause();
-    this.checkInterrupts();
-  }
-
-  get intStatus() {
-    return (this.intRaw & this.intEnable) | this.intForce;
+    this.interrupts.reset();
   }
 
   private get clockMicros() {
@@ -154,15 +148,6 @@ export class RPTimer extends BasePeripheral implements Peripheral {
       case DBGPAUSE:
         return this.dbgPause;
 
-      case INTR:
-        return this.intRaw;
-      case INTE:
-        return this.intEnable;
-      case INTF:
-        return this.intForce;
-      case INTS:
-        return this.intStatus;
-
       case ARMED:
         return (
           (this.alarms[0].armed ? this.alarms[0].bitValue : 0) |
@@ -207,18 +192,6 @@ export class RPTimer extends BasePeripheral implements Peripheral {
       case DBGPAUSE:
         this.dbgPause = (this.dbgPause & ~DBGPAUSE_WRITABLE) | (value & DBGPAUSE_WRITABLE);
         this.setPaused(this.shouldPause());
-        break;
-      case INTR:
-        this.intRaw &= ~this.rawWriteValue;
-        this.checkInterrupts();
-        break;
-      case INTE:
-        this.intEnable = value & 0xf;
-        this.checkInterrupts();
-        break;
-      case INTF:
-        this.intForce = value & 0xf;
-        this.checkInterrupts();
         break;
       default:
         super.writeUint32(offset, value);
@@ -284,15 +257,7 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   private fireAlarm(index: number) {
     const alarm = this.alarms[index];
     this.disarmAlarm(alarm);
-    this.intRaw |= alarm.bitValue;
-    this.checkInterrupts();
-  }
-
-  private checkInterrupts() {
-    const { intStatus } = this;
-    for (let i = 0; i < this.alarms.length; i++) {
-      this.rp2040.setInterrupt(timerInterrupts[i], !!(intStatus & (1 << i)));
-    }
+    this.interrupts.set(alarm.bitValue);
   }
 
   private disarmAlarm(alarm: RPTimerAlarm) {

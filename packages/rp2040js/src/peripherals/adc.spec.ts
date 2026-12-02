@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
 
@@ -8,6 +9,10 @@ const CS = ADC_BASE + 0x00;
 const FCS = ADC_BASE + 0x08;
 const FIFO = ADC_BASE + 0x0c;
 const DIV = ADC_BASE + 0x10;
+const INTR = ADC_BASE + 0x14;
+const INTE = ADC_BASE + 0x18;
+const INTF = ADC_BASE + 0x1c;
+const INTS = ADC_BASE + 0x20;
 /** 원자적 set·clear 별칭(데이터시트 §2.1.2). 레지스터 주소에 더한다. */
 const ATOMIC_SET = 0x2000;
 const ATOMIC_CLEAR = 0x3000;
@@ -454,5 +459,69 @@ describe('RPADC: FCS와 DMA 요청(DREQ)', () => {
     expect(adcDreq(rp2040)).toBe(true);
     rp2040.writeUint32(FCS, FCS_EN | FCS_DREQ_EN | THRESH_2);
     expect(adcDreq(rp2040)).toBe(false);
+  });
+});
+
+describe('RPADC: FIFO 인터럽트 라인', () => {
+  const THRESH_2 = 2 << FCS_THRESH_SHIFT;
+
+  // 변환 결과를 정확히 count개 채우고 ADC_FIFO IRQ 라인의 마지막 레벨을 기록한다.
+  // Nvic의 라인 레벨은 비공개라 setInterrupt 호출을 가로채 관찰한다.
+  function setup(count: number) {
+    const rp2040 = new RP2040(new MockClock());
+    const line = { level: false };
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ.ADC_FIFO) {
+        line.level = value;
+      }
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(FCS, FCS_EN | THRESH_2);
+    rp2040.writeUint32(INTE, 1);
+    for (let i = 0; i < count; i++) {
+      rp2040.adc.completeADCRead(0, false);
+    }
+    return { rp2040, line };
+  }
+
+  // 데이터시트 §4.9.2.6: FIFO를 FCS.THRESH보다 낮게 비우면 인터럽트가 지워진다.
+  it('FIFO 수준이 THRESH와 같으면 IRQ 라인이 유지되고 THRESH보다 낮아지면 내려간다', () => {
+    const { rp2040, line } = setup(3);
+    expect(fifoLevel(rp2040)).toBe(3);
+    expect(line.level).toBe(true);
+    rp2040.readUint32(FIFO);
+    expect(fifoLevel(rp2040)).toBe(2);
+    expect(line.level).toBe(true);
+    rp2040.readUint32(FIFO);
+    expect(fifoLevel(rp2040)).toBe(1);
+    expect(line.level).toBe(false);
+  });
+
+  // 데이터시트 §4.9.2.6: INTR은 FIFO 수준이 THRESH 이상일 때 켜지고, INTS는 INTE·INTF를 반영한다.
+  it('INTR은 FIFO 수준을 따르고 INTE·INTF는 INTS에만 섞인다', () => {
+    const { rp2040, line } = setup(2);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    expect(rp2040.readUint32(INTS)).toBe(1);
+    rp2040.writeUint32(INTE, 0);
+    expect(rp2040.readUint32(INTS)).toBe(0);
+    expect(line.level).toBe(false);
+    rp2040.writeUint32(INTF, 1);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    expect(rp2040.readUint32(INTS)).toBe(1);
+    expect(line.level).toBe(true);
+    rp2040.readUint32(FIFO);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    expect(rp2040.readUint32(INTS)).toBe(1);
+  });
+
+  it('INTR 쓰기는 값을 바꾸지 않고, 리셋하면 INTE·INTF가 0이 되며 라인이 내려간다', () => {
+    const { rp2040, line } = setup(2);
+    rp2040.writeUint32(INTR, 1);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    rp2040.writeUint32(INTF, 1);
+    rp2040.adc.reset();
+    expect([INTE, INTF].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0]);
+    expect(line.level).toBe(false);
   });
 });

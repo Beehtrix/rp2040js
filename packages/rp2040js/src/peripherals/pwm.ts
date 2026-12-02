@@ -4,6 +4,7 @@ import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 /** Control and status register */
@@ -29,14 +30,8 @@ const CHn_TOP = 0x10;
  * which can be accessed through here or CHx_CSR.
  */
 const EN = 0xa0;
-/** Raw Interrupts */
+/** Raw Interrupts. INTE·INTF·INTS는 InterruptRegisters가 표준 배치(INTR + 4, + 8, + 12)로 맡는다. */
 const INTR = 0xa4;
-/** Interrupt Enable */
-const INTE = 0xa8;
-/** Interrupt Force */
-const INTF = 0xac;
-/** Interrupt status after masking & forcing */
-const INTS = 0xb0;
 
 const INT_MASK = 0xff;
 
@@ -362,9 +357,11 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     new PWMChannel(this, this.rp2040.clock, 6),
     new PWMChannel(this, this.rp2040.clock, 7),
   ];
-  private intRaw = 0;
-  private intEnable = 0;
-  private intForce = 0;
+
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    { irq: IRQ.PWM_WRAP, intr: INTR, bits: INT_MASK },
+  );
 
   gpioValue = 0;
   gpioDirection = 0;
@@ -376,10 +373,6 @@ export class RPPWM extends BasePeripheral implements Peripheral {
         channel.timer.frequency = hz;
       }
     });
-  }
-
-  get intStatus() {
-    return (this.intRaw & this.intEnable) | this.intForce;
   }
 
   readUint32(offset: number) {
@@ -399,14 +392,6 @@ export class RPPWM extends BasePeripheral implements Peripheral {
           (this.channels[1].en << 1) |
           (this.channels[0].en << 0)
         );
-      case INTR:
-        return this.intRaw;
-      case INTE:
-        return this.intEnable;
-      case INTF:
-        return this.intForce;
-      case INTS:
-        return this.intStatus;
     }
     return super.readUint32(offset);
   }
@@ -428,21 +413,6 @@ export class RPPWM extends BasePeripheral implements Peripheral {
         this.channels[1].en = value & (1 << 1);
         this.channels[0].en = value & (1 << 0);
         break;
-      case INTR:
-        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다.
-        // 원자적 쓰기의 value는 읽은 INTR 값과 쓴 값을 합친 결과다.
-        // 이 값으로 지우면 쓰지 않은 슬라이스의 대기 비트가 지워진다.
-        this.intRaw &= ~(this.rawWriteValue & INT_MASK);
-        this.checkInterrupts();
-        break;
-      case INTE:
-        this.intEnable = value & INT_MASK;
-        this.checkInterrupts();
-        break;
-      case INTF:
-        this.intForce = value & INT_MASK;
-        this.checkInterrupts();
-        break;
       default:
         super.writeUint32(offset, value);
     }
@@ -453,16 +423,11 @@ export class RPPWM extends BasePeripheral implements Peripheral {
   }
 
   channelInterrupt(index: number) {
-    this.intRaw |= 1 << index;
-    this.checkInterrupts();
+    this.interrupts.set(1 << index);
 
     // 데이터시트 §4.5.2.7: wrap 펄스는 DMA에 한 사이클짜리 요청이다. DMA는 요청 한 번에 한 번 전송한다.
     // 레벨을 남기지 않는 펄스로 내서 요청이 남아 연속 전송되지 않게 한다.
     this.rp2040.dreq.pulse(DREQChannel.DREQ_PWM_WRAP0 + index);
-  }
-
-  checkInterrupts() {
-    this.rp2040.setInterrupt(IRQ.PWM_WRAP, !!this.intStatus);
   }
 
   gpioSet(index: number, value: boolean) {
@@ -510,9 +475,6 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     for (const channel of this.channels) {
       channel.reset();
     }
-    this.intRaw = 0;
-    this.intEnable = 0;
-    this.intForce = 0;
-    this.checkInterrupts();
+    this.interrupts.reset();
   }
 }

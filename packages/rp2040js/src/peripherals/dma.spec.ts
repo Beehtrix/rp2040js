@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { bit } from '../utils/bit.js';
 
@@ -12,6 +13,12 @@ const CH6_WRITE_ADDR = 0x50000184;
 const CH6_TRANS_COUNT = 0x50000188;
 const CH6_CTRL_TRIG = 0x5000018c;
 const INTR = 0x50000400;
+const INTE0 = 0x50000404;
+const INTF0 = 0x50000408;
+const INTS0 = 0x5000040c;
+const INTE1 = 0x50000414;
+const INTF1 = 0x50000418;
+const INTS1 = 0x5000041c;
 
 // First offset past the 12 per-channel register blocks (12 * 0x40 = 0x300).
 const DMA_BASE = 0x50000000;
@@ -391,5 +398,94 @@ describe('DMA sniffer', () => {
     t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_SUM, 0, 3));
     transfer(t, bytes, 0, { channel: 3 }); // 관찰 대상 채널이 전송
     expect(t.cpu.readUint32(SNIFF_DATA)).toBe(106);
+  });
+});
+
+// 채널 완료 인터럽트가 INTR 하나를 두 그룹(IRQ0, IRQ1)이 나눠 쓴다. INTR·INTS0·INTS1 쓰기는 raw를 지운다.
+describe('DMA: 인터럽트 레지스터와 IRQ 라인', () => {
+  const ATOMIC_XOR = 0x1000;
+  const ATOMIC_SET = 0x2000;
+  const ATOMIC_CLEAR = 0x3000;
+  const pending = (rp2040: RP2040, irq: number) => !!(rp2040.core.nvic.pending & (1 << irq));
+
+  // 채널 0이 한 워드를 복사해 완료 인터럽트를 낸 상태를 만든다.
+  function finishedChannel0() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(DMA_BASE + 0x00, 0x20000000);
+    rp2040.writeUint32(DMA_BASE + 0x04, 0x20000100);
+    rp2040.writeUint32(DMA_BASE + 0x08, 1);
+    rp2040.writeUint32(
+      DMA_BASE + 0x0c,
+      EN | INCR_READ | INCR_WRITE | (TREQ_PERMANENT << TREQ_SEL_SHIFT) | (2 << DATA_SIZE_SHIFT),
+    );
+    // 전송 한 번이 끝나기에 충분한 시간이다.
+    clock.advance(32);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    return rp2040;
+  }
+
+  it('INTE0은 IRQ0만, INTE1은 IRQ1만 pending으로 만들고 INTS는 그룹마다 따로 나온다', () => {
+    const rp2040 = finishedChannel0();
+    expect([INTS0, INTS1].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0]);
+    rp2040.writeUint32(INTE1, 1);
+    expect(rp2040.readUint32(INTS1)).toBe(1);
+    expect(rp2040.readUint32(INTS0)).toBe(0);
+    expect(pending(rp2040, IRQ.DMA_IRQ1)).toBe(true);
+    expect(pending(rp2040, IRQ.DMA_IRQ0)).toBe(false);
+    rp2040.writeUint32(INTE0, 1);
+    expect(pending(rp2040, IRQ.DMA_IRQ0)).toBe(true);
+  });
+
+  it('INTF0·INTF1은 자기 그룹의 INTS에만 섞이고 INTR에는 섞이지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(INTF0, 0x4);
+    expect(rp2040.readUint32(INTS0)).toBe(0x4);
+    expect(rp2040.readUint32(INTS1)).toBe(0);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    rp2040.writeUint32(INTF1, 0x8);
+    expect(rp2040.readUint32(INTS1)).toBe(0x8);
+    expect(pending(rp2040, IRQ.DMA_IRQ1)).toBe(true);
+  });
+
+  it('INTE·INTF의 XOR·SET·CLR 별칭은 현재 값에 적용되고 16비트로 잘린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    for (const reg of [INTE0, INTF0, INTE1, INTF1]) {
+      rp2040.writeUint32(reg, 0xffff000f);
+      expect(rp2040.readUint32(reg)).toBe(0x000f);
+      rp2040.writeUint32(reg | ATOMIC_CLEAR, 0x3);
+      rp2040.writeUint32(reg | ATOMIC_SET, 0x30);
+      rp2040.writeUint32(reg | ATOMIC_XOR, 0xc);
+      expect(rp2040.readUint32(reg)).toBe(0x30);
+    }
+  });
+
+  it('INTR·INTS0·INTS1에 쓰면 쓴 값의 1인 비트만 raw에서 지운다', () => {
+    for (const reg of [INTR, INTS0, INTS1]) {
+      const rp2040 = finishedChannel0();
+      rp2040.writeUint32(reg | ATOMIC_XOR, 0x2);
+      expect(rp2040.readUint32(INTR)).toBe(1);
+      rp2040.writeUint32(reg | ATOMIC_SET, 0x1);
+      expect(rp2040.readUint32(INTR)).toBe(0);
+      const again = finishedChannel0();
+      again.writeUint32(reg | ATOMIC_CLEAR, 0x1);
+      expect(again.readUint32(INTR)).toBe(0);
+    }
+  });
+
+  it('리셋하면 INTE·INTF가 0이 되고 두 IRQ 라인이 내려간다', () => {
+    const rp2040 = finishedChannel0();
+    const levels = new Map<number, boolean>();
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      levels.set(irq, value);
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(INTE0, 1);
+    rp2040.writeUint32(INTF1, 2);
+    expect([levels.get(IRQ.DMA_IRQ0), levels.get(IRQ.DMA_IRQ1)]).toEqual([true, true]);
+    rp2040.dma.reset();
+    expect([levels.get(IRQ.DMA_IRQ0), levels.get(IRQ.DMA_IRQ1)]).toEqual([false, false]);
+    expect([INTR, INTE0, INTF1].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
   });
 });

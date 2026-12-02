@@ -1,6 +1,7 @@
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const SSPCR0 = 0x000; // Control register 0, SSPCR0 on page 3-4
@@ -82,12 +83,12 @@ export class RPSPI extends BasePeripheral implements Peripheral {
   private control1 = 0;
   private dmaControl = 0;
   private clockDivisor = 0;
-  private intRaw = 0;
-  private intEnable = 0;
 
-  get intStatus() {
-    return this.intRaw & this.intEnable;
-  }
+  /**
+   * SSPRIS가 raw, SSPIMSC가 enable, SSPMIS가 status다. force가 없다.
+   * SSPICR에 쓰면 RTRIS·RORRIS만 지운다. TXRIS·RXRIS는 FIFO 수준을 따른다.
+   */
+  readonly interrupts: InterruptRegisters;
 
   get enabled() {
     return !!(this.control1 & SSE);
@@ -144,6 +145,15 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     readonly dreq: ISPIDMAChannels,
   ) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters(
+      (line, level) => this.rp2040.setInterrupt(line, level),
+      {
+        bits: SSPIMSC_MASK,
+        intr: SSPRIS,
+        groups: [{ irq, enable: SSPIMSC, status: SSPMIS }],
+        clear: [{ offset: SSPICR, bits: SSPRTINTR | SSPRORINTR }],
+      },
+    );
     this.updateDMARequests();
   }
 
@@ -159,12 +169,10 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     this.control1 = 0;
     this.dmaControl = 0;
     this.clockDivisor = 0;
-    this.intRaw = 0;
-    this.intEnable = 0;
+    this.interrupts.reset();
     // 빈 TX FIFO는 반 이하다. 그래서 TXRIS가 1이다(표 524 리셋값).
     // fifosUpdated()가 TXRIS·RXRIS와 DMA 요청을 다시 정한다.
     this.fifosUpdated();
-    this.checkInterrupts();
   }
 
   /**
@@ -199,33 +207,16 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     if (!this.rxFIFO.full) {
       this.rxFIFO.push(rxValue & this.dataMask);
     } else {
-      this.intRaw |= SSPRORINTR;
-      // fifosUpdated()는 바뀐 값을 prevStatus로 잡아 IRQ 라인을 건너뛴다. 여기서 바로 갱신한다.
-      this.checkInterrupts();
+      this.interrupts.set(SSPRORINTR);
     }
     this.fifosUpdated();
     this.doTX();
   }
 
-  checkInterrupts() {
-    this.rp2040.setInterrupt(this.irq, !!this.intStatus);
-  }
-
   private fifosUpdated() {
-    const prevStatus = this.intStatus;
-    if (this.txFIFO.itemCount <= this.txFIFO.size / 2) {
-      this.intRaw |= SSPTXINTR;
-    } else {
-      this.intRaw &= ~SSPTXINTR;
-    }
-    if (this.rxFIFO.itemCount >= this.rxFIFO.size / 2) {
-      this.intRaw |= SSPRXINTR;
-    } else {
-      this.intRaw &= ~SSPRXINTR;
-    }
-    if (this.intStatus !== prevStatus) {
-      this.checkInterrupts();
-    }
+    const txLevel = this.txFIFO.itemCount <= this.txFIFO.size / 2 ? SSPTXINTR : 0;
+    const rxLevel = this.rxFIFO.itemCount >= this.rxFIFO.size / 2 ? SSPRXINTR : 0;
+    this.interrupts.assign(SSPTXINTR | SSPRXINTR, txLevel | rxLevel);
 
     this.updateDMARequests();
   }
@@ -253,12 +244,6 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         );
       case SSPCPSR:
         return this.clockDivisor;
-      case SSPIMSC:
-        return this.intEnable;
-      case SSPRIS:
-        return this.intRaw;
-      case SSPMIS:
-        return this.intStatus;
       case SSPDMACR:
         return this.dmaControl;
       case SSPPERIPHID0:
@@ -308,21 +293,10 @@ export class RPSPI extends BasePeripheral implements Peripheral {
       case SSPCPSR:
         this.clockDivisor = value & CPSDVSR_MASK;
         return;
-      case SSPIMSC:
-        this.intEnable = value & SSPIMSC_MASK;
-        this.checkInterrupts();
-        return;
       case SSPDMACR:
         // bit 31:2는 Reserved다(표 527)
         this.dmaControl = value & (TXDMAE | RXDMAE);
         this.updateDMARequests();
-        return;
-      case SSPICR:
-        // WC 비트는 쓴 원래 값(rawWriteValue)으로 지운다.
-        // 원자적 쓰기의 value는 읽은 값과 쓴 값을 합친 결과다.
-        // SSPICR의 읽기 값은 데이터시트에 없다. 이 구현의 읽기는 0xffffffff다.
-        this.intRaw &= ~(this.rawWriteValue & (SSPRTINTR | SSPRORINTR));
-        this.checkInterrupts();
         return;
       default:
         super.writeUint32(offset, value);

@@ -267,7 +267,7 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     i2c.onStart = () => {};
     for (let i = 0; i < 17; i++) rp2040.writeUint32(IC_DATA_CMD, 0);
     // ACTIVITY는 위 START로 섰다. 에뮬레이터는 GEN_CALL을 세우지 않아 지우는 동작만 보려고 직접 세운다.
-    i2c.intRaw |= R_GEN_CALL;
+    i2c.interrupts.set(R_GEN_CALL);
     const cleared = R_TX_OVER | R_RX_OVER | R_ACTIVITY | R_GEN_CALL;
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & cleared).toBe(cleared);
     rp2040.writeUint32(IC_ENABLE, 0);
@@ -1481,5 +1481,59 @@ describe('RPI2C: IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR와 DMA 요청(DREQ)', () =>
     expect(rxDreq(rp2040)).toBe(false);
     rp2040.writeUint32(IC_DMA_CR, RDMAE);
     expect(rxDreq(rp2040)).toBe(true);
+  });
+});
+
+describe('RPI2C: 인터럽트 레지스터 쓰기 규칙', () => {
+  const ATOMIC_XOR = 0x1000;
+  const ATOMIC_SET = 0x2000;
+  const ATOMIC_CLEAR = 0x3000;
+
+  it('IC_INTR_MASK의 XOR·SET·CLR 별칭은 현재 값에 적용되고 13비트로 잘린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_INTR_MASK, 0x00f);
+    rp2040.writeUint32(IC_INTR_MASK + ATOMIC_SET, 0x1ff0);
+    expect(rp2040.readUint32(IC_INTR_MASK)).toBe(0x1fff);
+    rp2040.writeUint32(IC_INTR_MASK + ATOMIC_CLEAR, 0x0f0);
+    expect(rp2040.readUint32(IC_INTR_MASK)).toBe(0x1f0f);
+    rp2040.writeUint32(IC_INTR_MASK + ATOMIC_XOR, 0xffff_ffff);
+    expect(rp2040.readUint32(IC_INTR_MASK)).toBe(0x00f0);
+  });
+
+  it('IC_RAW_INTR_STAT과 IC_INTR_STAT 쓰기는 값을 바꾸지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.readUint32(IC_DATA_CMD); // R_RX_UNDER
+    const raw = rp2040.readUint32(IC_RAW_INTR_STAT);
+    expect(raw & R_RX_UNDER).toBe(R_RX_UNDER);
+    rp2040.writeUint32(IC_RAW_INTR_STAT, 0xffffffff);
+    rp2040.writeUint32(IC_INTR_STAT, 0xffffffff);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT)).toBe(raw);
+    expect(rp2040.readUint32(IC_INTR_STAT) & R_RX_UNDER).toBe(R_RX_UNDER);
+  });
+
+  it('IC_ENABLE=0을 쓰는 동안 TX_EMPTY로 IRQ 라인이 잠시 올라 pending을 남기지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
+    rp2040.writeUint32(IC_ENABLE, 1 | (1 << 2)); // TX_CMD_BLOCK으로 TX FIFO를 멈춰 둔다
+    rp2040.writeUint32(IC_DATA_CMD, 0); // TX FIFO가 차서 TX_EMPTY가 내려간다
+    rp2040.writeUint32(NVIC_ICPR, 1 << I2C0_IRQ);
+    rp2040.writeUint32(IC_ENABLE, 0);
+    // 지우기는 FIFO를 비운 직후에 일어난다. enable을 먼저 반영하지 않으면 TX_EMPTY가 잠시 서서 pending이 생긴다.
+    expect(rp2040.readUint32(NVIC_ISPR) & (1 << I2C0_IRQ)).toBe(0);
+  });
+
+  it('지울 비트가 없는 IC_CLR_* 읽기는 IRQ 라인을 다시 보내지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    let calls = 0;
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      calls++;
+      setInterrupt(irq, value);
+    };
+    for (const offset of [0x44, 0x48, 0x60, 0x64]) {
+      rp2040.readUint32(I2C0_BASE + offset);
+    }
+    expect(calls).toBe(0);
   });
 });
