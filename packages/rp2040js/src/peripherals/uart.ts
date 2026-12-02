@@ -3,15 +3,19 @@ import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const UARTDR = 0x0;
 // 읽으면 UARTRSR, 쓰면 UARTECR다.
 const UARTRSR = 0x4;
 const UARTFR = 0x18;
+const UARTILPR = 0x20;
 const UARTIBRD = 0x24;
 const UARTFBRD = 0x28;
 const UARTLCR_H = 0x2c;
 const UARTCR = 0x30;
+// UARTCR에서 쓸 수 있는 비트(표 417): CTSEN~LBE[15:7], SIRLP·SIREN·UARTEN[2:0]. [6:3]은 예약이다.
+const UARTCR_WRITE_BITS = 0xff87;
 const UARTIFLS = 0x34;
 const UARTIMSC = 0x38;
 const UARTIRIS = 0x3c;
@@ -80,6 +84,8 @@ export interface IUARTDMAChannels {
 
 export class RPUART extends BasePeripheral implements Peripheral {
   private ctrlRegister = RXE | TXE;
+  // 적외선 저전력 분주기(표 421 ILPDVSR[7:0])는 IrDA를 모델링하지 않아 저장만 한다.
+  private readonly registers = new RegisterTable([{ offset: UARTILPR, writeMask: 0xff }]);
   private lineCtrlRegister = 0;
   private dmaControlRegister = 0;
   private rxFIFO = new FIFO(FIFO_DEPTH);
@@ -140,6 +146,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.txAlarm.cancel();
     this.txShifting = false;
     this.ctrlRegister = RXE | TXE;
+    this.registers.reset();
     this.lineCtrlRegister = 0;
     this.dmaControlRegister = 0;
     this.fifoLevelSelect = IFLS_RESET;
@@ -332,6 +339,10 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case UARTDR: {
         const value = this.rxFIFO.pull();
@@ -376,6 +387,9 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case UARTDR:
         // TX FIFO가 가득 찬 채로 쓴 문자는 버려진다.
@@ -409,7 +423,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
         break;
 
       case UARTCR:
-        this.ctrlRegister = value;
+        this.ctrlRegister = value & UARTCR_WRITE_BITS;
         this.startTransmit();
         break;
 

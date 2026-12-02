@@ -83,15 +83,18 @@ describe('RPTimer', () => {
   });
 
   // 데이터시트 §4.6.5 DBGPAUSE: DBG0·DBG1이 켜져 있으면 해당 코어가 디버그 모드(디버거 정지)인 동안 카운터를 멈춘다.
-  // 리셋값은 0x7이다(pico-sdk TIMER_DBGPAUSE_RESET). 쓸 수 있는 비트는 1·2다(TIMER_DBGPAUSE_BITS 0x6).
+  // 표 DBGPAUSE: DBG0[1]·DBG1[2]만 있고 비트 0은 예약이라 리셋값은 0x6이다.
+  // pico-sdk의 TIMER_DBGPAUSE_RESET(0x7)은 예약 비트를 포함하므로 따르지 않는다.
   describe('DBGPAUSE', () => {
-    it('리셋값은 0x7이고 쓰기는 DBG0·DBG1 비트만 바꾼다', () => {
+    it('리셋값은 0x6이고 쓰기는 DBG0·DBG1 비트만 바꾼다', () => {
       const { rp2040 } = createTimerTest();
-      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x7);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x6);
       rp2040.writeUint32(DBGPAUSE, 0);
-      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x1);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x0);
       rp2040.writeUint32(DBGPAUSE, 0x4);
-      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x5);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x4);
+      rp2040.writeUint32(DBGPAUSE, 0xffffffff);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x6);
     });
 
     it('core0이 디버거로 멈춘 동안 카운터와 알람이 멈추고 풀리면 이어 센다', () => {

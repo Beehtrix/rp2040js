@@ -3,6 +3,7 @@ import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const IC_CON = 0x00; // I2C Control Register
 const IC_TAR = 0x04; // I2C Target Address Register
@@ -82,6 +83,8 @@ const ACTIVITY = 1 << 0;
 const TX_CMD_BLOCK = 1 << 2;
 const ABORT = 1 << 1;
 const ENABLE = 1 << 0;
+// IC_ENABLE에서 쓸 수 있는 비트(표 498): TX_CMD_BLOCK[2], ABORT[1], ENABLE[0]
+const IC_ENABLE_WRITE_BITS = 0x7;
 
 // IC_TX_ABRT_SOURCE bits:
 const TX_FLUSH_CNT_MASK = 0x1ff;
@@ -204,6 +207,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   onStop: () => void = () => this.completeStop();
 
   enable = 0;
+  // IC_ACK_GENERAL_CALL(표 497)은 slave 일반 호출 응답 설정이다. slave 모드를 모델링하지 않아 저장만 한다.
+  // IC_CLR_RESTART_DET(표 511)는 읽으면 RESTART_DET를 지우는 RO다. 쓰기는 무시한다.
+  private readonly registers = new RegisterTable([
+    { offset: IC_ACK_GENERAL_CALL, reset: 1, writeMask: 1 },
+    { offset: IC_CLR_RESTART_DET, access: 'ro', get: () => this.clearInterrupts(R_RESTART_DET) },
+  ]);
   rxThreshold = 0;
   txThreshold = 0;
   dmaControl = 0;
@@ -293,6 +302,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.rxFIFO.reset();
     this.txFIFO.reset();
     this.enable = 0;
+    this.registers.reset();
     this.rxThreshold = 0;
     this.txThreshold = 0;
     this.dmaControl = 0;
@@ -550,6 +560,10 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case IC_CON:
         return this.control;
@@ -671,6 +685,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     if (DISABLED_ONLY_REGISTERS.has(offset) && this.enable & ENABLE) {
       return;
     }
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case IC_CON:
         value &= IC_CON_WRITE_MASK;
@@ -778,6 +795,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         // ABORT bit can only be set by software, not cleared.
         // 표 498: ENABLE이 이미 1일 때만 ABORT를 받는다.
         // 진행 중인 전송이 없으면(Idle) STOP 없이 바로 abort를 끝낸다(가정).
+        value &= IC_ENABLE_WRITE_BITS;
         const aborting = this.enable & ABORT;
         const abortRequested = !aborting && !!(value & ABORT) && !!(this.enable & ENABLE);
         const startAbort = abortRequested && this.state !== I2CState.Idle;

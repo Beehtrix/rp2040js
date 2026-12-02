@@ -18,11 +18,11 @@ const ARMED = 0x20;
 const DBGPAUSE = 0x2c;
 const PAUSE = 0x30;
 
-// DBGPAUSE 비트. 리셋값 0x7, 쓸 수 있는 비트는 1·2다(pico-sdk TIMER_DBGPAUSE_RESET·TIMER_DBGPAUSE_BITS).
+// DBGPAUSE 비트. 비트 0은 예약이라 리셋값은 0x6이다. pico-sdk의 TIMER_DBGPAUSE_RESET(0x7)은 예약 비트를 포함해 따르지 않는다.
 const DBGPAUSE_DBG0 = 1 << 1;
 const DBGPAUSE_DBG1 = 1 << 2;
 const DBGPAUSE_WRITABLE = DBGPAUSE_DBG0 | DBGPAUSE_DBG1;
-const DBGPAUSE_RESET = 0x7;
+const DBGPAUSE_RESET = DBGPAUSE_DBG0 | DBGPAUSE_DBG1;
 // INTE·INTF·INTS는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
 const INTR = 0x34;
 

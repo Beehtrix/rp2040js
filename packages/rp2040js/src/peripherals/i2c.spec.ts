@@ -1537,3 +1537,34 @@ describe('RPI2C: 인터럽트 레지스터 쓰기 규칙', () => {
     expect(calls).toBe(0);
   });
 });
+
+describe('RPI2C: IC_ACK_GENERAL_CALL·IC_CLR_RESTART_DET (표 497·511)', () => {
+  const IC_ACK_GENERAL_CALL = I2C0_BASE + 0x98;
+  const IC_CLR_RESTART_DET = I2C0_BASE + 0xa8;
+  const R_RESTART_DET = 1 << 12;
+
+  it('IC_ACK_GENERAL_CALL은 0을 쓰면 0으로 읽고 칩 리셋 뒤 리셋값 1로 돌아간다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ACK_GENERAL_CALL, 0);
+    expect(rp2040.readUint32(IC_ACK_GENERAL_CALL)).toBe(0);
+    rp2040.reset();
+    expect(rp2040.readUint32(IC_ACK_GENERAL_CALL)).toBe(1);
+  });
+
+  it('IC_CLR_RESTART_DET를 읽으면 RESTART_DET raw 비트를 지운다. 값은 다른 IC_CLR_* 읽기처럼 지우기 전 비트다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    // 모델은 slave 모드를 모델링하지 않아 RESTART_DET를 스스로 세우지 않는다. raw 비트를 직접 세운다.
+    rp2040.i2c[0].interrupts.set(R_RESTART_DET);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RESTART_DET).toBe(R_RESTART_DET);
+    expect(rp2040.readUint32(IC_CLR_RESTART_DET)).toBe(1);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RESTART_DET).toBe(0);
+    expect(rp2040.readUint32(IC_CLR_RESTART_DET)).toBe(0);
+  });
+
+  it('IC_CLR_RESTART_DET 쓰기는 raw 비트를 지우지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.i2c[0].interrupts.set(R_RESTART_DET);
+    rp2040.writeUint32(IC_CLR_RESTART_DET, 0xffffffff);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RESTART_DET).toBe(R_RESTART_DET);
+  });
+});

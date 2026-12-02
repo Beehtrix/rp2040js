@@ -44,6 +44,11 @@ const CTRLR0_DFS_MASK = 0x1f;
 const CTRLR0_TMOD_SHIFT = 8;
 const CTRLR0_TMOD_MASK = 0x3;
 const TMOD_TX_ONLY = 1;
+// 쓸 수 있는 비트(표 604·629). 나머지는 예약이다.
+// CTRLR0: SSTE[24], SPI_FRF[22:21], DFS_32[20:16], CFS[15:12], SRL, SLV_OE, TMOD[9:8], SCPOL, SCPH, FRF[5:4], DFS[3:0]
+const CTRLR0_WRITE_BITS = 0x017fffff;
+// SPI_CTRLR0: XIP_CMD[31:24], SPI_RXDS_EN~SPI_DDR_EN[18:16], WAIT_CYCLES[15:11], INST_L[9:8], ADDR_L[5:2], TRANS_TYPE[1:0]
+const SPI_CTRLR0_WRITE_BITS = 0xff07fb3f;
 // SPI_CTRLR0 리셋값. XIP_CMD[31:24]가 0x03이다(SSI 레지스터 표).
 const SPI_CTRLR0_RESET = 0x03000000;
 
@@ -195,14 +200,14 @@ export class RPSSI extends BasePeripheral implements Peripheral {
         // 읽기 전용이다(표 612). 쓰기는 무시한다.
         return;
       case SSI_SER:
-        this.ser = value;
+        this.ser = value & 1;
         this.updateChipSelect();
         return;
       case SSI_CTRLR0:
-        this.crtlr0 = value; /*  & 0x017FFFFF = b23,b25..31 reserved */
+        this.crtlr0 = value & CTRLR0_WRITE_BITS;
         return;
       case SSI_CTRLR1:
-        this.crtlr1 = value;
+        this.crtlr1 = value & 0xffff;
         return;
       case SSI_SSIENR:
         this.ssienr = value & 1;
@@ -214,7 +219,7 @@ export class RPSSI extends BasePeripheral implements Peripheral {
         this.updateChipSelect();
         return;
       case SSI_BAUDR:
-        this.baudr = value;
+        this.baudr = value & 0xffff;
         return;
       case SSI_RX_SAMPLE_DLY:
         this.rxsampldly = value & 0xff;
@@ -223,7 +228,7 @@ export class RPSSI extends BasePeripheral implements Peripheral {
         this.txddriveedge = value & 0xff;
         return;
       case SSI_SPI_CTRL_R0:
-        this.spictlr0 = value;
+        this.spictlr0 = (value & SPI_CTRLR0_WRITE_BITS) >>> 0;
         return;
       case SSI_DR0:
         // SSI가 꺼져 있으면 프레임은 버려진다.

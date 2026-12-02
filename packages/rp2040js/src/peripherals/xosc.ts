@@ -5,6 +5,7 @@ import { BasePeripheral, Peripheral } from './peripheral.js';
 
 // XOSC register offsets
 const XOSC_CTRL = 0x00;
+const CTRL_WRITE_BITS = 0x00ffffff;
 const XOSC_STATUS = 0x04;
 const XOSC_DORMANT = 0x08;
 const XOSC_STARTUP = 0x0c;
@@ -157,6 +158,8 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
   private writeRegister(offset: number, value: number): void {
     switch (offset) {
       case XOSC_CTRL: {
+        // [31:24]는 예약이라 저장하지 않는다(표 260).
+        value &= CTRL_WRITE_BITS;
         const enableValue = (value & CTRL_ENABLE_BITS) >>> CTRL_ENABLE_LSB;
         const freqRange = value & CTRL_FREQ_RANGE_BITS;
         let stored = value;

@@ -1,9 +1,15 @@
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const VOLTAGE_SELECT = 0;
 const GPIO_FIRST = 0x4;
 const GPIO_LAST = 0x78;
+// SWCLK·SWD pad는 GPIO 번호가 없어 핀 모델 없이 값만 가진다(표 347~348). 동작에 쓰이지 않는다.
+const SWCLK = 0x7c;
+const SWD = 0x80;
+// 표 345~356: 모든 pad 레지스터의 쓸 수 있는 비트는 OD[7]~SLEWFAST[0]다.
+const PAD_WRITE_BITS = 0xff;
 
 const QSPI_FIRST = 0x4;
 const QSPI_LAST = 0x18;
@@ -22,6 +28,16 @@ export type IIOBank = 'qspi' | 'bank0';
 
 export class RPPADS extends BasePeripheral implements Peripheral {
   voltageSelect = 0;
+
+  // bank0만 SWCLK·SWD를 가진다. 리셋값은 SWCLK가 OD·IE·DRIVE 4 mA·PUE·SCHMITT, SWD는 OD만 0이다.
+  private readonly registers = new RegisterTable(
+    this.bank === 'bank0'
+      ? [
+          { offset: SWCLK, reset: 0xda, writeMask: PAD_WRITE_BITS },
+          { offset: SWD, reset: 0x5a, writeMask: PAD_WRITE_BITS },
+        ]
+      : [],
+  );
 
   private readonly firstPadRegister = this.bank === 'qspi' ? QSPI_FIRST : GPIO_FIRST;
   private readonly lastPadRegister = this.bank === 'qspi' ? QSPI_LAST : GPIO_LAST;
@@ -45,6 +61,7 @@ export class RPPADS extends BasePeripheral implements Peripheral {
   /** VOLTAGE_SELECT와 pad 레지스터를 리셋값으로 돌린다(표 345·346, 표 350~356). */
   reset() {
     this.voltageSelect = 0;
+    this.registers.reset();
     // GPIO pad는 IO_BANK0과 함께 RPIO.reset()이 돌린다. pad만 바꾸면 리셋 도중 에지 인터럽트가 생긴다.
     if (this.bank === 'bank0') {
       return;
@@ -78,6 +95,10 @@ export class RPPADS extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     if (offset >= this.firstPadRegister && offset <= this.lastPadRegister) {
       const gpio = this.getPinFromOffset(offset);
       return gpio.padValue;
@@ -90,9 +111,12 @@ export class RPPADS extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     if (offset >= this.firstPadRegister && offset <= this.lastPadRegister) {
       const gpio = this.getPinFromOffset(offset);
-      gpio.writePad(value);
+      gpio.writePad(value & PAD_WRITE_BITS);
       return;
     }
     switch (offset) {

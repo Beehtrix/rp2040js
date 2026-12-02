@@ -40,6 +40,9 @@ const IRQ_SETUP_1_MASK = 0xf71f3f3f;
 // 일치하는 시각이 없는 알람이 보는 기간은 필드에 따라 다르다. 2월 30일은 약 500년, 25시는 약 2년이다.
 const MAX_MATCH_SEARCH_STEPS = 20000;
 
+// SETUP_0(표 573): YEAR[23:12], MONTH[11:8], DAY[4:0]. SETUP_1(표 574): DOTW[26:24], HOUR[20:16], MIN[13:8], SEC[5:0]
+const SETUP_0_WRITE_BITS = 0x00ffff1f;
+const SETUP_1_WRITE_BITS = 0x071f3f3f;
 const SETUP_0_YEAR_SHIFT = 12;
 const SETUP_0_YEAR_MASK = 0xfff;
 const SETUP_0_MONTH_SHIFT = 8;
@@ -317,10 +320,10 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         this.clkdivM1 = value & CLKDIV_M1_MASK;
         break;
       case RTC_SETUP0:
-        this.setup0 = value;
+        this.setup0 = value & SETUP_0_WRITE_BITS;
         break;
       case RTC_SETUP1:
-        this.setup1 = value;
+        this.setup1 = value & SETUP_1_WRITE_BITS;
         break;
       case IRQ_SETUP_0:
         this.irqSetup0 = value & IRQ_SETUP_0_MASK;

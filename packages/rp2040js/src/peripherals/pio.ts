@@ -931,12 +931,14 @@ export class StateMachine {
         this.dividerAcc = Math.min(this.dividerAcc, this.divisor - 1);
         break;
       case SM0_EXECCTRL:
-        this.execCtrl = ((value & 0x7fffffff) | (this.execCtrl & 0x80000000)) >>> 0;
+        // 비트 6:5는 예약이고 EXEC_STALLED[31]은 RO다(표 391).
+        this.execCtrl = ((value & 0x7fffff9f) | (this.execCtrl & 0x80000000)) >>> 0;
         break;
       case SM0_SHIFTCTRL:
         {
           const oldShiftCtrl = this.shiftCtrl;
-          this.shiftCtrl = value;
+          // [15:0]은 예약이다(표 392).
+          this.shiftCtrl = (value & 0xffff0000) >>> 0;
           this.updateFifoJoin(oldShiftCtrl);
         }
         break;

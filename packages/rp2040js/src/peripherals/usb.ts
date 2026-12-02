@@ -134,6 +134,12 @@ const SIE_LINE_STATE_MASK = 0x3;
 const SIE_LINE_STATE_SHIFT = 2;
 const SIE_VBUS_DETECTED = 1 << 0;
 
+// 쓸 수 있는 비트. 나머지는 예약이라 저장하지 않는다.
+const INT_EP_CTRL_WRITE_BITS = 0xfffe; // INT_EP_ACTIVE[15:1](표 431)
+const EP_STALL_ARM_WRITE_BITS = 0x3; // EP0_OUT, EP0_IN(표 433)
+const NAK_POLL_WRITE_BITS = 0x03ff03ff; // DELAY_FS[25:16], DELAY_LS[9:0](표 434)
+const USB_PWR_WRITE_BITS = 0x3f; // 표 435
+
 // USB_MUXING bits
 const SOFTCON = 1 << 3;
 const TO_DIGITAL_PAD = 1 << 2;
@@ -442,7 +448,7 @@ export class RPUSBController extends BasePeripheral {
         this.handleSieCtrlWrite(value);
         break;
       case INT_EP_CTRL:
-        this.intEpCtrl = value;
+        this.intEpCtrl = value & INT_EP_CTRL_WRITE_BITS;
         break;
       case BUFF_STATUS:
         this.buffStatus &= ~this.rawWriteValue;
@@ -457,16 +463,16 @@ export class RPUSBController extends BasePeripheral {
         this.epAbortDone &= ~this.rawWriteValue;
         break;
       case EP_STALL_ARM:
-        this.epStallArm = value;
+        this.epStallArm = value & EP_STALL_ARM_WRITE_BITS;
         break;
       case NAK_POLL:
-        this.nakPoll = value;
+        this.nakPoll = value & NAK_POLL_WRITE_BITS;
         break;
       case EP_STATUS_STALL_NAK:
         this.epStatusStallNak &= ~this.rawWriteValue;
         break;
       case USB_PWR:
-        this.usbPwr = value;
+        this.usbPwr = value & USB_PWR_WRITE_BITS;
         // VBUS detect override - set VBUS detected in SIE_STATUS
         if (value & PWR_VBUS_DETECT_OVERRIDE_EN) {
           if (value & PWR_VBUS_DETECT) {

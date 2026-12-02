@@ -4,6 +4,8 @@ import { GPIO_PAD_RESET } from './pads.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const GPIO_CTRL_LAST = 0x0ec;
+// GPIOn_CTRL에서 쓸 수 있는 비트(표 283): IRQOVER[29:28], INOVER[17:16], OEOVER[13:12], OUTOVER[9:8], FUNCSEL[4:0]
+const GPIO_CTRL_WRITE_BITS = 0x3003331f;
 const INTR0 = 0xf0;
 const PROC0_INTE0 = 0x100;
 const PROC0_INTF0 = 0x110;
@@ -150,7 +152,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
     if (offset <= GPIO_CTRL_LAST) {
       const { gpio, isCtrl } = this.getPinFromOffset(offset);
       if (isCtrl) {
-        gpio.writeCtrl(value);
+        gpio.writeCtrl(value & GPIO_CTRL_WRITE_BITS);
       }
       return;
     }

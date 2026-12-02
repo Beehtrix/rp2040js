@@ -136,6 +136,9 @@ interface WindowCase {
 
   /** 32비트 쓰기가 저장하는 비트. 예약 비트가 있는 레지스터는 마스크 밖 비트를 0으로 읽는다. 기본은 전체 */
   storedBits?: number;
+
+  /** `fill` 뒤 워드를 읽은 값. 기본은 `WORD`. `fill`이 버스로 쓰는 예약 비트 있는 레지스터는 마스크한 값이다 */
+  filledWord?: number;
 }
 
 /** 버스로 값을 넣고 읽는 창의 `fill`·`peek` */
@@ -249,6 +252,9 @@ const windowCases: WindowCase[] = [
     ...viaBus(0x18000014),
     write: 'replicate',
     writeWarning: false,
+    // 표 608: SCKDV[15:0]만 저장한다.
+    storedBits: 0xffff,
+    filledWord: 0x2211,
   },
   {
     name: '주입한 주변장치',
@@ -265,8 +271,13 @@ const windowCases: WindowCase[] = [
 describe('주소 창별 정렬 접근', () => {
   describe.each(windowCases)('$name', (windowCase) => {
     const { address, fill, peek, write, writeWarning, storedBits = 0xffffffff } = windowCase;
-    const [rawAfter32, after16, after8] = WRITE_RESULTS[write];
+    const filledWord = windowCase.filledWord ?? WORD;
+    const [rawAfter32, rawAfter16, rawAfter8] = WRITE_RESULTS[write];
     const after32 = (rawAfter32 & storedBits) >>> 0;
+    // 복제 쓰기는 16·8비트도 버스가 32비트 쓰기로 바꿔 보내므로 같은 마스크를 받는다. 나머지는 쓰기를 무시한다.
+    const narrowBits = write === 'replicate' ? storedBits : 0xffffffff;
+    const after16 = (rawAfter16 & narrowBits) >>> 0;
+    const after8 = (rawAfter8 & narrowBits) >>> 0;
     const [label32, label16, label8] = WRITE_LABELS[write];
 
     function prepare() {
@@ -277,11 +288,14 @@ describe('주소 창별 정렬 접근', () => {
 
     it('32·16·8비트 읽기가 워드와 그 하프워드·바이트를 돌려준다', () => {
       const rp2040 = prepare();
-      expect(rp2040.readUint32(address)).toEqual(WORD);
-      expect(rp2040.readUint16(address)).toEqual(0x2211);
-      expect(rp2040.readUint16(address + 2)).toEqual(0x3433);
+      expect(rp2040.readUint32(address)).toEqual(filledWord);
+      expect(rp2040.readUint16(address)).toEqual(filledWord & 0xffff);
+      expect(rp2040.readUint16(address + 2)).toEqual(filledWord >>> 16);
       expect([0, 1, 2, 3].map((i) => rp2040.readUint8(address + i))).toEqual([
-        0x11, 0x22, 0x33, 0x34,
+        filledWord & 0xff,
+        (filledWord >>> 8) & 0xff,
+        (filledWord >>> 16) & 0xff,
+        filledWord >>> 24,
       ]);
       expect(rp2040.logger.warn).not.toHaveBeenCalled();
       expect(console.warn).not.toHaveBeenCalled();

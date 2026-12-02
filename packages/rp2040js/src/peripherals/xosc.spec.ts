@@ -376,3 +376,11 @@ describe('RPXOSC: 클록 소스', () => {
     expect(listener).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('RPXOSC: CTRL 예약 비트', () => {
+  it('[31:24]는 예약이라 저장하지 않고 0으로 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CTRL, 0xff000000 | CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+  });
+});

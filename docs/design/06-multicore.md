@@ -111,7 +111,7 @@
   - 신호를 실은 `S`·`C` 액션은 신호를 무시하고 `s`·`c`로 처리한다.
   - `c` 패킷은 바로 답하지 않고 두 코어를 실행한다. 응답은 정지할 때의 정지 응답이다. `c addr`는 마지막으로 정지한 스레드의 PC를 `addr`로 바꾼다.
   - `vCont;c:N`처럼 계속할 스레드를 적으면 적은 스레드만 실행하고 나머지 코어는 `debug.setHalted()`(`scheduler.debugHalted`)로 멈춰 둔다. GDB `scheduler-locking on`의 continue가 이 형식이다. 스레드를 적지 않은 `c`와 `c:-1`·`c:0`은 모든 스레드다. 없는 스레드면 `E01`로 답하고 실행하지 않는다.
-  - 멈춰 둔 코어는 디버그 모드로 본다. watchdog은 `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(리셋값 1)에 따라 그동안 카운터를 멈춘다(데이터시트 §4.7.6). 두 소비자의 판정은 `scheduler.debugPaused(pause0, pause1)`가 한다. TIMER도 `DBGPAUSE`(리셋값 0x7, DBG0·DBG1 모두 1)에 따라 카운터와 알람을 멈춘다(§4.6.5). 그래서 기본값에서는 `vCont;c:2`로 core1만 실행하는 동안 TIMER가 멈춰, core1의 `sleep_ms` 같은 TIMER 대기가 끝나지 않는다. 실물과 같은 동작이다. `PAUSE` 레지스터는 펌웨어가 쓴 값만 보인다.
+  - 멈춰 둔 코어는 디버그 모드로 본다. watchdog은 `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(리셋값 1)에 따라 그동안 카운터를 멈춘다(데이터시트 §4.7.6). 두 소비자의 판정은 `scheduler.debugPaused(pause0, pause1)`가 한다. TIMER도 `DBGPAUSE`(리셋값 0x6, DBG0·DBG1 모두 1, 비트 0은 예약)에 따라 카운터와 알람을 멈춘다(§4.6.5). 그래서 기본값에서는 `vCont;c:2`로 core1만 실행하는 동안 TIMER가 멈춰, core1의 `sleep_ms` 같은 TIMER 대기가 끝나지 않는다. 실물과 같은 동작이다. `PAUSE` 레지스터는 펌웨어가 쓴 값만 보인다.
   - 멈춤 표시는 다음 계속 실행(`c`, `vCont;c`)이 새로 정하고, 단계 실행(`vCont;s`)과 마지막 연결 해제가 모두 푼다.
   - 단계 실행 중의 BKPT는 단계 응답 하나로만 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다. BKPT를 실행한 코어가 단계 대상이 아니면 단계 응답 대신 그 스레드의 정지(`T05thread:N;`)로 알린다.
 - `rp2040.setInterrupt(irq, value)`: 두 코어에 전달한다. IRQ 13은 이 경로를 쓰지 않고 IO_BANK0이 코어별로 정한다.

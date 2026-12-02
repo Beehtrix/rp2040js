@@ -36,6 +36,10 @@ const INTR = 0xa4;
 const INT_MASK = 0xff;
 
 /* CHn_CSR bits */
+// CSR에서 저장하는 비트(표 538): DIVMODE[5:4], B_INV, A_INV, PH_CORRECT, EN. PH_ADV·PH_RET은 SC라 저장하지 않는다.
+const CSR_STORED_BITS = 0x3f;
+// DIV: INT[11:4], FRAC[3:0](표 539)
+const DIV_STORED_BITS = 0xfff;
 const CSR_PH_ADV = 1 << 7;
 const CSR_PH_RET = 1 << 6;
 const CSR_DIVMODE_SHIFT = 4;
@@ -138,7 +142,7 @@ class PWMChannel {
           this.updateDoubleBuffered();
         }
         // PH_ADV and PH_RET are self-clearing, so they never appear in the stored csr value
-        this.csr = value & ~(CSR_PH_ADV | CSR_PH_RET);
+        this.csr = value & CSR_STORED_BITS;
         this.divMode = (this.csr >> CSR_DIVMODE_SHIFT) & CSR_DIVMODE_MASK;
         this.setBDirection(this.divMode === PWMDivMode.FreeRunning);
         this.updateEnable();
@@ -157,7 +161,7 @@ class PWMChannel {
         this.refreshOutputs();
         break;
       case CHn_DIV: {
-        this.div = value & 0x000f_ffff;
+        this.div = value & DIV_STORED_BITS;
         const intValue = (value >> 4) & 0xff;
         const fracValue = value & 0xf;
         this.timer.prescaler = (intValue ? intValue : 256) + fracValue / 16;

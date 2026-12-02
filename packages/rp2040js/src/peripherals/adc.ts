@@ -356,7 +356,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
         this.interrupts.refresh();
         break;
       case DIV:
-        this.clockDiv = value;
+        // INT[23:8], FRAC[7:0](표 526)
+        this.clockDiv = value & 0x00ffffff;
         break;
       default:
         super.writeUint32(offset, value);

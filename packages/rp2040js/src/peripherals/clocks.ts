@@ -874,7 +874,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         this.usbCtrl = value;
         break;
       case CLK_USB_DIV:
-        this.usbDiv = value;
+        // INT[9:8]만 있다(표 252). 하위 8비트는 예약이다.
+        this.usbDiv = value & 0x300;
         break;
       case CLK_ADC_CTRL:
         this.adcCtrl = value;

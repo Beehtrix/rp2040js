@@ -7,6 +7,12 @@ const PLL_PWR = 0x04; // Power control
 const PLL_FBDIV_INT = 0x08; // Feedback divisor
 const PLL_PRIM = 0x0c; // Primary post dividers
 
+// 쓸 수 있는 비트. 나머지는 예약이라 저장하지 않는다(표 276~279). CS의 LOCK[31]은 RO다.
+const PLL_CS_WRITE_BITS = 0x13f; // BYPASS[8], REFDIV[5:0]
+const PLL_PWR_WRITE_BITS = 0x2d; // VCOPD[5], POSTDIVPD[3], DSMPD[2], PD[0]
+const PLL_FBDIV_INT_WRITE_BITS = 0xfff;
+const PLL_PRIM_WRITE_BITS = 0x77000; // POSTDIV1[18:16], POSTDIV2[14:12]
+
 // PLL_CS bits
 const PLL_CS_LOCK = 1 << 31;
 const PLL_CS_BYPASS = 1 << 8;
@@ -116,16 +122,16 @@ export class RPPLL extends BasePeripheral implements Peripheral, ClockSource {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case PLL_CS:
-        this.cs = value;
+        this.cs = value & PLL_CS_WRITE_BITS;
         break;
       case PLL_PWR:
-        this.pwr = value;
+        this.pwr = value & PLL_PWR_WRITE_BITS;
         break;
       case PLL_FBDIV_INT:
-        this.fbdivInt = value;
+        this.fbdivInt = value & PLL_FBDIV_INT_WRITE_BITS;
         break;
       case PLL_PRIM:
-        this.prim = value;
+        this.prim = value & PLL_PRIM_WRITE_BITS;
         break;
       default:
         super.writeUint32(offset, value);
