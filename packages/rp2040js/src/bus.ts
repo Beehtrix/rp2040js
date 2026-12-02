@@ -245,8 +245,9 @@ export class RPBus {
         }
         break;
       case WINDOW_XIP:
-        // 0x10 창 쓰기는 캐시 항목 삭제로만 동작하고 flash를 바꾸지 않는다(데이터시트 §2.6.3.2 표 156, §2.6.3).
-        // 경고와 버스 폴트 없이 버린다. 폭과 CTRL.EN 상태에 관계없이 같다(가정). 창은 flash 크기와 같은 16MB다.
+        // 데이터시트는 0x10 창 쓰기를 캐시 항목 삭제로만 설명한다(§2.6.3.2, §2.6.3.6 표 156).
+        // flash를 바꾸지 않는 것은 이 설명에서 끌어낸 해석이다. 경고와 버스 폴트 없이 버린다.
+        // 폭과 CTRL.EN 상태에 관계없이 같다(가정). 창은 flash 크기와 같은 16MB다.
         // pico-sdk xip_cache_invalidate_range()가 이 창에 0을 쓴다.
         return;
       case WINDOW_XIP_MIRROR:

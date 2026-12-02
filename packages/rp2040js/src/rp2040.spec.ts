@@ -14,7 +14,7 @@ const NVIC_ISPR = 0xe000e200;
 const NVIC_ICPR = 0xe000e280;
 
 /**
- * 0x10 창 쓰기는 flash를 바꾸지 않으므로(데이터시트 §2.6.3.2) 벡터 테이블과 처리기 코드는 flash 배열에 직접 쓴다.
+ * 0x10 창 버스 쓰기는 flash를 바꾸지 않으므로(`docs/design/02-bus.md`) 벡터 테이블과 처리기 코드는 flash 배열에 직접 쓴다.
  */
 function writeFlash32(rp2040: RP2040, address: number, value: number) {
   rp2040.flashView.setUint32(address - 0x10000000, value, true);
