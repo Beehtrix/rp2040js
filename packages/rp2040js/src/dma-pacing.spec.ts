@@ -180,7 +180,33 @@ describe('PacingTimer: 큰 시각과 소수 주기', () => {
   });
 });
 
+describe('PacingTimer: 큰 시각의 부동소수 잡음', () => {
+  // 주기 번호가 1e11이면 시각은 7.5e11 ns이고 부동소수 한 단위가 약 1.2e-4 ns다. 알람 시각에 낀 잡음이 주기 경계를 넘어서는 안 된다.
+  it('주기 1e11 근처의 TREQ 시각에서 한 단계씩만 나아간다', () => {
+    const cycle = 1e9 / 133e6;
+    const timer = new PacingTimer();
+    timer.restart(1, 1, 0);
+    let cycleNumber = 100_000_000_000;
+    let at = cycleNumber * cycle;
+    for (let i = 0; i < 5; i++) {
+      const next = timer.nextTreq(at, cycle) as number;
+      cycleNumber++;
+      expect(next).toBe(cycleNumber * cycle);
+      // 알람이 울린 시각은 계산한 시각과 부동소수 한 단위쯤 다를 수 있다.
+      at = next + (i % 2 ? 1 : -1) * Math.abs(next) * 2e-16;
+    }
+  });
+});
+
 describe('PacingTimer: 주기 길이가 바뀔 때', () => {
+  it('restart한 뒤에는 이전 주기 길이를 잊어 첫 조회가 위상을 옮기지 않는다', () => {
+    const timer = new PacingTimer();
+    timer.restart(1, 3, 0);
+    expect(timer.nextTreq(0, 8)).toBe(24);
+    timer.restart(1, 3, 100); // 그 사이 clk_sys가 바뀌었다
+    expect(timer.nextTreq(130, 4)).toBe(136); // restart한 100 ns 기준 9주기째. 이전 주기를 기억하면 130 ns부터 새로 센 142가 된다
+  });
+
   it('주기 길이가 바뀐 뒤 첫 조회에서 위상을 그 시각부터 새로 시작한다', () => {
     const timer = new PacingTimer();
     timer.restart(1, 3, 0);

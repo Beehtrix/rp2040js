@@ -375,6 +375,16 @@ describe('DMA 버스 오류 정지: 비정렬 주소', () => {
     expect(ctrl(cpu) & BUSY).toBe(0);
   });
 
+  it('16비트·8비트 접근이 매핑 안 된 주소에 닿으면 오류다(홀수 주소 포함)', () => {
+    const { clock, cpu } = setup();
+    copy(cpu, 0, { read: UNMAPPED + 1, write: DST, count: 1, sizeCode: 1 });
+    clock.advance(1);
+    expect(ctrl(cpu) & READ_ERROR).toBe(READ_ERROR);
+    copy(cpu, 1, { read: SRC, write: UNMAPPED + 1, count: 1, sizeCode: 1 });
+    clock.advance(1);
+    expect(ctrl(cpu, 1) & WRITE_ERROR).toBe(WRITE_ERROR);
+  });
+
   it('비정렬이면서 매핑 안 된 주소를 32비트로 읽으면 오류다', () => {
     const { clock, cpu } = setup();
     copy(cpu, 0, { read: UNMAPPED + 1, write: DST, count: 1 });

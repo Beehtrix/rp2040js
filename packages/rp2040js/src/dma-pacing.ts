@@ -4,7 +4,7 @@
 
 // 주기 경계에 닿은 시각을 가려내는 허용 오차(주기 단위). 알람 시각에 낀 부동소수 잡음을 흡수한다.
 const BOUNDARY_TOLERANCE = 1e-6;
-const BOUNDARY_RELATIVE_TOLERANCE = 1e-12;
+const BOUNDARY_RELATIVE_TOLERANCE = 1e-14;
 
 /** `floor(count * x / y)`. `count`가 커도 정확하도록 몫과 나머지로 나눠 계산한다. */
 function floorMulDiv(count: number, x: number, y: number) {
