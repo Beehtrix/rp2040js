@@ -143,8 +143,9 @@ const DISABLE_CLEARED_INTERRUPTS = R_TX_OVER | R_RX_OVER | R_RX_UNDER | R_ACTIVI
 // IC_CON에서 쓸 수 있는 비트(표 474). bit 10은 RO, bit 31:11은 Reserved다.
 const IC_CON_WRITE_MASK = 0x3ff;
 
-// IC_ENABLE[0]=0일 때만 쓸 수 있는 설정 레지스터(표 474·475·476·478~481·511).
+// IC_ENABLE[0]=0일 때만 쓸 수 있는 설정 레지스터(표 474·475·476·478~481·502·504·508·511).
 // IC_TAR는 표 475 설명과 §4.3.6.3 Note를 따른다. 켜진 동안 쓰기를 무시하는 것은 가정이다.
+// IC_SLV_DATA_NACK_ONLY는 slave 비활성 조건(IC_STATUS[6]=0)도 있다. slave 활동을 모델링하지 않아 IC_ENABLE[0]만 본다.
 const DISABLED_ONLY_REGISTERS = new Set([
   IC_CON,
   IC_TAR,
@@ -153,8 +154,19 @@ const DISABLED_ONLY_REGISTERS = new Set([
   IC_SS_SCL_LCNT,
   IC_FS_SCL_HCNT,
   IC_FS_SCL_LCNT,
+  IC_SDA_HOLD,
+  IC_SLV_DATA_NACK_ONLY,
+  IC_SDA_SETUP,
   IC_FS_SPKLEN,
 ]);
+// 쓰기 비트와 리셋값(표 475·502·504·508)
+const IC_TAR_MASK = 0xfff;
+const IC_TAR_ADDRESS_MASK = 0x3ff;
+const IC_SDA_HOLD_MASK = 0xffffff;
+const IC_SDA_HOLD_RESET = 0x0001;
+const IC_SDA_SETUP_MASK = 0xff;
+const IC_SDA_SETUP_RESET = 0x64;
+const IC_SLV_DATA_NACK_ONLY_MASK = 0x1;
 // 하드웨어가 보정하는 최솟값(표 478~481, 511)
 const SCL_HCNT_MIN = 6;
 const SCL_LCNT_MIN = 8;
@@ -201,6 +213,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   intRaw = 0;
   intEnable = INTR_MASK_RESET;
   private spikelen = 0x07;
+  private sdaHold = IC_SDA_HOLD_RESET;
+  private sdaSetup = IC_SDA_SETUP_RESET;
+  private slaveDataNackOnly = 0;
 
   /**
    * IC_RAW_INTR_STAT 값(표 484). 저장한 사건 비트에 FIFO 수준으로 계산한 레벨 비트를 더한다.
@@ -275,6 +290,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.intRaw = 0;
     this.intEnable = INTR_MASK_RESET;
     this.spikelen = 0x07;
+    this.sdaHold = IC_SDA_HOLD_RESET;
+    this.sdaSetup = IC_SDA_SETUP_RESET;
+    this.slaveDataNackOnly = 0;
     this.checkInterrupts();
   }
 
@@ -381,13 +399,14 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.state = I2CState.Connect;
     this.setInterrupts(R_START_DET);
     const addressMask = this.masterBits === 10 ? 0x3ff : 0xff;
-    this.onConnect(this.targetAddress & addressMask, mode);
+    this.onConnect(this.targetAddress & IC_TAR_ADDRESS_MASK & addressMask, mode);
   }
 
   completeConnect(ack: boolean, nackByte = 0) {
     if (!ack || this.stop) {
       if (!ack) {
-        if (!this.targetAddress) {
+        // General Call·START BYTE(bit 11:10)는 모델링하지 않는다. 주소 0을 General Call로 본다.
+        if (!(this.targetAddress & IC_TAR_ADDRESS_MASK)) {
           this.abort(ABRT_GCALL_NOACK);
         } else if (this.control & IC_10BITADDR_MASTER) {
           this.abort(nackByte === 0 ? ABRT_10ADDR1_NOACK : ABRT_10ADDR2_NOACK);
@@ -559,7 +578,11 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       case IC_RXFLR:
         return this.rxFIFO.itemCount;
       case IC_SDA_HOLD:
-        return 0x01;
+        return this.sdaHold;
+      case IC_SDA_SETUP:
+        return this.sdaSetup;
+      case IC_SLV_DATA_NACK_ONLY:
+        return this.slaveDataNackOnly;
       case IC_TX_ABRT_SOURCE: {
         const value = this.abortSource;
         this.abortSource &= ABRT_SBYTE_NORSTRT; // Clear IC_TX_ABRT_SOURCE, expect for bit 9
@@ -604,7 +627,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_TAR:
-        this.targetAddress = value & 0x3ff;
+        this.targetAddress = value & IC_TAR_MASK;
         return;
 
       case IC_SAR:
@@ -637,12 +660,17 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         this.fsClockLowPeriod = Math.max(value & 0xffff, SCL_LCNT_MIN);
         return;
 
+      // 표 502·504·508: 값만 저장한다. hold·setup 타이밍과 slave NACK는 모델링하지 않는다.
       case IC_SDA_HOLD:
-        if (!(value & ENABLE)) {
-          if (value != 0x1) {
-            this.warn('Unimplemented write to IC_SDA_HOLD');
-          }
-        }
+        this.sdaHold = value & IC_SDA_HOLD_MASK;
+        return;
+
+      case IC_SDA_SETUP:
+        this.sdaSetup = value & IC_SDA_SETUP_MASK;
+        return;
+
+      case IC_SLV_DATA_NACK_ONLY:
+        this.slaveDataNackOnly = value & IC_SLV_DATA_NACK_ONLY_MASK;
         return;
 
       case IC_INTR_MASK:
