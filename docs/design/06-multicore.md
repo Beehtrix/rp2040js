@@ -6,7 +6,7 @@
 
 | 블록                    | 코어별                                                                                            | 공유                                     | 근거            |
 | ----------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------- |
-| `CortexM0Core`          | 레지스터, NVIC, SCB(VTOR·SCR·SHPR), 이벤트 레지스터, WFI·WFE 대기, lockup                         | 없음                                     | §2.3, §2.4      |
+| `CortexM0Core`          | 레지스터, `Nvic`(NVIC와 SHPR), SCB(VTOR·SCR), 이벤트 레지스터, WFI·WFE 대기, lockup               | 없음                                     | §2.3, §2.4      |
 | PPB                     | SysTick, NVIC·SCB 레지스터 창                                                                     | 없음                                     | `ppb.ts` 주석   |
 | SIO                     | `CPUID` 값, FIFO의 수신 쪽·`FIFO_ST`의 `WOF`·`ROE`, 나눗셈기(`DIV_*`), 보간기 `INTERP0`·`INTERP1` | GPIO 출력·OE·입력, spinlock 32개         | §2.3.1          |
 | IO_BANK0                | `PROC0_INTE0`~`PROC0_INTS3`과 `PROC1_INTE0`~`PROC1_INTS3`                                         | `INTR`, `DORMANT_WAKE_*`, 핀 CTRL·STATUS | §2.3.2, §2.19.3 |

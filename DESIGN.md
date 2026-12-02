@@ -17,3 +17,4 @@
 | [멀티코어](docs/design/06-multicore.md)                  | 코어별·공유 상태, 현재 코어 규칙, 실행 순서, SIO FIFO, SEV, 인터럽트 배선, PSM core1 리셋, 검증.     |
 | [DREQ](docs/design/07-dreq.md)                           | `DREQLines`의 레벨 갱신·깨우기 계약, 펄스, 주변장치별 요청 조건, 리셋 소유권, 가정.                  |
 | [리셋 순서표](docs/design/08-reset-sequence.md)          | 칩 리셋과 블록 리셋이 함께 쓰는 표, 비트 이름, pad·IO 짝지우기, 후처리, 오류 처리.                   |
+| [NVIC](docs/design/09-nvic.md)                           | `Nvic`의 예외 선택 순서, 코어와 주고받는 `take`·`activate`·`deactivate`, pending 래치, NMI, 리셋.    |
