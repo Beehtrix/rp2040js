@@ -180,35 +180,77 @@ describe('RPSPI: DMA 요청(DREQ)', () => {
     expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
   });
 
-  it('DMA 채널을 먼저 켜도 TXDMAE를 쓰기 전에는 SSPDR로 전송하지 않는다', () => {
-    const clock = new MockClock();
-    const rp2040 = new RP2040(clock);
-    const sent: number[] = [];
-    rp2040.spi[0].onTransmit = (value) => {
-      sent.push(value);
-      rp2040.spi[0].completeTransmit(0);
-    };
-    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+  // 마지막으로 켜는 조건이 SSE든 TXDMAE든, 그 쓰기에서 TX DREQ가 서며 기다리던 채널이 깨어나야 한다
+  it.each([
+    { label: 'SSPDMACR.TXDMAE', first: SSPCR1, firstValue: SSE, last: SSPDMACR, lastValue: TXDMAE },
+    { label: 'SSPCR1.SSE', first: SSPDMACR, firstValue: TXDMAE, last: SSPCR1, lastValue: SSE },
+  ])(
+    'DMA 채널을 먼저 켜도 $label 비트를 켜기 전에는 SSPDR로 전송하지 않는다',
+    ({ first, firstValue, last, lastValue }) => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      const sent: number[] = [];
+      rp2040.spi[0].onTransmit = (value) => {
+        sent.push(value);
+        rp2040.spi[0].completeTransmit(0);
+      };
+      rp2040.writeUint32(SSPCR0, DSS_8BIT);
+      rp2040.writeUint32(first, firstValue);
+      rp2040.writeUint8(0x20001000, 0x5a);
+      // 채널 0: SRAM 1바이트를 SSPDR로, SPI0 TX DREQ로 페이싱
+      rp2040.writeUint32(DMA_CH0_READ_ADDR, 0x20001000);
+      rp2040.writeUint32(DMA_CH0_WRITE_ADDR, SSPDR);
+      rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 1);
+      rp2040.writeUint32(
+        DMA_CH0_CTRL_TRIG,
+        DMA_EN | (DREQChannel.DREQ_SPI0_TX << DMA_TREQ_SEL_SHIFT),
+      );
+      clock.advance(10);
+      expect(sent).toEqual([]);
+      rp2040.writeUint32(last, lastValue);
+      clock.advance(10);
+      expect(sent).toEqual([0x5a]);
+    },
+  );
+
+  it('TXDMAE만 켜면 RX FIFO에 데이터가 있어도 RX DREQ는 서지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(SSPCR1, SSE);
-    rp2040.writeUint8(0x20001000, 0x5a);
-    // 채널 0: SRAM 1바이트를 SSPDR로, SPI0 TX DREQ로 페이싱
-    rp2040.writeUint32(DMA_CH0_READ_ADDR, 0x20001000);
-    rp2040.writeUint32(DMA_CH0_WRITE_ADDR, SSPDR);
-    rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 1);
-    rp2040.writeUint32(
-      DMA_CH0_CTRL_TRIG,
-      DMA_EN | (DREQChannel.DREQ_SPI0_TX << DMA_TREQ_SEL_SHIFT),
-    );
-    clock.advance(10);
-    expect(sent).toEqual([]);
+    rp2040.writeUint32(SSPDR, 0x12); // RX FIFO 1개, TX FIFO 빔
     rp2040.writeUint32(SSPDMACR, TXDMAE);
-    clock.advance(10);
-    expect(sent).toEqual([0x5a]);
+    expect(spiDREQ(rp2040)).toEqual({ tx: true, rx: false });
   });
 
-  it('SSPDMACR는 bit 1:0만 저장한다', () => {
+  it('RX FIFO가 가득 차도 RX DREQ는 서 있다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDMACR, RXDMAE);
+    for (let i = 0; i < 8; i++) rp2040.writeUint32(SSPDR, i); // RX FIFO 8칸을 채운다
+    expect(spiDREQ(rp2040).rx).toBe(true);
+  });
+
+  it('reset() 뒤 SSPDMACR는 0이고 서 있던 DREQ가 내려가며 SSE만 켜서는 다시 서지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x12);
+    rp2040.writeUint32(SSPDMACR, TXDMAE | RXDMAE);
+    expect(spiDREQ(rp2040)).toEqual({ tx: true, rx: true });
+    rp2040.reset();
+    expect(rp2040.readUint32(SSPDMACR)).toBe(0);
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
+    // SSPDMACR 리셋값 0이 TX DREQ를 막는다
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(spiDREQ(rp2040).tx).toBe(false);
+  });
+
+  it('SSPDMACR는 bit 1:0만 저장하고 예약 비트만 쓰면 DREQ가 서지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(SSPDMACR, 0xffffffff);
     expect(rp2040.readUint32(SSPDMACR)).toBe(TXDMAE | RXDMAE);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x12); // RX FIFO 1개, TX FIFO 빔
+    rp2040.writeUint32(SSPDMACR, 0xfffffffc);
+    expect(rp2040.readUint32(SSPDMACR)).toBe(0);
+    expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
   });
 });
