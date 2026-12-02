@@ -54,6 +54,10 @@ export type { ClockListener } from './peripherals/clocks.js';
 // bootFromFlash가 쓰는 레지스터 오프셋. IO_QSPI GPIO_QSPI_SS_CTRL(표 327)과 SSI SER(표 603)이다.
 const IO_QSPI_SS_CTRL = 0x0c;
 const SSI_SER = 0x10;
+// RESETS RESET 오프셋과 bootrom B1이 flash 부팅에서 리셋을 푸는 블록(표 203 bit 21 TIMER, 6 IO_QSPI, 9 PADS_QSPI).
+// bootrom 실행 기록에서 얻은 값이다. test:bootrom-boot가 부트 2단계 진입 때 RESET 값으로 확인한다.
+const RESETS_RESET = 0x0;
+const BOOTROM_UNRESET_BLOCKS = (1 << 21) | (1 << 9) | (1 << 6);
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -301,7 +305,8 @@ export class RP2040 {
 
   /**
    * bootrom을 건너뛰고 flash 시작 주소(`0x10000000`)의 부트 2단계부터 실행하도록 준비한다.
-   * bootrom이 부트 2단계로 넘어가기 전에 하는 QSPI 설정 중 flash 명령에 필요한 두 가지를 대신 한다.
+   * bootrom이 부트 2단계로 넘어가기 전에 하는 설정 중 아래 세 가지를 대신 한다.
+   * - RESETS `RESET`에서 TIMER·IO_QSPI·PADS_QSPI의 리셋을 푼다. 다른 블록은 리셋 상태(표 203 리셋값)로 둔다.
    * - IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0(`xip_ss_n`)으로 써서 SS를 SSI에 연결한다.
    * - SSI `SER`에 1을 써서 슬레이브 0을 선택한다.
    *
@@ -312,6 +317,11 @@ export class RP2040 {
    * 넘어간다. 0이 아니면 그 주소로 돌아간다(pico-sdk `exit_from_boot2`).
    */
   bootFromFlash() {
+    // 1→0 쓰기라 블록을 리셋하지 않는다
+    this.resets.writeUint32(
+      RESETS_RESET,
+      this.resets.readUint32(RESETS_RESET) & ~BOOTROM_UNRESET_BLOCKS,
+    );
     this.ioQspi.writeUint32(IO_QSPI_SS_CTRL, 0);
     this.ssi.writeUint32(SSI_SER, 1);
     this.core.LR = 0;
@@ -389,17 +399,26 @@ export class RP2040 {
    *   9 PADS_QSPI, 10 PIO0, 11 PIO1, 12 PLL_SYS, 13 PLL_USB, 14 PWM, 15 RTC, 16 SPI0, 17 SPI1, 18 SYSCFG,
    *   19 SYSINFO, 20 TBMAN, 21 TIMER, 22 UART0, 23 UART1, 24 USBCTRL.
    * - JTAG·SYSINFO·TBMAN은 모델에 바뀌는 상태가 없어 아무것도 하지 않는다.
-   * - GPIO pad는 RPIO.reset()이 IO_BANK0와 함께 돌린다. PADS_BANK0만 리셋하면 VOLTAGE_SELECT만 돌아간다.
+   * - GPIO pad 레지스터는 PADS_BANK0 블록이다. IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면
+   *   pad 레지스터에 리셋값을 쓴 것처럼 돌아간다. 둘을 함께 리셋하면 RPIO.reset()이 함께 돌린다.
    * - PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 RPClocks가 마지막 값을 유지한다.
    *   펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
-   * - DMA만 리셋하면 DREQ 레벨도 지워진다. 다른 주변장치는 FIFO가 바뀔 때 DREQ를 다시 낸다.
+   * - DREQ는 주변장치가 내는 신호다. DMA를 리셋해도 다른 주변장치의 DREQ 레벨은 그대로 둔다.
+   * - PIO·PWM을 리셋하고 IO_BANK0는 리셋하지 않으면 바뀐 핀 출력을 GPIO에 알린다.
    * - 순서는 reset()과 같다. 시계 알람을 쓰는 블록부터 멈춘다.
    */
   resetBlocks(mask: number) {
     const has = (bit: number) => (mask & (1 << bit)) !== 0;
     if (has(21)) this.timer.reset();
     if (has(15)) this.rtc.reset();
-    if (has(2)) this.dma.reset();
+    if (has(2)) {
+      const dreq = [...this.dma.dreq];
+      this.dma.reset();
+      // 함께 리셋하는 주변장치는 아래 reset()에서 자기 DREQ를 다시 정한다
+      dreq.forEach((level, channel) => {
+        this.dma.dreq[channel] = !!level;
+      });
+    }
     if (has(10)) this.pio[0].reset();
     if (has(11)) this.pio[1].reset();
     if (has(24)) this.usbCtrl.reset();
@@ -417,10 +436,19 @@ export class RP2040 {
     if (has(18)) this.sysCfg.reset();
     if (has(6)) this.ioQspi.reset();
     if (has(9)) this.padsQspi.reset();
-    if (has(8)) this.padsBank0.reset();
-    if (has(5)) this.ioBank0.reset();
+    if (has(8)) {
+      this.padsBank0.reset();
+      if (!has(5)) this.padsBank0.resetGpioPads();
+    }
+    if (has(5)) this.ioBank0.reset(has(8));
     // 리셋한 IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
     if (has(6) || has(9)) this.ssi.updateChipSelect();
+    // IO_BANK0 리셋은 RPIO.reset()이 핀을 다시 맞춘다
+    if (!has(5) && (has(10) || has(11) || has(14))) {
+      for (const pin of this.gpio) {
+        pin.checkForUpdates();
+      }
+    }
   }
 
   /** `core`의 PPB. PPB는 코어마다 하나다. */

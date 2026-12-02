@@ -1,5 +1,6 @@
 import { FUNCTION_PWM, GPIOPin } from '../gpio-pin.js';
 import { RP2040 } from '../rp2040.js';
+import { GPIO_PAD_RESET } from './pads.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const GPIO_CTRL_LAST = 0x0ec;
@@ -19,9 +20,6 @@ const DORMANT_WAKE_INTE0 = 0x160;
 const DORMANT_WAKE_INTF0 = 0x170;
 const DORMANT_WAKE_INTS0 = 0x180;
 const DORMANT_WAKE_INTS3 = 0x18c;
-
-// GPIO0~29 pad 리셋값(표 346): IE=1, DRIVE=4 mA, PDE=1, SCHMITT=1
-const GPIO_PAD_RESET = 0x56;
 
 export class RPIO extends BasePeripheral implements Peripheral {
   // dormant_wake의 핀별 4비트 INTE·INTF. GPIOPin의 공개 필드를 늘리지 않으려고 여기에 둔다.
@@ -49,16 +47,16 @@ export class RPIO extends BasePeripheral implements Peripheral {
   }
 
   /**
-   * IO_BANK0 레지스터와 PADS_BANK0 pad를 리셋값으로 돌린다. pad 리셋값은 0x56이다(표 346).
-   * 두 블록을 함께 돌려야 리셋 도중 에지 인터럽트가 생기지 않는다.
+   * IO_BANK0 레지스터를 리셋값으로 돌린다. `resetPads`가 true면 PADS_BANK0 pad도 리셋값 0x56(표 346)으로 돌린다.
+   * 두 블록을 함께 돌려야 리셋 도중 에지 인터럽트가 생기지 않는다. false면 pad 값은 그대로다.
    */
-  reset() {
+  reset(resetPads = true) {
     this.dormantWakeEnable.fill(0);
     this.dormantWakeForce.fill(0);
     this.proc1Enable.fill(0);
     this.proc1Force.fill(0);
     for (const pin of this.rp2040.gpio) {
-      pin.reset(GPIO_PAD_RESET);
+      pin.reset(resetPads ? GPIO_PAD_RESET : pin.padValue);
     }
     this.rp2040.updateIOInterrupt();
   }

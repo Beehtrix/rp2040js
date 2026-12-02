@@ -4,6 +4,8 @@
 // - flag가 없고 SS가 high면 flash 부팅을 한다. 03h 읽기로 부트 2단계 256바이트를
 //   SRAM5 끝 256바이트(0x20041f00)에 복사하고 CRC32가 맞으면 그 주소로 들어간다(§2.8.1.2, §2.8.1.3.1).
 // - 같은 인스턴스에서 reset()하면 flash를 지우지 않으므로 같은 명령 수로 부트 2단계에 다시 들어간다.
+// - RESETS RESET은 0x1ffffff(표 203)에서 시작한다. bootrom은 TIMER·IO_QSPI·PADS_QSPI만 리셋에서 푼다.
+//   bootFromFlash()도 같은 값을 만든다.
 import { ConsoleLogger, LogLevel, RP2040, Simulator } from '@cp949/rp2040js';
 import { bootromB1 } from '../bootrom.js';
 
@@ -19,6 +21,9 @@ const SAFE_MODE_LOOP = [0x30, 0x32];
 // bootrom이 부트 2단계를 복사하고 들어가는 주소(SRAM5)
 const BOOT2_ENTRY = 0x20041f00;
 const BOOT2_SIZE = 256;
+// 부트 2단계 진입 때 RESETS RESET. 표 203 bit 21 TIMER, 9 PADS_QSPI, 6 IO_QSPI만 0이다.
+const RESETS_RESET = 0x4000c000;
+const RESET_AT_BOOT2 = 0x1ffffff & ~((1 << 21) | (1 << 9) | (1 << 6));
 
 /** 부트 2단계 CRC32. 다항식 0x04c11db7, 반사 없음, 초깃값 0xffffffff, 최종 XOR 0이다(§2.8.1.3.1). */
 function boot2Crc32(data: Uint8Array) {
@@ -117,7 +122,25 @@ function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
       fail(`${label}: SRAM5에 복사한 부트 2단계가 flash와 다르다 (오프셋 ${index})`);
     }
   }
+  const resetReg = mcu.readUint32(RESETS_RESET);
+  if (resetReg !== RESET_AT_BOOT2) {
+    fail(
+      `${label}: 부트 2단계 진입 때 RESETS RESET이 0x${resetReg.toString(16)}이다 (기대 0x${RESET_AT_BOOT2.toString(16)})`,
+    );
+  }
   return steps;
+}
+
+// bootrom 없이 시작하는 bootFromFlash()도 bootrom과 같은 블록만 리셋에서 푼다
+{
+  const { mcu } = createBootedChip();
+  mcu.bootFromFlash();
+  const resetReg = mcu.readUint32(RESETS_RESET);
+  if (resetReg !== RESET_AT_BOOT2) {
+    fail(
+      `bootFromFlash() 뒤 RESETS RESET이 0x${resetReg.toString(16)}이다 (기대 0x${RESET_AT_BOOT2.toString(16)})`,
+    );
+  }
 }
 
 // 전원 인가 리셋 뒤에는 flash의 부트 2단계를 SRAM5로 복사해 들어간다.

@@ -33,6 +33,8 @@ bootrom은 부트 2단계 전에 FUNCSEL 0과 `SER`=1을 쓴다. 두 레지스�
 
 `RP2040.bootFromFlash()`가 두 값을 쓰고 PC를 `0x10000000`에 둔다. 데모도 이 메서드로 시작한다.
 
+bootrom B1은 flash 부팅에서 RESETS의 TIMER·IO_QSPI·PADS_QSPI만 리셋에서 푼다(실행 기록: SET·CLR `0x200240`, 다시 SET·CLR `0x240`). 다른 블록은 표 203 리셋값대로 리셋 상태다. `bootFromFlash()`도 이 세 블록만 푼다. `test:bootrom-boot`가 부트 2단계 진입 때의 `RESET` 값(`0x1dffdbf`)으로 둘을 확인한다.
+
 ## 리셋
 
 `RP2040.reset()`은 QSPI·XIP 경로를 리셋값으로 돌린다. bootrom과 부트 2단계가 이 상태를 전제로 SSI와 flash를 설정하기 때문이다.

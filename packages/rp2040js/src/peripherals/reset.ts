@@ -7,15 +7,14 @@ const RESET_DONE = 0x8; //Reset Done
 const ALL_BLOCKS = 0x1ffffff;
 
 export class RPReset extends BasePeripheral implements Peripheral {
-  // 표 203의 리셋값은 0x1ffffff(모든 블록이 리셋 상태)다. 모델은 bootrom이 블록을 푼 뒤 상태를
-  // 모든 블록이 풀린 것(0)으로 근사한다(가정). bootrom이 풀어 둔 IO_QSPI·PADS_QSPI 등을 전제로
-  // RESET_DONE만 기다리는 펌웨어를 bootrom 없이 실행할 수 있다.
-  private resetReg: number = 0;
+  // 표 203: 리셋값은 0x1ffffff다. §2.14.1: 전원 인가 때 모든 블록이 리셋 상태다.
+  // bootrom 없이 시작하면 RP2040.bootFromFlash()가 bootrom이 푸는 블록을 대신 푼다.
+  private resetReg: number = ALL_BLOCKS;
   private wdsel: number = 0;
 
-  /** 모델의 시작 상태(모든 블록이 리셋에서 풀림)로 돌린다. */
+  /** 전원 인가 상태(모든 블록이 리셋 상태)로 돌린다. 블록 리셋은 하지 않는다. */
   reset() {
-    this.resetReg = 0;
+    this.resetReg = ALL_BLOCKS;
     this.wdsel = 0;
   }
 

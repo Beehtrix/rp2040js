@@ -504,6 +504,8 @@ export class RPPWM extends BasePeripheral implements Peripheral {
 
   reset() {
     this.gpioDirection = 0xffffffff;
+    // 리셋하면 출력도 low다. 핀에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 핀 갱신으로 맞춘다.
+    this.gpioValue = 0;
     for (const channel of this.channels) {
       channel.reset();
     }
