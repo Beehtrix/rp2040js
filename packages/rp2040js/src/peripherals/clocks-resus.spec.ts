@@ -1,7 +1,7 @@
 // 클록 복구(RESUS)를 RP2040 버스로 확인한다. 공개 API만 쓴다.
 // 근거: 데이터시트 §2.15.5(clk_sys 복구), 표 238(CLK_SYS_RESUS_CTRL), 표 239(CLK_SYS_RESUS_STATUS).
 // pico-sdk `clocks_enable_resus()`·`clocks_handle_resus()`의 레지스터 순서를 따른다.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
@@ -15,6 +15,12 @@ const CLK_USB_DIV = CLOCKS_BASE + 0x58;
 const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
 const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
 const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
+const WAKE_EN0 = CLOCKS_BASE + 0xa0;
+const WAKE_EN1 = CLOCKS_BASE + 0xa4;
+const SLEEP_EN0 = CLOCKS_BASE + 0xa8;
+const SLEEP_EN1 = CLOCKS_BASE + 0xac;
+const ENABLED0 = CLOCKS_BASE + 0xb0;
+const ENABLED1 = CLOCKS_BASE + 0xb4;
 const INTR = CLOCKS_BASE + 0xb8;
 const INTE = CLOCKS_BASE + 0xbc;
 const INTF = CLOCKS_BASE + 0xc0;
@@ -476,6 +482,77 @@ describe('CLOCKS 인터럽트', () => {
   });
 });
 
+// WAKE_EN0·SLEEP_EN0은 32비트 전부, WAKE_EN1·SLEEP_EN1은 [14:0]이 정의돼 있고 리셋값은 정의된 비트가 모두 1이다.
+// 클록 게이팅은 하지 않고 저장만 한다. ENABLED0·ENABLED1은 WAKE_EN 값과 같게 읽는다(가정).
+describe('CLOCKS WAKE_EN·SLEEP_EN·ENABLED 레지스터', () => {
+  const EN1_MASK = 0x7fff;
+
+  it('리셋 직후 정의된 비트가 모두 1이고 ENABLED는 WAKE_EN과 같다', () => {
+    const { rp2040 } = createRP2040();
+    expect(rp2040.readUint32(WAKE_EN0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(WAKE_EN1)).toEqual(EN1_MASK);
+    expect(rp2040.readUint32(SLEEP_EN0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(SLEEP_EN1)).toEqual(EN1_MASK);
+    expect(rp2040.readUint32(ENABLED0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(ENABLED1)).toEqual(EN1_MASK);
+  });
+
+  it.each([
+    { register: 'WAKE_EN0', address: WAKE_EN0, mask: 0xffffffff },
+    { register: 'WAKE_EN1', address: WAKE_EN1, mask: EN1_MASK },
+    { register: 'SLEEP_EN0', address: SLEEP_EN0, mask: 0xffffffff },
+    { register: 'SLEEP_EN1', address: SLEEP_EN1, mask: EN1_MASK },
+  ])('$register는 쓴 값을 정의된 비트만 저장하고 경고하지 않는다', ({ address, mask }) => {
+    const { rp2040 } = createRP2040();
+    const warn = vi.fn();
+    rp2040.logger = { debug() {}, info() {}, warn, error() {} };
+    rp2040.writeUint32(address, 0x12345678);
+    expect(rp2040.readUint32(address)).toEqual(0x12345678 & mask);
+    rp2040.writeUint32(address, 0xffffffff);
+    expect(rp2040.readUint32(address)).toEqual(mask);
+    rp2040.writeUint32(address, 0);
+    expect(rp2040.readUint32(address)).toEqual(0);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('SET·CLR·XOR 별칭은 저장한 값을 기준으로 계산한다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(WAKE_EN0 | ATOMIC_CLEAR, 0xf0);
+    expect(rp2040.readUint32(WAKE_EN0)).toEqual(0xffffff0f);
+    rp2040.writeUint32(WAKE_EN0 | ATOMIC_XOR, 0xff);
+    expect(rp2040.readUint32(WAKE_EN0)).toEqual(0xfffffff0);
+    rp2040.writeUint32(WAKE_EN1, 0);
+    rp2040.writeUint32(WAKE_EN1 | ATOMIC_SET, 0x5);
+    expect(rp2040.readUint32(WAKE_EN1)).toEqual(0x5);
+  });
+
+  it('ENABLED는 읽기 전용이고 WAKE_EN을 바꾸면 따라간다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(ENABLED0, 0);
+    rp2040.writeUint32(ENABLED1, 0);
+    expect(rp2040.readUint32(ENABLED0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(ENABLED1)).toEqual(EN1_MASK);
+    rp2040.writeUint32(WAKE_EN0, 0x1234);
+    rp2040.writeUint32(WAKE_EN1, 0x56);
+    expect(rp2040.readUint32(ENABLED0)).toEqual(0x1234);
+    expect(rp2040.readUint32(ENABLED1)).toEqual(0x56);
+    rp2040.writeUint32(SLEEP_EN0, 0);
+    expect(rp2040.readUint32(ENABLED0)).toEqual(0x1234);
+  });
+
+  it('칩 리셋이 WAKE_EN·SLEEP_EN을 리셋값으로 돌린다', () => {
+    const { rp2040 } = createRP2040();
+    for (const address of [WAKE_EN0, WAKE_EN1, SLEEP_EN0, SLEEP_EN1]) {
+      rp2040.writeUint32(address, 0);
+    }
+    rp2040.reset();
+    expect(rp2040.readUint32(WAKE_EN0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(WAKE_EN1)).toEqual(EN1_MASK);
+    expect(rp2040.readUint32(SLEEP_EN0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(SLEEP_EN1)).toEqual(EN1_MASK);
+  });
+});
+
 describe('클록 복구: 칩 리셋', () => {
   it('리셋하면 RESUS_CTRL·RESUSSED·clk_ref 전환이 리셋값으로 돌아간다', () => {
     const { clock, rp2040 } = createSdkChip();
@@ -507,6 +584,8 @@ describe('클록 복구: bootrom BOOTSEL 경로', () => {
   it('XOSC·PLL이 꺼진 상태에서 RESUS_CTRL을 켜도 clk_sys를 PLL_SYS로 옮길 때까지 복구하지 않는다', () => {
     const { clock, rp2040 } = createRP2040();
     const writes: Array<[number, number, number]> = [
+      [128, WAKE_EN0, 0xffffffff],
+      [168, WAKE_EN1, 0xffffffff],
       [12272, CLK_REF_CTRL | ATOMIC_CLEAR, 0x3],
       [13657, CLK_SYS_RESUS_CTRL, 0x1ff],
       [14734, CLK_SYS_CTRL | ATOMIC_CLEAR, 0x1],

@@ -60,10 +60,20 @@ const FC0_INTERVAL = 0x90;
 const FC0_SRC = 0x94;
 const FC0_STATUS = 0x98;
 const FC0_RESULT = 0x9c;
+const WAKE_EN0 = 0xa0;
+const WAKE_EN1 = 0xa4;
+const SLEEP_EN0 = 0xa8;
+const SLEEP_EN1 = 0xac;
+const ENABLED0 = 0xb0;
+const ENABLED1 = 0xb4;
 // INTE(0xbc)·INTF(0xc0)·INTS(0xc4)는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
 const CLOCKS_INTR = 0xb8;
 // INTR 비트 0은 CLK_SYS_RESUS다.
 const INTR_CLK_SYS_RESUS = 1 << 0;
+
+// WAKE_EN·SLEEP_EN은 클록 게이팅 없이 저장만 한다(표 248~251). 정의된 비트가 모두 1인 값이 리셋값이다.
+const CLOCK_EN0_MASK = 0xffffffff;
+const CLOCK_EN1_MASK = 0x7fff;
 
 // FC0 레지스터 필드 폭(표 240~245)과 리셋값
 const FC0_REF_KHZ_MASK = 0xfffff;
@@ -215,6 +225,10 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   private fc0Src = 0;
   private fc0Status = 0;
   private fc0Result = 0;
+  private wakeEn0 = CLOCK_EN0_MASK;
+  private wakeEn1 = CLOCK_EN1_MASK;
+  private sleepEn0 = CLOCK_EN0_MASK;
+  private sleepEn1 = CLOCK_EN1_MASK;
   // update()가 한 번이라도 돌았는지. 그 전에는 발진기 주파수를 바꿔도 다시 계산하지 않는다.
   private updated = false;
   // 클록 복구(RESUS). 상태와 윈도우 규칙은 모듈이 갖고, 멈춤 판정과 clk_sys 반영은 RPClocks가 맡는다.
@@ -285,6 +299,10 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.fc0Src = 0;
     this.fc0Status = 0;
     this.fc0Result = 0;
+    this.wakeEn0 = CLOCK_EN0_MASK;
+    this.wakeEn1 = CLOCK_EN1_MASK;
+    this.sleepEn0 = CLOCK_EN0_MASK;
+    this.sleepEn1 = CLOCK_EN1_MASK;
     this.updated = false;
     this.resus.reset();
     this.interrupts.reset();
@@ -754,6 +772,19 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         return this.resus.read();
       case CLK_SYS_RESUS_STATUS:
         return this.resus.resussed ? 1 : 0;
+      case WAKE_EN0:
+        return this.wakeEn0;
+      case WAKE_EN1:
+        return this.wakeEn1;
+      case SLEEP_EN0:
+        return this.sleepEn0;
+      case SLEEP_EN1:
+        return this.sleepEn1;
+      // 가정: ENABLED는 실제로 켜진 클록이다. 게이팅을 모델링하지 않으므로 WAKE_EN과 같게 읽는다.
+      case ENABLED0:
+        return this.wakeEn0;
+      case ENABLED1:
+        return this.wakeEn1;
       case FC0_REF_KHZ:
         return this.fc0RefKhz;
       case FC0_MIN_KHZ:
@@ -851,6 +882,21 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         this.resus.write(value);
         break;
       case CLK_SYS_RESUS_STATUS:
+        break; /* RO */
+      case WAKE_EN0:
+        this.wakeEn0 = (value & CLOCK_EN0_MASK) >>> 0;
+        break;
+      case WAKE_EN1:
+        this.wakeEn1 = value & CLOCK_EN1_MASK;
+        break;
+      case SLEEP_EN0:
+        this.sleepEn0 = (value & CLOCK_EN0_MASK) >>> 0;
+        break;
+      case SLEEP_EN1:
+        this.sleepEn1 = value & CLOCK_EN1_MASK;
+        break;
+      case ENABLED0:
+      case ENABLED1:
         break; /* RO */
       case FC0_REF_KHZ:
         this.fc0RefKhz = value & FC0_REF_KHZ_MASK;
