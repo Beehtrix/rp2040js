@@ -1,7 +1,7 @@
 // XIP 캐시 SRAM 창(0x15000000)을 RP2040 버스와 코어 경계에서 확인한다. 공개 API만 쓴다.
 // 근거: 데이터시트 §2.6.3.1(캐시를 켜지 않으면 16KB SRAM으로 쓴다. 세그먼트 전체에 미러된다),
 // 표 156(CTRL.EN·POWER_DOWN), 표 157(FLUSH는 SRAM 내용에 영향이 없다), §2.8.5(RAM 전용 UF2의 적재처).
-// "처음 내용 0"과 칩 리셋 처리는 데이터시트가 정하지 않은 가정이다.
+// 에라타 RP2040-E9(watchdog 리셋 뒤 캐시가 다시 켜지고 내용은 남는다). "처음 내용 0"은 데이터시트가 정하지 않은 가정이다.
 import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
@@ -218,6 +218,7 @@ describe('XIP SRAM: 내용 보존', () => {
     }
   });
 
+  // 하드웨어는 EN=1 동안 캐시가 같은 메모리를 채워 내용이 바뀔 수 있다. 이 모델은 캐시가 없어 남는다.
   it('EN을 켰다 꺼도 내용이 남는다', () => {
     const rp2040 = createRP2040();
     openSram(rp2040);
@@ -227,7 +228,7 @@ describe('XIP SRAM: 내용 보존', () => {
     expect(rp2040.readUint32(XIP_SRAM + 0x20)).toBe(0xdeadbeef);
   });
 
-  it('POWER_DOWN을 켰다 꺼도 내용이 남는다', () => {
+  it('POWER_DOWN을 켰다 꺼도 내용이 남는다(표 156)', () => {
     const rp2040 = createRP2040();
     openSram(rp2040);
     rp2040.writeUint32(XIP_SRAM + 0x20, 0xdeadbeef);
@@ -255,14 +256,12 @@ describe('XIP SRAM: 내용 보존', () => {
     expect(rp2040.readUint32(XIP_SRAM + 0x20)).toBe(0xdeadbeef);
   });
 
-  it('칩 리셋은 메인 SRAM처럼 내용을 지우지 않는다(가정)', () => {
+  it('칩 리셋은 EN을 1로 돌리고 내용은 지우지 않는다(에라타 RP2040-E9)', () => {
     const rp2040 = createRP2040();
     openSram(rp2040);
     rp2040.writeUint32(XIP_SRAM + 0x20, 0xdeadbeef);
-    rp2040.writeUint32(0x20000100, 0xfeedface);
     rp2040.reset();
-    // 메인 SRAM이 남는 것을 기준으로 맞춘다
-    expect(rp2040.readUint32(0x20000100)).toBe(0xfeedface);
+    expect(rp2040.readUint32(XIP_SRAM + 0x20) >>> 0).toBe(0xffffffff);
     openSram(rp2040);
     expect(rp2040.readUint32(XIP_SRAM + 0x20)).toBe(0xdeadbeef);
   });
