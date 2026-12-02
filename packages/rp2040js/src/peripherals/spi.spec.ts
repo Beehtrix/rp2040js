@@ -114,7 +114,11 @@ const DMA_CH0_WRITE_ADDR = 0x50000004;
 const DMA_CH0_TRANS_COUNT = 0x50000008;
 const DMA_CH0_CTRL_TRIG = 0x5000000c;
 const DMA_EN = 1 << 0;
+const DMA_INCR_READ = 1 << 4;
+const DMA_INCR_WRITE = 1 << 5;
+const DMA_CHAIN_TO_SHIFT = 11;
 const DMA_TREQ_SEL_SHIFT = 15;
+const DMA_CHANNEL_STRIDE = 0x40;
 
 /** SPI0의 TX·RX DREQ 상태를 읽는다. */
 function spiDREQ(rp2040: RP2040) {
@@ -694,4 +698,61 @@ describe('RPSPI: SSPCR1.LBM 루프백', () => {
     // 외부 장치가 0을 돌려줬다
     expect([0, 1].map(() => rp2040.readUint32(SSPDR))).toEqual([0x11, 0]);
   });
+});
+
+const RORIM = 1 << 0;
+
+describe('RPSPI: RX 오버런', () => {
+  it('RORIM만 켜고 RX FIFO가 찬 뒤 1프레임을 더 보내면 SPI0 IRQ가 pending이 된다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SPI0_BASE + 0x014, RORIM); // SSPIMSC
+    rp2040.writeUint32(SSPCR1, SSE);
+    for (let i = 0; i < 9; i++) rp2040.writeUint32(SSPDR, i);
+    expect(rp2040.readUint32(SPI0_BASE + 0x01c) & RORIM).toBe(RORIM); // SSPMIS
+    expect(rp2040.readUint32(0xe000e200) & (1 << IRQ.SPI0)).toBe(1 << IRQ.SPI0); // NVIC_ISPR
+  });
+
+  // TX·RX DMA 전이중 전송: 실물은 프레임 시간 동안 RX DMA가 FIFO를 비운다.
+  // 모델은 프레임 시간이 0이라, 같은 시각의 DMA 채널이 번갈아 돌아야 RX가 넘치지 않는다.
+  it.each([
+    { name: 'LBM 루프백', lbm: true, expected: Array.from({ length: 16 }, (_, i) => i + 1) },
+    { name: '기본 onTransmit', lbm: false, expected: Array(16).fill(0) },
+  ])(
+    '$name 경로로 TX·RX DMA 16프레임을 보내면 RX가 모두 받고 오버런이 없다',
+    ({ lbm, expected }) => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      const src = 0x20001000;
+      const dst = 0x20002000;
+      for (let i = 0; i < 16; i++) rp2040.writeUint8(src + i, i + 1);
+      rp2040.writeUint32(SSPCR0, DSS_8BIT);
+      rp2040.writeUint32(SSPDMACR, TXDMAE | RXDMAE);
+      rp2040.writeUint32(SSPCR1, SSE | (lbm ? LBM : 0));
+      // 채널 n의 레지스터 주소: 채널 0 주소 + n × 0x40
+      const ch = (n: number, ch0Reg: number) => ch0Reg + n * DMA_CHANNEL_STRIDE;
+      // 채널 1: SSPDR → dst, SPI0 RX DREQ
+      rp2040.writeUint32(ch(1, DMA_CH0_READ_ADDR), SSPDR);
+      rp2040.writeUint32(ch(1, DMA_CH0_WRITE_ADDR), dst);
+      rp2040.writeUint32(ch(1, DMA_CH0_TRANS_COUNT), 16);
+      rp2040.writeUint32(
+        ch(1, DMA_CH0_CTRL_TRIG),
+        DMA_EN |
+          DMA_INCR_WRITE |
+          (1 << DMA_CHAIN_TO_SHIFT) |
+          (DREQChannel.DREQ_SPI0_RX << DMA_TREQ_SEL_SHIFT),
+      );
+      // 채널 0: src → SSPDR, SPI0 TX DREQ
+      rp2040.writeUint32(ch(0, DMA_CH0_READ_ADDR), src);
+      rp2040.writeUint32(ch(0, DMA_CH0_WRITE_ADDR), SSPDR);
+      rp2040.writeUint32(ch(0, DMA_CH0_TRANS_COUNT), 16);
+      rp2040.writeUint32(
+        ch(0, DMA_CH0_CTRL_TRIG),
+        DMA_EN | DMA_INCR_READ | (DREQChannel.DREQ_SPI0_TX << DMA_TREQ_SEL_SHIFT),
+      );
+      clock.advance(100);
+      expect(Array.from({ length: 16 }, (_, i) => rp2040.readUint8(dst + i))).toEqual(expected);
+      expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toBe(0);
+      expect(rp2040.readUint32(ch(1, DMA_CH0_TRANS_COUNT))).toBe(0);
+    },
+  );
 });

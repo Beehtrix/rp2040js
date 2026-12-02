@@ -210,6 +210,8 @@ export class RPSPI extends BasePeripheral implements Peripheral {
       this.rxFIFO.push(rxValue & this.dataMask);
     } else {
       this.intRaw |= SSPRORINTR;
+      // fifosUpdated()는 바뀐 값을 prevStatus로 잡아 IRQ 라인을 건너뛴다. 여기서 바로 갱신한다.
+      this.checkInterrupts();
     }
     this.fifosUpdated();
     this.doTX();
