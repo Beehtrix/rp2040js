@@ -314,7 +314,7 @@ describe('GDBServer 계속 실행(c)', () => {
     const replies: string[] = [];
     const connection = new GDBConnection(server, (reply) => replies.push(reply));
     replies.length = 0;
-    return { rp2040, target, connection, replies };
+    return { rp2040, target, server, connection, replies };
   }
 
   it('c는 바로 답하지 않고 실행을 시작한 뒤 정지할 때 정지 응답 하나만 보낸다', () => {
@@ -335,5 +335,49 @@ describe('GDBServer 계속 실행(c)', () => {
     expect(replies).toEqual(['+']);
     expect(rp2040.cores[0].PC).toBe(0x20000010);
     expect(target.executing).toBe(true);
+  });
+
+  it('vCont;c:2는 core0을 멈춰 두고 바로 답하지 않은 채 실행을 시작한다', () => {
+    const { rp2040, target, connection, replies } = createRunServer();
+    connection.feedData(`$vCont;c:2#${gdbChecksum('vCont;c:2')}`);
+    expect(replies).toEqual(['+']);
+    expect(target.executing).toBe(true);
+    expect(rp2040.scheduler.debugHalted).toEqual([true, false]);
+  });
+
+  it.each(['vCont;c', 'vCont;c:1;c:2', 'vCont;c:-1', 'c'])(
+    '%s는 vCont;c:2로 멈춘 core0도 실행한다',
+    (packet) => {
+      const { rp2040, target, server } = createRunServer();
+      server.processGDBMessage('vCont;c:2');
+      target.stop();
+      expect(server.processGDBMessage(packet)).toBeUndefined();
+      expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+    },
+  );
+
+  it('vCont;c:2 뒤의 단계 실행은 멈춤 표시를 풀고 그 코어만 진행한다', () => {
+    const { rp2040, target, server } = createRunServer();
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.cores[0].PC = 0x20000000;
+    server.processGDBMessage('vCont;c:2');
+    target.stop();
+    server.processGDBMessage('vCont;s:1');
+    expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+    expect(rp2040.cores[0].PC).toBe(0x20000002);
+  });
+
+  it('없는 스레드를 계속 실행하라고 하면 오류로 답하고 실행하지 않는다', () => {
+    const { rp2040, target, server } = createRunServer();
+    expect(server.processGDBMessage('vCont;c:3')).toBe(gdbMessage('E01'));
+    expect(target.executing).toBe(false);
+    expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+  });
+
+  it('마지막 연결이 끊기면 멈춤 표시를 푼다', () => {
+    const { rp2040, server, connection } = createRunServer();
+    server.processGDBMessage('vCont;c:2');
+    server.removeConnection(connection);
+    expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
   });
 });

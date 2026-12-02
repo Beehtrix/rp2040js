@@ -338,3 +338,44 @@ describe('CoreScheduler', () => {
     expect(sim.rp2040.cores[1].cycles).toBeGreaterThan(0);
   });
 });
+
+describe('CoreScheduler 디버거 정지(debugHalted)', () => {
+  it('core1을 멈추면 core1이 뒤처져 있어도 runNext는 core0만 실행한다', () => {
+    const rp2040 = createRP2040();
+    rp2040.cores[0].aheadNanos = 10;
+    rp2040.scheduler.debugHalted[1] = true;
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
+    expect(rp2040.cores[1].PC).toBe(CODE[1]);
+  });
+
+  it('core0을 멈추면 runNext는 core1만 실행하고 core1이 잠들면 null이다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint16(CODE[1], WFE);
+    rp2040.scheduler.debugHalted[0] = true;
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[1]);
+    expect(rp2040.scheduler.runNext(8)).toBe(null);
+    expect(rp2040.cores[0].PC).toBe(CODE[0]);
+  });
+
+  it('Simulator는 core1이 잡혀 있어도 멈춘 core0을 실행하지 않는다', () => {
+    const sim = new Simulator(new MockClock());
+    setupBothCores(sim.rp2040);
+    holdCore1(sim.rp2040);
+    sim.rp2040.scheduler.debugHalted[0] = true;
+    sim.execute();
+    sim.stop();
+    expect(sim.rp2040.cores[0].PC).toBe(CODE[0]);
+    expect(sim.rp2040.cores[0].cycles).toBe(0);
+  });
+
+  it('Simulator는 core0을 멈추면 core1만 실행하고 시계를 진행한다', () => {
+    const sim = new Simulator(new MockClock());
+    setupBothCores(sim.rp2040);
+    sim.rp2040.scheduler.debugHalted[0] = true;
+    sim.execute();
+    sim.stop();
+    expect(sim.rp2040.cores[0].cycles).toBe(0);
+    expect(sim.rp2040.cores[1].cycles).toBeGreaterThan(0);
+    expect(sim.clock.nanos).toBeGreaterThan(0);
+  });
+});

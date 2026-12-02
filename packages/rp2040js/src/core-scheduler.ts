@@ -11,9 +11,15 @@ import type { RP2040 } from './rp2040.js';
 export class CoreScheduler {
   constructor(private readonly rp2040: RP2040) {}
 
-  /** PSM·bootrom이 잡아 두지 않았고, WFI·WFE 대기와 lockup이 아닌 코어. chip dormant는 부르는 쪽이 본다. */
+  /**
+   * 디버거가 멈춰 둔 코어. 인덱스는 `core.index`다. true인 코어는 실행 대상이 아니다.
+   * GDB 서버가 한 스레드만 계속 실행할 때(`vCont;c:N`) 나머지 코어를 멈추는 데 쓴다. 칩 리셋으로 풀리지 않는다.
+   */
+  readonly debugHalted = [false, false];
+
+  /** 디버거가 멈추지 않았고, PSM·bootrom이 잡아 두지 않았고, WFI·WFE 대기와 lockup이 아닌 코어. chip dormant는 부르는 쪽이 본다. */
   isRunnable(core: CortexM0Core) {
-    if (core.waiting || core.lockedUp) {
+    if (core.waiting || core.lockedUp || this.debugHalted[core.index]) {
       return false;
     }
     return core.index === 0 || !this.rp2040.core1Held;

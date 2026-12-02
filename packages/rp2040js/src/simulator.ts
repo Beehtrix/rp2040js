@@ -20,6 +20,7 @@ export class Simulator implements IGDBTarget {
     // dormant 동안은 명령을 실행하지 않고 시계도 진행하지 않는다(§2.11.3). 루프를 끝내고 아래 타이머로 양보한다.
     // GPIO 입력 같은 외부 쓰기가 core.dormant를 풀면 다음 타이머 실행이 이어서 달린다.
     const { scheduler } = rp2040;
+    const { debugHalted } = scheduler;
     const [core0, core1] = rp2040.cores;
     for (let i = 0; i < 1000000 && !this.stopped && !core0.dormant; i++) {
       // CPU는 clk_sys로 동작한다. 펌웨어나 알람이 클럭을 바꾸면 다음 명령부터 반영되도록 매번 읽는다.
@@ -29,11 +30,12 @@ export class Simulator implements IGDBTarget {
       // 아래 일반 경로와 결과가 같다(core-scheduler.spec의 경로 비교 시험). core1이 bootrom에서 잠든 대부분의 펌웨어에서 명령당 비용을 줄인다.
       // 조건은 scheduler.isRunnable()을 풀어 쓴 것이다. 명령마다 검사하므로 필드만 읽는다.
       if (
-        (core1.waiting || core1.lockedUp || rp2040.core1Held) &&
+        (core1.waiting || core1.lockedUp || rp2040.core1Held || debugHalted[1]) &&
         core1.aheadNanos === 0 &&
         core0.aheadNanos === 0 &&
         !core0.waiting &&
-        !core0.lockedUp
+        !core0.lockedUp &&
+        !debugHalted[0]
       ) {
         clock.tick(core0.executeInstruction() * cycleNanos);
         continue;

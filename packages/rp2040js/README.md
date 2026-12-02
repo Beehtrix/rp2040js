@@ -105,7 +105,7 @@ const simulator = new Simulator();
 const gdbServer = new GDBTCPServer(simulator, 3333);
 ```
 
-GDB 서버는 두 코어를 스레드로 보인다. core0이 스레드 1, core1이 스레드 2다. GDB의 `info threads`로 두 코어를 보고 `thread 2`로 core1의 레지스터와 메모리를 본다. 중단점에서 정지하면 BKPT를 실행한 코어의 스레드로 정지한다. GDB가 중단점을 건너뛰려고 한 스레드만 단계 실행하면 다른 코어는 멈춰 있다. 다른 스레드도 계속하라는 단계 실행에서는 다른 코어도 함께 진행한다. 한 스레드만 계속 실행하는 요청(`set scheduler-locking on`의 continue)은 두 코어를 다 실행한다.
+GDB 서버는 두 코어를 스레드로 보인다. core0이 스레드 1, core1이 스레드 2다. GDB의 `info threads`로 두 코어를 보고 `thread 2`로 core1의 레지스터와 메모리를 본다. 중단점에서 정지하면 BKPT를 실행한 코어의 스레드로 정지한다. GDB가 중단점을 건너뛰려고 한 스레드만 단계 실행하면 다른 코어는 멈춰 있다. 다른 스레드도 계속하라는 단계 실행에서는 다른 코어도 함께 진행한다. 한 스레드만 계속 실행하는 요청(`set scheduler-locking on`의 continue)은 그 코어만 실행하고 다른 코어는 멈춰 둔다.
 
 ## rp2040js에서 옮겨 오기
 
