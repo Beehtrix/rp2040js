@@ -25,7 +25,7 @@
 - `RPDMA.wakeChannels(channel)`은 `treq`가 그 채널인 DMA 채널의 `wake()`를 부른다. 채널은 BUSY이고 EN=1일 때만 전송을 예약한다([DMA 전송 시퀀스](16-dma-sequence.md)).
 - 전송 시퀀스는 전송 하나를 끝낸 뒤 `nextDelay()`로 레벨을 다시 읽는다. 레벨이 높은 동안은 계속 전송하고, 낮아지면 멈춘다.
 - 채널을 시작할 때 레벨이 이미 높으면 깨우기 없이 바로 전송한다.
-- TREQ 0x3b~0x3e은 페이싱 타이머이고 DREQ 레벨과 무관하다. `getTimer()`가 간격을 정한다. 간격이 없으면(`null`) DREQ와 관계없이 전송하지 않는다.
+- TREQ 0x3b~0x3e은 페이싱 타이머이고 DREQ 레벨과 무관하다. `getTimer()`가 간격을 정한다. 간격이 0이면 `nextDelay()`가 `null`을 돌려주고 전송하지 않는다.
 
 ## 주변장치별 조건
 

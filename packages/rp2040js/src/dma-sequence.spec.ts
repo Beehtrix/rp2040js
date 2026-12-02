@@ -243,4 +243,14 @@ describe('DMASequence: 전송 중 상태 변경', () => {
     clock.advance(1);
     expect(state.log).toEqual(['move', 'complete']);
   });
+
+  // 채널이 전송 중 자기 CTRL을 다시 쓰거나 같은 DREQ가 오르면 moveOne 안에서 reschedule이 불린다.
+  it('마지막 전송 중에 reschedule이 불려도 완료는 한 번만 일어난다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(1);
+    state.onMove = () => sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual(['move', 'complete']);
+    expect(sequence.busy).toBe(false);
+  });
 });

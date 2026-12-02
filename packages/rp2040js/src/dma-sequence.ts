@@ -113,6 +113,9 @@ export class DMASequence {
         return;
       }
     }
+    // moveOne 안에서 CTRL 쓰기나 DREQ 상승이 reschedule을 불렀으면 알람이 남아 있다.
+    // 지우지 않으면 Idle에서 알람이 울려 완료가 한 번 더 일어난다.
+    this.alarm.cancel();
     this.running = false;
     this.options.onComplete();
   };

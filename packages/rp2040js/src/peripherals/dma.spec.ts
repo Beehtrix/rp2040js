@@ -608,6 +608,7 @@ describe('DMA: 전송 시퀀스 길이 0', () => {
 describe('DMA: 전송 시퀀스 중단', () => {
   it('CHAN_ABORT는 남은 전송 수를 0으로 지우고 BUSY를 끄며 인터럽트와 체인을 내지 않는다', () => {
     const { clock, cpu } = setupSlow();
+    cpu.writeUint32(SRC + 4, 0x11111111); // 둘째 전송이 일어나면 DST + 4에 보인다
     configureCopy(cpu, 0, 4, CTRL_SLOW, true, 1);
     configureCopy(cpu, 1, 1, CTRL_PERMANENT, false);
     clock.advance(9); // 첫 전송(8 µs)만 끝난 시점
@@ -716,6 +717,7 @@ describe('DMA: 리셋과 IRQ_QUIET', () => {
 
   it('DMA 블록을 리셋하면 진행 중인 시퀀스가 BUSY와 남은 전송 수까지 Idle로 돌아가고 전송을 멈춘다', () => {
     const { clock, cpu } = setupSlow();
+    cpu.writeUint32(SRC + 4, 0x11111111); // 둘째 전송이 일어나면 DST + 4에 보인다
     configureCopy(cpu, 0, 4, CTRL_SLOW);
     clock.advance(9);
     cpu.dma.reset();
