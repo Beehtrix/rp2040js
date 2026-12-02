@@ -382,6 +382,47 @@ export class RP2040 {
     }
   }
 
+  /**
+   * 내부용. RESETS.RESET 쓰기가 부른다. 직접 부르면 RESET·RESET_DONE은 바뀌지 않는다.
+   * `mask`(표 203 비트)의 블록을 리셋값으로 돌린다(§2.14).
+   * - 비트 순서: 0 ADC, 1 BUSCTRL, 2 DMA, 3 I2C0, 4 I2C1, 5 IO_BANK0, 6 IO_QSPI, 7 JTAG, 8 PADS_BANK0,
+   *   9 PADS_QSPI, 10 PIO0, 11 PIO1, 12 PLL_SYS, 13 PLL_USB, 14 PWM, 15 RTC, 16 SPI0, 17 SPI1, 18 SYSCFG,
+   *   19 SYSINFO, 20 TBMAN, 21 TIMER, 22 UART0, 23 UART1, 24 USBCTRL.
+   * - JTAG·SYSINFO·TBMAN은 모델에 바뀌는 상태가 없어 아무것도 하지 않는다.
+   * - GPIO pad는 RPIO.reset()이 IO_BANK0와 함께 돌린다. PADS_BANK0만 리셋하면 VOLTAGE_SELECT만 돌아간다.
+   * - PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 RPClocks가 마지막 값을 유지한다.
+   *   펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
+   * - DMA만 리셋하면 DREQ 레벨도 지워진다. 다른 주변장치는 FIFO가 바뀔 때 DREQ를 다시 낸다.
+   * - 순서는 reset()과 같다. 시계 알람을 쓰는 블록부터 멈춘다.
+   */
+  resetBlocks(mask: number) {
+    const has = (bit: number) => (mask & (1 << bit)) !== 0;
+    if (has(21)) this.timer.reset();
+    if (has(15)) this.rtc.reset();
+    if (has(2)) this.dma.reset();
+    if (has(10)) this.pio[0].reset();
+    if (has(11)) this.pio[1].reset();
+    if (has(24)) this.usbCtrl.reset();
+    if (has(0)) this.adc.reset();
+    if (has(14)) this.pwm.reset();
+    if (has(22)) this.uart[0].reset();
+    if (has(23)) this.uart[1].reset();
+    if (has(16)) this.spi[0].reset();
+    if (has(17)) this.spi[1].reset();
+    if (has(3)) this.i2c[0].reset();
+    if (has(4)) this.i2c[1].reset();
+    if (has(12)) this.pllSys.reset();
+    if (has(13)) this.pllUsb.reset();
+    if (has(1)) this.busCtrl.reset();
+    if (has(18)) this.sysCfg.reset();
+    if (has(6)) this.ioQspi.reset();
+    if (has(9)) this.padsQspi.reset();
+    if (has(8)) this.padsBank0.reset();
+    if (has(5)) this.ioBank0.reset();
+    // 리셋한 IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
+    if (has(6) || has(9)) this.ssi.updateChipSelect();
+  }
+
   /** `core`의 PPB. PPB는 코어마다 하나다. */
   ppbFor(core: CortexM0Core) {
     return core.index === 0 ? this.ppb : this.ppb1;
