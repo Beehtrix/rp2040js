@@ -1,3 +1,4 @@
+import { DMASequence } from '../dma-sequence.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
@@ -187,7 +188,6 @@ export class RPDMAChannel {
   private ctrl = 0;
   private readAddr = 0;
   private writeAddr = 0;
-  private transCount = 0;
   private dreqCounter = 0;
   private transCountReload = 0;
   private treqValue = 0;
@@ -196,34 +196,30 @@ export class RPDMAChannel {
   private ringMask = 0;
   /** 전송한 데이터(채널 BSWAP 적용 뒤)를 돌려준다. sniffer가 이 값을 본다. */
   private transferFn: () => number = () => 0;
-  private transferAlarm;
+  private readonly sequence: DMASequence;
 
   constructor(
     readonly dma: RPDMA,
     readonly rp2040: RP2040,
     readonly index: number,
   ) {
-    this.transferAlarm = rp2040.clock.createAlarm(this.transfer);
+    this.sequence = new DMASequence({
+      clock: rp2040.clock,
+      enabled: () => !!(this.ctrl & EN),
+      moveOne: () => this.moveOne(),
+      nextDelay: () => this.nextDelay(),
+      onComplete: () => this.complete(),
+    });
     this.reset();
   }
 
+  /** TRANS_COUNT에 쓴 값으로 전송 시퀀스를 시작한다. EN이 꺼졌거나 이미 BUSY이면 무시한다. */
   start() {
-    if (!(this.ctrl & EN) || this.ctrl & BUSY) {
-      return;
-    }
-    this.ctrl |= BUSY;
-    this.transCount = this.transCountReload;
-    if (this.transCount) {
-      this.scheduleTransfer();
-    }
+    this.sequence.start(this.transCountReload);
   }
 
   get treq() {
     return this.treqValue;
-  }
-
-  get active() {
-    return this.ctrl & EN && this.ctrl & BUSY;
   }
 
   transfer8 = () => {
@@ -261,7 +257,8 @@ export class RPDMAChannel {
     return data;
   };
 
-  transfer = () => {
+  /** 데이터를 한 번 옮기고 주소를 증가시킨다. 남은 전송 수는 `DMASequence`가 줄인다. */
+  private moveOne() {
     const { ctrl, dataSize, ringMask } = this;
     const data = this.transferFn();
     if (ctrl & SNIFF_EN) {
@@ -281,34 +278,34 @@ export class RPDMAChannel {
         this.writeAddr += dataSize;
       }
     }
-    this.transCount--;
-    if (this.transCount > 0) {
-      this.scheduleTransfer();
-    } else {
-      this.ctrl &= ~BUSY;
-      if (!(this.ctrl & IRQ_QUIET)) {
-        this.dma.interrupts.set(1 << this.index);
-      }
-      if (this.chainTo !== this.index) {
-        this.dma.channels[this.chainTo]?.start();
-      }
-    }
-  };
+  }
 
-  scheduleTransfer() {
+  /** 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이나 Permanent이면 0, 페이싱 타이머이면 간격이다. */
+  private nextDelay() {
     if (this.rp2040.dreq.isHigh(this.treqValue) || this.treqValue === TREQ.Permanent) {
-      this.transferAlarm.schedule(0);
-    } else {
-      const delay = this.dma.getTimer(this.treqValue);
-      if (delay) {
-        this.transferAlarm.schedule(delay * 1000);
-      }
+      return 0;
+    }
+    const delay = this.dma.getTimer(this.treqValue);
+    return delay ? delay * 1000 : null;
+  }
+
+  /** 완료 인터럽트를 올리고 CHAIN_TO 채널을 시작한다. BUSY는 이미 꺼져 있다. */
+  private complete() {
+    if (!(this.ctrl & IRQ_QUIET)) {
+      this.dma.interrupts.set(1 << this.index);
+    }
+    if (this.chainTo !== this.index) {
+      this.dma.channels[this.chainTo]?.start();
     }
   }
 
+  /** DREQ 레벨이 올랐을 때 이 채널이 TREQ로 기다리던 전송을 다시 예약한다. */
+  wake() {
+    this.sequence.reschedule();
+  }
+
   abort() {
-    this.ctrl &= ~BUSY;
-    this.transferAlarm.cancel();
+    this.sequence.abort();
   }
 
   readUint32(offset: number) {
@@ -329,13 +326,13 @@ export class RPDMAChannel {
       case CHn_AL1_TRANS_COUNT_TRIG:
       case CHn_AL2_TRANS_COUNT:
       case CHn_AL3_TRANS_COUNT:
-        return this.transCount;
+        return this.sequence.remaining;
 
       case CHn_CTRL_TRIG:
       case CHn_AL1_CTRL:
       case CHn_AL2_CTRL:
       case CHn_AL3_CTRL:
-        return this.ctrl;
+        return (this.ctrl & ~BUSY) | (this.sequence.busy ? BUSY : 0);
 
       case CHn_DBG_CTDREQ:
         return this.dreqCounter;
@@ -394,12 +391,7 @@ export class RPDMAChannel {
             this.transferFn = this.transfer8;
             this.dataSize = 1;
         }
-        if (this.ctrl & EN && this.ctrl & BUSY) {
-          this.scheduleTransfer();
-        }
-        if (!(this.ctrl & EN)) {
-          this.transferAlarm.cancel();
-        }
+        this.sequence.reschedule();
         break;
       }
 
@@ -425,11 +417,10 @@ export class RPDMAChannel {
 
   /** 채널을 리셋값으로 돌린다. 예약한 전송도 취소한다. CTRL의 CHAIN_TO 리셋값은 채널과 관계없이 0이다(표 125). */
   reset() {
-    this.transferAlarm.cancel();
+    this.sequence.reset();
     this.ctrl = 0;
     this.readAddr = 0;
     this.writeAddr = 0;
-    this.transCount = 0;
     this.dreqCounter = 0;
     this.transCountReload = 0;
     this.writeUint32(CHn_CTRL_TRIG, 0);
@@ -629,8 +620,8 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   /** DREQ 레벨이 오르거나 펄스가 온 채널을 TREQ로 기다리는 활성 채널의 전송을 예약한다. */
   wakeChannels(dreqChannel: DREQChannel) {
     for (const channel of this.channels) {
-      if (channel.treq === dreqChannel && channel.active) {
-        channel.scheduleTransfer();
+      if (channel.treq === dreqChannel) {
+        channel.wake();
       }
     }
   }

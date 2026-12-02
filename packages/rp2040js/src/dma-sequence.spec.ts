@@ -1,0 +1,118 @@
+// DMASequence의 상태 전이를 가상 시계(MockClock)와 가짜 콜백으로 확인한다.
+// 채널·버스 없이 `moveOne`·`nextDelay`·`onComplete`·`enabled`만 가짜로 둔다. Vitest의 Node 환경에서 실행한다.
+import { describe, expect, it } from 'vitest';
+import { MockClock } from './clock/mock-clock.js';
+import { DMASequence } from './dma-sequence.js';
+
+/** 시퀀스와 가짜 콜백의 기록을 만든다. `delay`는 `nextDelay`가 돌려줄 값(ns)이다. */
+function setup({ delay = 1000 as number | null, enabled = true } = {}) {
+  const clock = new MockClock();
+  const state = {
+    delay,
+    enabled,
+    log: [] as string[],
+    busyAtComplete: undefined as boolean | undefined,
+  };
+  const sequence: DMASequence = new DMASequence({
+    clock,
+    enabled: () => state.enabled,
+    moveOne: () => state.log.push('move'),
+    nextDelay: () => state.delay,
+    onComplete: () => {
+      state.busyAtComplete = sequence.busy;
+      state.log.push('complete');
+    },
+  });
+  return { clock, sequence, state };
+}
+
+describe('DMASequence: 시작과 완료', () => {
+  it('시작하면 BUSY가 켜지고 첫 전송은 nextDelay만큼 뒤에 일어난다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(2);
+    expect(sequence.busy).toBe(true);
+    expect(sequence.remaining).toBe(2);
+    clock.advance(0.9);
+    expect(state.log).toEqual([]);
+    clock.advance(0.1);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.remaining).toBe(1);
+  });
+
+  it('마지막 전송을 마치면 BUSY를 끈 뒤에 onComplete를 부른다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(2);
+    clock.advance(2);
+    expect(state.log).toEqual(['move', 'move', 'complete']);
+    expect(state.busyAtComplete).toBe(false);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(0);
+  });
+
+  it('EN이 꺼져 있으면 시작하지 않는다', () => {
+    const { clock, sequence, state } = setup({ enabled: false });
+    sequence.start(2);
+    clock.advance(10);
+    expect(sequence.busy).toBe(false);
+    expect(state.log).toEqual([]);
+  });
+
+  it('이미 BUSY이면 다시 시작해도 남은 전송 수를 바꾸지 않는다', () => {
+    const { clock, sequence } = setup();
+    sequence.start(3);
+    clock.advance(1);
+    sequence.start(10);
+    expect(sequence.remaining).toBe(2);
+  });
+});
+
+describe('DMASequence: 일시정지와 DREQ 대기', () => {
+  it('nextDelay가 null이면 알람을 걸지 않고 reschedule이 전송을 이어 간다', () => {
+    const { clock, sequence, state } = setup({ delay: null });
+    sequence.start(1);
+    clock.advance(100);
+    expect(state.log).toEqual([]);
+    expect(sequence.busy).toBe(true);
+    state.delay = 0; // DREQ가 올랐다
+    sequence.reschedule();
+    clock.advance(0);
+    expect(state.log).toEqual(['move', 'complete']);
+  });
+
+  it('EN을 끄면 BUSY는 유지한 채 전송을 멈추고, 다시 켜면 이어서 전송한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(2);
+    clock.advance(1);
+    state.enabled = false;
+    sequence.reschedule();
+    clock.advance(100);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(true);
+    state.enabled = true;
+    sequence.reschedule();
+    clock.advance(1);
+    expect(state.log).toEqual(['move', 'move', 'complete']);
+  });
+});
+
+describe('DMASequence: 중단과 리셋', () => {
+  it('abort하면 BUSY가 꺼지고 남은 전송을 하지 않으며 onComplete를 부르지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    clock.advance(1);
+    sequence.abort();
+    clock.advance(100);
+    expect(sequence.busy).toBe(false);
+    expect(state.log).toEqual(['move']);
+  });
+
+  it('reset하면 알람을 지우고 Idle로 돌아가 남은 전송 수가 0이다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    sequence.reset();
+    clock.advance(100);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(0);
+    expect(state.log).toEqual([]);
+  });
+});
