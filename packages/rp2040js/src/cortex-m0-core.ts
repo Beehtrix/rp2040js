@@ -242,8 +242,26 @@ export class CortexM0Core {
     return cond & 0b1 && cond != 0b1111 ? !result : result;
   }
 
+  /**
+   * 32비트 읽기. 비정렬 주소는 읽지 않고 폴트로 센다(ARMv6-M은 비정렬 접근이 폴트다, 읽기·쓰기 안 함은 가정).
+   * 버스(`RP2040.readUint32`)는 DMA·GDB용으로 내림 정렬한 워드를 읽으므로 코어가 먼저 막는다.
+   * 폴트일 때 돌려주는 0은 값으로 쓰지 않는다. 레지스터를 채우는 LDR은 `loadWord()`로 Rt를 그대로 둔다.
+   */
   readUint32(address: number) {
+    if (address & 3) {
+      this.rp2040.busFaults++;
+      return 0;
+    }
     return this.rp2040.readUint32(address);
+  }
+
+  /** LDR의 32비트 읽기. 비정렬 주소는 폴트로 세고 Rt를 바꾸지 않는다. */
+  private loadWord(Rt: number, address: number) {
+    if (address & 3) {
+      this.rp2040.busFaults++;
+      return;
+    }
+    this.registers[Rt] = this.rp2040.readUint32(address);
   }
 
   readUint16(address: number) {
@@ -254,7 +272,12 @@ export class CortexM0Core {
     return this.rp2040.readUint8(address);
   }
 
+  /** 32비트 쓰기. 비정렬 주소는 쓰지 않고 폴트로 센다. 읽기와 같은 규칙이다. */
   writeUint32(address: number, value: number) {
+    if (address & 3) {
+      this.rp2040.busFaults++;
+      return;
+    }
     this.rp2040.writeUint32(address, value);
   }
 
@@ -267,15 +290,16 @@ export class CortexM0Core {
   }
 
   /**
-   * LDRH·LDRSH의 하프워드 읽기. 홀수 주소는 읽지 않고 폴트로 센다(ARMv6-M은 비정렬 접근이 항상 폴트다).
+   * LDRH·LDRSH의 하프워드 읽기. 홀수 주소는 읽지 않고 폴트로 세며 Rt를 바꾸지 않는다(ARMv6-M은 비정렬 접근이 항상 폴트다).
    * 명령 페치는 이 경로를 지나지 않는다. PC는 항상 짝수다.
    */
-  private loadHalfword(address: number) {
+  private loadHalfword(Rt: number, address: number, signed = false) {
     if (address & 1) {
       this.rp2040.busFaults++;
-      return 0;
+      return;
     }
-    return this.rp2040.readUint16(address);
+    const value = this.rp2040.readUint16(address);
+    this.registers[Rt] = signed ? signExtend16(value) : value;
   }
 
   /** STRH의 하프워드 쓰기. 홀수 주소는 쓰지 않고 폴트로 센다. */
@@ -953,7 +977,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rn] + imm5;
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint32(addr);
+      this.loadWord(Rt, addr);
     }
     // LDR (sp + immediate)
     else if (opcode >> 11 === 0b10011) {
@@ -961,7 +985,7 @@ export class CortexM0Core {
       const imm8 = opcode & 0xff;
       const addr = this.SP + (imm8 << 2);
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint32(addr);
+      this.loadWord(Rt, addr);
     }
     // LDR (literal)
     else if (opcode >> 11 === 0b01001) {
@@ -970,7 +994,7 @@ export class CortexM0Core {
       const nextPC = this.PC + 2;
       const addr = (nextPC & 0xfffffffc) + imm8;
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint32(addr);
+      this.loadWord(Rt, addr);
     }
     // LDR (register)
     else if (opcode >> 9 === 0b0101100) {
@@ -979,7 +1003,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint32(addr);
+      this.loadWord(Rt, addr);
     }
     // LDRB (immediate)
     else if (opcode >> 11 === 0b01111) {
@@ -1006,7 +1030,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rn] + (imm5 << 1);
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.loadHalfword(addr);
+      this.loadHalfword(Rt, addr);
     }
     // LDRH (register)
     else if (opcode >> 9 === 0b0101101) {
@@ -1015,7 +1039,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.loadHalfword(addr);
+      this.loadHalfword(Rt, addr);
     }
     // LDRSB
     else if (opcode >> 9 === 0b0101011) {
@@ -1033,7 +1057,7 @@ export class CortexM0Core {
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = signExtend16(this.loadHalfword(addr));
+      this.loadHalfword(Rt, addr, true);
     }
     // LSLS (immediate)
     else if (opcode >> 11 === 0b00000) {

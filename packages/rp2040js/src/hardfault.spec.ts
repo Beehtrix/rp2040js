@@ -3,11 +3,13 @@ import { ICSR_NMIPENDSET } from './nvic.js';
 import { RP2040 } from './rp2040.js';
 import { Simulator } from './simulator.js';
 import {
+  opcodeLDMIA,
   opcodeLDRH,
   opcodeLDRimm,
   opcodeLDRSH,
   opcodeMOVS,
   opcodeNOP,
+  opcodeSTMIA,
   opcodeSTR,
   opcodeSTRH,
   opcodeUDF,
@@ -292,6 +294,73 @@ describe('버스 폴트', () => {
     expectHardFaultAt(runWithAddress(0x20000002, opcodeSTR(r1, r0, 0)), CODE);
   });
 
+  // 워드 안의 위치 1·2·3바이트. 하위 2비트 중 어느 쪽이 서든 비정렬이다
+  const misalignments = [1, 2, 3].map((offset) => ({ offset }));
+
+  it.each(misalignments)(
+    '워드 시작에서 $offset바이트 어긋난 STR은 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
+    ({ offset }) => {
+      const created = createCore();
+      created.rp2040.writeUint16(CODE, opcodeSTR(r1, r0, 0));
+      created.rp2040.writeUint32(0x20000800, 0x11223344);
+      created.core.registers[r0] = 0x20000800 + offset;
+      created.core.registers[r1] = 0xaaaabbbb;
+      created.rp2040.step();
+      expectHardFaultAt(created, CODE);
+      expect(created.rp2040.readUint32(0x20000800)).toEqual(0x11223344);
+    },
+  );
+
+  it.each(misalignments)(
+    '워드 시작에서 $offset바이트 어긋난 LDR은 Rt를 바꾸지 않는다',
+    ({ offset }) => {
+      const created = createCore();
+      created.rp2040.writeUint16(CODE, opcodeLDRimm(r1, r0, 0));
+      created.rp2040.writeUint32(0x20000800, 0x11223344);
+      created.core.registers[r0] = 0x20000800 + offset;
+      created.core.registers[r1] = 0xdeadbeef;
+      created.rp2040.step();
+      expectHardFaultAt(created, CODE);
+      expect(created.core.registers[r1]).toEqual(0xdeadbeef);
+    },
+  );
+
+  it.each(misalignments)(
+    '워드 시작에서 $offset바이트 어긋난 STMIA는 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
+    ({ offset }) => {
+      const created = createCore();
+      created.rp2040.writeUint16(CODE, opcodeSTMIA(r0, 1 << r1));
+      created.rp2040.writeUint32(0x20000800, 0x11223344);
+      created.core.registers[r0] = 0x20000800 + offset;
+      created.core.registers[r1] = 0xaaaabbbb;
+      created.rp2040.step();
+      expectHardFaultAt(created, CODE);
+      expect(created.rp2040.readUint32(0x20000800)).toEqual(0x11223344);
+    },
+  );
+
+  it.each(misalignments)(
+    '워드 시작에서 $offset바이트 어긋난 LDMIA는 HardFault로 진입하고 읽은 값으로 0을 둔다(내림 정렬한 워드를 쓰지 않는다)',
+    ({ offset }) => {
+      const created = createCore();
+      created.rp2040.writeUint16(CODE, opcodeLDMIA(r0, 1 << r1));
+      created.rp2040.writeUint32(0x20000800, 0x11223344);
+      created.core.registers[r0] = 0x20000800 + offset;
+      created.core.registers[r1] = 0xdeadbeef;
+      created.rp2040.step();
+      expectHardFaultAt(created, CODE);
+      expect(created.core.registers[r1]).toEqual(0);
+    },
+  );
+
+  it('비정렬 접근을 코어가 막아도 버스에 직접 한 비정렬 읽기는 내림 정렬한 워드를 읽는다(DMA·GDB용)', () => {
+    const { rp2040 } = createCore();
+    rp2040.writeUint32(0x20000800, 0x11223344);
+    const faults = rp2040.busFaults;
+    expect(rp2040.readUint32(0x20000802)).toEqual(0x11223344);
+    expect(rp2040.busFaults).toEqual(faults + 1);
+  });
+
   it('LDRH·LDRSH·STRH가 홀수 주소에 접근하면 HardFault로 진입하고 메모리를 바꾸지 않는다(ARMv6-M 비정렬 접근)', () => {
     expectHardFaultAt(runWithAddress(0x20000101, opcodeLDRH(r1, r0, 0)), CODE);
     // LDRSH는 레지스터 오프셋만 있다. 주소는 r0 + r2 = 0x20000101이다
@@ -309,6 +378,24 @@ describe('버스 폴트', () => {
     store.rp2040.step();
     expectHardFaultAt(store, CODE);
     expect(store.rp2040.readUint32(0x20000800)).toEqual(0x11223344);
+  });
+
+  it('홀수 주소의 LDRH·LDRSH는 Rt를 바꾸지 않는다(32비트 LDR과 같은 규칙)', () => {
+    const halfword = createCore();
+    halfword.rp2040.writeUint16(CODE, opcodeLDRH(r1, r0, 0));
+    halfword.core.registers[r0] = 0x20000101;
+    halfword.core.registers[r1] = 0xdeadbeef;
+    halfword.rp2040.step();
+    expectHardFaultAt(halfword, CODE);
+    expect(halfword.core.registers[r1]).toEqual(0xdeadbeef);
+    const signed = createCore();
+    signed.rp2040.writeUint16(CODE, opcodeLDRSH(r1, r0, 2));
+    signed.core.registers[r0] = 0x20000100;
+    signed.core.registers[2] = 1;
+    signed.core.registers[r1] = 0xdeadbeef;
+    signed.rp2040.step();
+    expectHardFaultAt(signed, CODE);
+    expect(signed.core.registers[r1]).toEqual(0xdeadbeef);
   });
 
   it('LDRH·STRH가 짝수 주소(워드 중간 포함)에 접근하면 HardFault가 아니다', () => {
