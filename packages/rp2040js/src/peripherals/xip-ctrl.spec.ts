@@ -55,6 +55,14 @@ describe('XIP_CTRL: CTRL', () => {
     expect(rp2040.readUint32(CTRL)).toBe(CTRL_EN);
   });
 
+  it('POWER_DOWN이 켜져 있으면 SET 별칭으로 EN만 써도 EN은 0으로 남는다', () => {
+    // 표 156: 전원이 꺼진 동안에는 캐시를 켤 수 없다. 별칭이 실제로 쓴 값(POWER_DOWN 포함)을 기준으로 막는다.
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(CTRL + ATOMIC_SET, CTRL_POWER_DOWN);
+    rp2040.writeUint32(CTRL + ATOMIC_SET, CTRL_EN);
+    expect(rp2040.readUint32(CTRL)).toBe(CTRL_POWER_DOWN | CTRL_ERR_BADWRITE);
+  });
+
   it('별칭 주소 읽기는 0xffffffff다', () => {
     const rp2040 = createRP2040();
     expect(rp2040.readUint32(CTRL + ATOMIC_CLEAR) >>> 0).toBe(0xffffffff);

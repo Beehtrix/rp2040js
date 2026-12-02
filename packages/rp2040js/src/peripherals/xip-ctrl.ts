@@ -46,7 +46,9 @@ export class RPXIPCtrl extends BasePeripheral implements Peripheral {
         // SC 필드다. flush는 쓰는 즉시 끝나므로 0을 읽는다.
         return 0;
       case STAT:
-        // 가정: 리셋 때의 flush도 바로 끝나 FLUSH_READY는 1이다. 표 158 리셋 열은 0이다.
+        // 표 158 리셋 열은 FLUSH_READY 0이다. 같은 표와 §2.6.3.2는 XIP 블록 리셋 때 flush가 일어나고
+        // 약 1024 사이클 걸린다고 쓴다. 이 모델은 flush를 바로 끝내므로 "진행 중이 아니면 1" 정의대로
+        // 리셋 직후에도 1을 읽는다. 펌웨어의 FLUSH_READY 폴링이 멈추지 않는다.
         return STAT_FIFO_EMPTY | STAT_FLUSH_READY;
       case CTR_HIT:
       case CTR_ACC:
