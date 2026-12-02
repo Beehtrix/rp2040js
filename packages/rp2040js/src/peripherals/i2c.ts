@@ -364,7 +364,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     if (this.generalCall && this.state !== I2CState.Idle && this.txFIFO.peek() & CMD) {
       // 표 503 ABRT_GCALL_READ: General Call을 보낸 뒤 이어지는 바이트를 읽기로 프로그램하면 abort하고 STOP을 낸다.
       // RESTART가 붙어도 General Call 주소를 다시 보내지 않고 여기서 멈춘다(가정).
-      this.txFIFO.pull();
+      // 읽기 명령은 버스에서 실행하지 않았으므로 꺼내지 않고 비운다. 주소 NACK처럼 TX_FLUSH_CNT에 센다(해석).
       this.abort(ABRT_GCALL_READ);
       this.state = I2CState.Stop;
       this.onStop();

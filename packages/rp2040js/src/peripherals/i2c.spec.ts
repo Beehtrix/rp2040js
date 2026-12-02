@@ -916,7 +916,7 @@ describe('RPI2C: IC_TAR bit 11:10', () => {
     rp2040.writeUint32(IC_DATA_CMD, 0x11); // 기본 onConnect는 NACK한다
     const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
     expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
-    expect(source & (1 << 4)).toBe(0); // ABRT_GCALL_NOACK
+    expect(source & ABRT_GCALL_NOACK).toBe(0);
   });
 });
 
@@ -1206,7 +1206,6 @@ describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
 
 const IC_TAR_SPECIAL = 1 << 11;
 const IC_TAR_GC_OR_START = 1 << 10;
-const IC_CON_10BITADDR_MASTER_BIT = 1 << 4;
 const ABRT_GCALL_NOACK = 1 << 4;
 const ABRT_GCALL_READ = 1 << 5;
 
@@ -1246,7 +1245,7 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
 
   it('10-bit 모드는 IC_TAR bit 9:0을 주소로 내보낸다', () => {
     const { rp2040, events } = createBus();
-    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER_BIT);
+    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER);
     rp2040.writeUint32(IC_TAR, 0x2aa);
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x12 | CMD_STOP);
@@ -1292,14 +1291,14 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
     rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL);
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x12);
-    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | (1 << 10) | CMD_STOP); // RESTART
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_RESTART | CMD_STOP);
     expect(events).toEqual(['connect 0 w', 'write 12', 'stop']);
     expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) & ABRT_GCALL_READ).toBe(ABRT_GCALL_READ);
   });
 
   it('10-bit 모드의 General Call NACK도 ABRT_GCALL_NOACK만 세운다', () => {
     const { rp2040, events } = createBus(false);
-    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER_BIT);
+    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER);
     rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL | 0x2aa);
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x12 | CMD_STOP);
@@ -1310,7 +1309,7 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
 
   it('10-bit 모드의 START BYTE는 IC_TAR bit 9:0 주소로 연결한다', () => {
     const { rp2040, events } = createBus();
-    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER_BIT);
+    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | IC_CON_10BITADDR_MASTER);
     rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL | IC_TAR_GC_OR_START | 0x2aa);
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x12 | CMD_STOP);
@@ -1327,6 +1326,51 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
     // 표 484: TX_ABRT를 지우기 전에는 새 명령을 받지 않는다
     rp2040.writeUint32(IC_DATA_CMD, 0x34 | CMD_STOP);
     expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+  });
+
+  // 표 503 TX_FLUSH_CNT: 실행하지 않은 읽기 명령과 그 뒤 명령을 비운 수로 센다(해석, 주소 NACK와 같은 기준)
+  it('General Call 뒤 읽기 abort는 읽기 명령과 뒤 명령을 비우고 TX_FLUSH_CNT에 센다', () => {
+    const { rp2040, i2c, events } = createBus();
+    i2c.onWriteByte = (value) => events.push(`write ${value.toString(16)}`); // 쓰기 완료는 테스트가 부른다
+    rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x12);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    rp2040.writeUint32(IC_DATA_CMD, 0x34 | CMD_STOP);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(2);
+    i2c.completeWrite(true);
+    expect(events).toEqual(['connect 0 w', 'write 12', 'stop']);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(0);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_GCALL_READ).toBe(ABRT_GCALL_READ);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2); // 읽기 명령, 0x34
+  });
+
+  // 표 484·503: IC_CLR_TX_ABRT로 TX_ABRT를 지우면 다시 명령을 받고, SPECIAL이 그대로라 General Call 모드다
+  it('ABRT_GCALL_READ를 IC_CLR_TX_ABRT로 지우면 다음 쓰기는 START부터 General Call 주소로 나간다', () => {
+    const { rp2040, events } = createBus();
+    rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL | 0x55);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE)).toBe(0);
+    events.length = 0;
+    rp2040.writeUint32(IC_DATA_CMD, 0x34 | CMD_STOP);
+    expect(events).toEqual(['connect 0 w', 'write 34', 'stop']);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+  });
+
+  // 첫 명령이 읽기여도 General Call 주소를 먼저 보내므로, 주소 NACK가 읽기 판정보다 먼저다(해석)
+  it('General Call의 첫 명령이 읽기이고 아무도 ACK하지 않으면 ABRT_GCALL_NOACK만 세운다', () => {
+    const { rp2040, events } = createBus(false);
+    rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(events).toEqual(['connect 0 w', 'stop']);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & (ABRT_GCALL_NOACK | ABRT_GCALL_READ)).toBe(ABRT_GCALL_NOACK);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(1); // 읽기 명령
   });
 
   it('SPECIAL을 지우면 General Call 모드를 벗어나 IC_TAR 주소로 연결한다', () => {
