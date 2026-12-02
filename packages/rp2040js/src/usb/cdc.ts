@@ -14,6 +14,7 @@ const CDC_REQUEST_SET_CONTROL_LINE_STATE = 0x22;
 const CDC_DTR = 1 << 0;
 const CDC_RTS = 1 << 1;
 
+const CDC_COMM_CLASS = 2;
 const CDC_DATA_CLASS = 10;
 const ENDPOINT_BULK = 2;
 
@@ -22,12 +23,19 @@ const TX_FIFO_SIZE = 512;
 const ENDPOINT_ZERO = 0;
 const CONFIGURATION_DESCRIPTOR_SIZE = 9;
 
+/**
+ * 설정 디스크립터에서 첫 CDC 데이터 인터페이스의 bulk 엔드포인트 번호와,
+ * 그 앞에 나온 CDC 통신 인터페이스 번호(`controlInterface`)를 찾는다. 못 찾은 값은 -1이다.
+ * CDC가 여러 개면 첫 CDC를 쓴다. 호스트 OS도 첫 CDC를 첫 직렬 포트로 연다.
+ */
 export function extractEndpointNumbers(descriptors: ArrayLike<number>) {
   let index = 0;
+  let commInterface = -1;
   let foundInterface = false;
   const result = {
     in: -1,
     out: -1,
+    controlInterface: -1,
   };
   while (index < descriptors.length) {
     const len = descriptors[index];
@@ -36,9 +44,20 @@ export function extractEndpointNumbers(descriptors: ArrayLike<number>) {
     }
     const type = descriptors[index + 1];
     if (type === DescriptorType.Interface && len === 9) {
+      if (foundInterface) {
+        // 첫 CDC 데이터 인터페이스의 엔드포인트를 모두 읽었다
+        break;
+      }
+      const interfaceNumber = descriptors[index + 2];
       const numEndpoints = descriptors[index + 4];
       const interfaceClass = descriptors[index + 5];
+      if (interfaceClass === CDC_COMM_CLASS) {
+        commInterface = interfaceNumber;
+      }
       foundInterface = numEndpoints === 2 && interfaceClass === CDC_DATA_CLASS;
+      if (foundInterface) {
+        result.controlInterface = commInterface;
+      }
     }
     if (foundInterface && type === DescriptorType.Endpoint && len === 7) {
       const address = descriptors[index + 2];
@@ -67,6 +86,8 @@ export class USBCDC {
   private descriptors: number[] = [];
   private outEndpoint = -1;
   private inEndpoint = -1;
+  /** SET_CONTROL_LINE_STATE를 보낼 CDC 통신 인터페이스 번호. */
+  private controlInterface = 0;
   /** Size of an OUT transfer the device armed while we had no data to send. */
   private pendingReadSize: number | null = null;
 
@@ -78,6 +99,7 @@ export class USBCDC {
       this.descriptors = [];
       this.outEndpoint = -1;
       this.inEndpoint = -1;
+      this.controlInterface = 0;
       this.pendingReadSize = null;
       this.usb.resetDevice();
     };
@@ -93,7 +115,7 @@ export class USBCDC {
         }
         // Acknowledgement
         else if (!this.initialized) {
-          this.cdcSetControlLineState();
+          this.cdcSetControlLineState(CDC_DTR | CDC_RTS, this.controlInterface);
           this.onDeviceConnected?.();
         }
       }
@@ -114,6 +136,8 @@ export class USBCDC {
           const endpoints = extractEndpointNumbers(this.descriptors);
           this.inEndpoint = endpoints.in;
           this.outEndpoint = endpoints.out;
+          // 통신 인터페이스를 못 찾으면 예전처럼 인터페이스 0으로 보낸다
+          this.controlInterface = Math.max(endpoints.controlInterface, 0);
 
           // Now configure the device
           this.usb.sendSetupPacket(setDeviceConfigurationPacket(1));
@@ -145,12 +169,13 @@ export class USBCDC {
     this.usb.endpointReadDone(this.outEndpoint, buffer);
   }
 
-  private cdcSetControlLineState(value = CDC_DTR | CDC_RTS, interfaceNumber = 0) {
+  // USB CDC PSTN 1.2 §6.3.12: 클래스·인터페이스 요청(bmRequestType 0x21)이고 wIndex는 통신 인터페이스다.
+  private cdcSetControlLineState(value: number, interfaceNumber: number) {
     this.usb.sendSetupPacket(
       createSetupPacket({
         dataDirection: DataDirection.HostToDevice,
         type: SetupType.Class,
-        recipient: SetupRecipient.Device,
+        recipient: SetupRecipient.Interface,
         bRequest: CDC_REQUEST_SET_CONTROL_LINE_STATE,
         wValue: value,
         wIndex: interfaceNumber,

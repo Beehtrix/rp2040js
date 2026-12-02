@@ -10,11 +10,13 @@ describe('extractEndpointNumbers', () => {
     expect(extractEndpointNumbers([0])).toEqual({
       in: -1,
       out: -1,
+      controlInterface: -1,
     });
 
     expect(extractEndpointNumbers([9])).toEqual({
       in: -1,
       out: -1,
+      controlInterface: -1,
     });
   });
 
@@ -36,6 +38,7 @@ describe('extractEndpointNumbers', () => {
     expect(extractEndpointNumbers(sdkCDCDescriptors)).toEqual({
       in: 2,
       out: 2,
+      controlInterface: 0,
     });
   });
 
@@ -56,6 +59,7 @@ describe('extractEndpointNumbers', () => {
     expect(extractEndpointNumbers(micropythonDescriptors)).toEqual({
       in: 2,
       out: 2,
+      controlInterface: 0,
     });
   });
 
@@ -95,6 +99,7 @@ describe('extractEndpointNumbers', () => {
     expect(extractEndpointNumbers(circuitPythonDescriptors)).toEqual({
       in: 2,
       out: 2,
+      controlInterface: 0,
     });
   });
 
@@ -115,9 +120,90 @@ describe('extractEndpointNumbers', () => {
     expect(extractEndpointNumbers(arduinoCoreDescriptors)).toEqual({
       in: 1,
       out: 1,
+      controlInterface: 0,
+    });
+  });
+
+  // 호스트 OS는 첫 CDC를 첫 직렬 포트(ttyACM0 등)로 연다. R2P2 PicoRuby는 REPL을 첫 CDC에 낸다.
+  it('CDC가 여러 개면 첫 CDC 데이터 인터페이스의 엔드포인트를 고른다', () => {
+    expect(extractEndpointNumbers(picorubyDescriptors)).toEqual({
+      in: 2,
+      out: 2,
+      controlInterface: 0,
+    });
+  });
+
+  it('CDC 앞에 다른 인터페이스가 있으면 고른 CDC의 통신 인터페이스 번호를 돌려준다', () => {
+    expect(extractEndpointNumbers(hidThenCDCDescriptors)).toEqual({
+      in: 3,
+      out: 3,
+      controlInterface: 1,
     });
   });
 });
+
+/**
+ * R2P2-FEMTORUBY 4.0.5(Pico)의 설정 디스크립터 앞부분: CDC 3개(인터페이스 0/1, 2/3, 4/5)와 HID 1개.
+ * 에뮬레이터에서 열거해 덤프한 바이트다. 뒤의 HID 2개는 뺐다.
+ */
+const picorubyDescriptors = [
+  ...[9, 2, 232, 0, 7, 1, 0, 160, 50],
+  // CDC 0: 통신 인터페이스 0, 데이터 인터페이스 1(엔드포인트 2)
+  ...[8, 11, 0, 2, 2, 2, 0, 0],
+  ...[9, 4, 0, 0, 1, 2, 2, 0, 4],
+  ...[5, 36, 0, 32, 1],
+  ...[5, 36, 1, 0, 1],
+  ...[4, 36, 2, 6],
+  ...[5, 36, 6, 0, 1],
+  ...[7, 5, 129, 3, 8, 0, 16],
+  ...[9, 4, 1, 0, 2, 10, 0, 0, 0],
+  ...[7, 5, 2, 2, 64, 0, 0],
+  ...[7, 5, 130, 2, 64, 0, 0],
+  // CDC 1: 통신 인터페이스 2, 데이터 인터페이스 3(엔드포인트 4)
+  ...[8, 11, 2, 2, 2, 2, 0, 0],
+  ...[9, 4, 2, 0, 1, 2, 2, 0, 5],
+  ...[5, 36, 0, 32, 1],
+  ...[5, 36, 1, 0, 3],
+  ...[4, 36, 2, 6],
+  ...[5, 36, 6, 2, 3],
+  ...[7, 5, 131, 3, 8, 0, 16],
+  ...[9, 4, 3, 0, 2, 10, 0, 0, 0],
+  ...[7, 5, 4, 2, 64, 0, 0],
+  ...[7, 5, 132, 2, 64, 0, 0],
+  // CDC 2: 통신 인터페이스 4, 데이터 인터페이스 5(엔드포인트 6)
+  ...[8, 11, 4, 2, 2, 2, 0, 0],
+  ...[9, 4, 4, 0, 1, 2, 2, 0, 6],
+  ...[5, 36, 0, 32, 1],
+  ...[5, 36, 1, 0, 5],
+  ...[4, 36, 2, 6],
+  ...[5, 36, 6, 4, 5],
+  ...[7, 5, 133, 3, 8, 0, 16],
+  ...[9, 4, 5, 0, 2, 10, 0, 0, 0],
+  ...[7, 5, 6, 2, 64, 0, 0],
+  ...[7, 5, 134, 2, 64, 0, 0],
+  // HID 인터페이스 6
+  ...[9, 4, 6, 0, 1, 3, 1, 1, 7],
+  ...[9, 33, 17, 1, 0, 1, 34, 65, 0],
+  ...[7, 5, 135, 3, 16, 0, 10],
+];
+
+/** HID(인터페이스 0) 뒤에 CDC(통신 1, 데이터 2, 엔드포인트 3)가 오는 합성 디스크립터. */
+const hidThenCDCDescriptors = [
+  ...[9, 2, 100, 0, 3, 1, 0, 128, 50],
+  ...[9, 4, 0, 0, 1, 3, 1, 1, 0],
+  ...[9, 33, 17, 1, 0, 1, 34, 65, 0],
+  ...[7, 5, 129, 3, 16, 0, 10],
+  ...[8, 11, 1, 2, 2, 2, 0, 0],
+  ...[9, 4, 1, 0, 1, 2, 2, 0, 0],
+  ...[5, 36, 0, 32, 1],
+  ...[5, 36, 1, 0, 2],
+  ...[4, 36, 2, 2],
+  ...[5, 36, 6, 1, 2],
+  ...[7, 5, 130, 3, 8, 0, 16],
+  ...[9, 4, 2, 0, 2, 10, 0, 0, 0],
+  ...[7, 5, 3, 2, 64, 0, 0],
+  ...[7, 5, 131, 2, 64, 0, 0],
+];
 
 const micropythonDescriptors = [
   ...[9, 2, 75, 0, 2, 1, 0, 128, 125], // Configuration descriptor
@@ -229,5 +315,47 @@ describe('USBCDC 재열거', () => {
     usb.onEndpointWrite!(2, new Uint8Array([0x42]));
     expect(reads).toEqual([]);
     expect(serial).not.toHaveBeenCalled();
+  });
+});
+
+describe('USBCDC 제어 신호', () => {
+  /** 디스크립터 전체 길이를 헤더에 맞춰 열거하고 SET_CONFIGURATION 응답까지 보낸 뒤 셋업 패킷을 돌려준다. */
+  function enumerate(descriptors: number[]) {
+    const setups: number[][] = [];
+    const usb = {
+      resetDevice() {},
+      sendSetupPacket(packet: Uint8Array) {
+        setups.push(Array.from(packet));
+      },
+      endpointReadDone() {},
+    } as Partial<RPUSBController> as RPUSBController;
+    const cdc = new USBCDC(usb);
+    const header = [...descriptors.slice(0, 9)];
+    header[2] = descriptors.length & 0xff;
+    header[3] = descriptors.length >> 8;
+    usb.onEndpointWrite!(0, new Uint8Array(0));
+    usb.onEndpointWrite!(0, new Uint8Array(header));
+    usb.onEndpointWrite!(0, new Uint8Array([...header, ...descriptors.slice(9)]));
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
+    return { cdc, usb, setups };
+  }
+
+  // USB CDC PSTN 1.2 §6.3.12: SET_CONTROL_LINE_STATE는 bmRequestType 0x21(클래스, 인터페이스)이고
+  // wIndex는 통신 인터페이스 번호다.
+  it('DTR·RTS를 고른 CDC의 통신 인터페이스로 보낸다', () => {
+    const { setups } = enumerate(hidThenCDCDescriptors);
+    const lineState = setups.at(-1)!;
+    expect(lineState.slice(0, 2)).toEqual([0x21, 0x22]);
+    expect(lineState[2]).toBe(0x03); // DTR | RTS
+    expect(lineState[4]).toBe(1); // wIndex 하위 바이트
+  });
+
+  it('CDC가 여러 개면 첫 CDC의 bulk 엔드포인트로 데이터를 주고받는다', () => {
+    const { cdc, usb } = enumerate(picorubyDescriptors);
+    const received: number[] = [];
+    cdc.onSerialData = (buffer) => received.push(...buffer);
+    usb.onEndpointWrite!(6, new Uint8Array([0x58]));
+    usb.onEndpointWrite!(2, new Uint8Array([0x41]));
+    expect(received).toEqual([0x41]);
   });
 });

@@ -2,7 +2,7 @@
 
 공개 배포된 RP2040 펌웨어를 에뮬레이터에서 실행한 결과다. 새 통합 테스트 후보를 고르거나 에뮬레이터 결함을 찾을 때 참고한다.
 
-- 확인 기준: 2026-12-02. 기본 `onWatchdogTrigger`가 칩을 리셋하는 `dev` 6bf413d를 기준으로 한다. PicoMite와 mcujs는 이 기준에서 다시 실행했다. 나머지는 그 전 커밋(881fdf6·2130727)에서 실행했다.
+- 확인 기준: 2026-12-02. 기본 `onWatchdogTrigger`가 칩을 리셋하는 `dev` 6bf413d를 기준으로 한다. PicoMite와 mcujs는 이 기준에서 다시 실행했다. PicoRuby는 `dev` 67ec07a에 USB CDC 수정(아래 PicoRuby 절)을 더해 다시 실행했다. 나머지는 그 전 커밋(881fdf6·2130727)에서 실행했다.
 - 이미지: 각 프로젝트가 배포한 RP2040 Pico용 UF2. 직접 빌드한 이미지는 없다.
 - 콘솔: 펌웨어가 쓰는 USB CDC 또는 UART0의 출력을 기록했다.
 - 에뮬레이터를 고치면 결과가 바뀔 수 있다. 표를 인용하기 전에 해당 펌웨어를 다시 실행한다.
@@ -16,7 +16,7 @@
 | zeptoforth 1.17.2.2 `kernel`  | UART0   | 통과      | `pnpm test:zeptoforth`, `ci-zeptoforth.yml` |
 | zeptoforth 1.17.2.2 `full`    | UART0   | 통과      | 수동 실행                                   |
 | AtomVM 0.6.6                  | USB CDC | 부팅 통과 | 수동 실행                                   |
-| PicoRuby R2P2-FEMTORUBY 4.0.5 | USB CDC | 실패      | 수동 실행                                   |
+| PicoRuby R2P2-FEMTORUBY 4.0.5 | USB CDC | 통과      | 수동 실행                                   |
 | PicoMite 6.03.00              | USB CDC | 실패      | 수동 실행                                   |
 | mcujs 0.1.0                   | USB CDC | 통과      | `pnpm test:mcujs`, `ci-mcujs.yml`           |
 | Pimoroni MicroPython 1.29.0-2 | USB CDC | 통과      | 수동 실행                                   |
@@ -66,6 +66,15 @@
 - 확인 기준에서 `pnpm test:mcujs`가 종료 코드 0으로 끝났다.
 - 입력을 기다리는 동안에도 코어가 잠들지 않는다(`waiting=false`). 30초(wall) 동안 약 20억 사이클을 실행했다.
 
+### PicoRuby R2P2-FEMTORUBY
+
+- 첫 부팅에 LittleFS를 포맷하고 `/bin` 명령 파일을 설치한다. 이어서 `Starting shell...`과 `$>` 프롬프트를 출력한다.
+- `ls /bin`에 명령 목록으로 응답한다. `irb`에 들어가 `puts 6*7`에 `42`로 응답한다.
+- `Press 's' to skip running /etc/init.d/r2p2` 뒤 약 2초 안에 `s`가 들어오면 `/etc/init.d/r2p2`를 건너뛴다. 입력을 보내는 테스트는 `$>`를 받은 뒤 보낸다.
+- 이 이미지는 USB CDC를 3개(인터페이스 0/1, 2/3, 4/5) 노출하고 REPL을 첫 CDC에 낸다.
+- 이전 실패 원인: `USBCDC`가 마지막 CDC(엔드포인트 6)로 데이터를 주고받았다. 그래서 Ruby 쪽 출력이 보이지 않았고 입력에도 응답하지 않았다. 코어는 `0x10000e84`의 `wfi`·`bx lr` idle 함수를 1 ms tick마다 오가며 정상 대기 중이었다.
+- 수정 뒤 `USBCDC`는 첫 CDC를 고르고 DTR·RTS를 그 CDC의 통신 인터페이스로 보낸다. 회귀는 `cdc.spec.ts`의 PicoRuby 디스크립터 테스트가 막는다.
+
 ### Pimoroni MicroPython
 
 - Pimoroni 드라이버를 더한 MicroPython 빌드다.
@@ -94,16 +103,6 @@ rp2040js는 코어를 하나만 구현한다. SIO FIFO(`FIFO_ST` 0x50, `FIFO_WR`
 
 - 증상은 `rp2040.logger`의 `SIO: Read from invalid SIO address: 50`·`58` 경고다. 초당 수십만 줄 나온다.
 - 로그 수준을 `LogLevel.Error`로 두면 이 경고가 나오지 않는다.
-
-### PicoRuby R2P2-FEMTORUBY
-
-- 확인한 동작:
-  - UART0로 부팅 로그와 `USB mounted!`를 출력한다.
-  - LittleFS를 `0x10180000`에 포맷한다.
-  - USB CDC가 연결된다.
-- 실패: Ruby 쪽 첫 출력 `Initializing FLASH disk...`와 `Starting shell...`이 어느 콘솔에도 나오지 않는다. 명령 입력에도 응답하지 않는다.
-- 멈춘 위치: `0x10000e84`·`0x10000e86`의 `wfi`·`bx lr` 대기 루프. 0.5초 동안 IRQ16(TIMER_IRQ_0) 501회, IRQ47(사용자 IRQ 31) 511회, USBCTRL 6회 진입했다.
-- 원인은 찾지 못했다. 다음 단계는 심볼이 있는 ELF를 직접 빌드해 대기 루프를 부른 함수를 찾는 것이다.
 
 ### PicoMite
 
