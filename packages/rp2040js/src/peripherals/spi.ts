@@ -45,6 +45,11 @@ const RNE = 1 << 2;
 const TNF = 1 << 1;
 const TFE = 1 << 0;
 
+// 정의된 비트(표 518·519·523). 나머지는 Reserved다.
+const SSPCR0_MASK = 0xffff;
+const SSPCR1_MASK = SOD | MS | SSE | LBM;
+const SSPIMSC_MASK = 0xf;
+
 // SSPCPSR bits:
 const CPSDVSR_MASK = 0xfe;
 const CPSDVSR_SHIFT = 0;
@@ -165,8 +170,12 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     this.checkInterrupts();
   }
 
+  /**
+   * SSE=1이고 진행 중 프레임이 없으면 TX FIFO의 다음 값을 보낸다(표 519).
+   * §4.4.3.3: 꺼져 있을 때 TX FIFO를 미리 채울 수 있고, 켜면 전송이 시작된다.
+   */
   private doTX() {
-    if (!this.busy && !this.txFIFO.empty) {
+    if (this.enabled && !this.busy && !this.txFIFO.empty) {
       const value = this.txFIFO.pull();
       this.busy = true;
       this.onTransmit(value);
@@ -262,12 +271,14 @@ export class RPSPI extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case SSPCR0:
-        this.control0 = value;
+        this.control0 = value & SSPCR0_MASK;
         return;
       case SSPCR1:
-        this.control1 = value;
-        // SSE가 바뀌면 DMA 요청이 바뀐다
+        this.control1 = value & SSPCR1_MASK;
+        // SSE가 바뀌면 DMA 요청이 바뀐다. SSE=1이면 TX FIFO에 기다리던 값을 보낸다.
+        // SSE=0이 되어도 진행 중 프레임은 completeTransmit()으로 끝난다(가정).
         this.updateDMARequests();
+        this.doTX();
         return;
       case SSPDR:
         if (!this.txFIFO.full) {
@@ -281,7 +292,7 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         this.clockDivisor = value & CPSDVSR_MASK;
         return;
       case SSPIMSC:
-        this.intEnable = value;
+        this.intEnable = value & SSPIMSC_MASK;
         this.checkInterrupts();
         return;
       case SSPDMACR:

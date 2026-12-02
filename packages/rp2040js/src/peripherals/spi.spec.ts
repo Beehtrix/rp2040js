@@ -9,6 +9,8 @@ const SPI0_BASE = 0x4003c000;
 const SSPDR = SPI0_BASE + 0x008;
 const SSPRIS = SPI0_BASE + 0x018;
 const SSPICR = SPI0_BASE + 0x020;
+const SSPCR1 = SPI0_BASE + 0x004;
+const SSE = 1 << 1;
 
 // 원자적 별칭 오프셋(데이터시트 §2.1.2). SPI는 버스 interposer가 읽기-수정-쓰기로 바꾸지만
 // SSPICR의 읽기 값은 데이터시트에 없다. 아래 기대값은 쓴 값의 1인 비트만 지운다는 가정이다.
@@ -24,6 +26,7 @@ const SSPRORINTR = 1 << 0;
 // 기본 onTransmit이 바로 완료하므로 SSPDR 쓰기마다 수신 FIFO에 값이 쌓인다.
 function setupOverrun() {
   const rp2040 = new RP2040(new MockClock());
+  rp2040.writeUint32(SSPCR1, SSE); // 꺼져 있으면 전송하지 않는다
   for (let i = 0; i < 9; i++) {
     rp2040.writeUint32(SSPDR, 0);
   }
@@ -74,8 +77,9 @@ describe('RPSPI: 리셋 직후 SSPRIS', () => {
   it('생성 직후와 reset() 뒤 SSPRIS는 0x8이고 TX FIFO가 4칸을 넘으면 TXRIS가 내려간다', () => {
     const rp2040 = new RP2040(new MockClock());
     expect(rp2040.readUint32(SSPRIS)).toBe(TXRIS);
-    // 전송을 멈춘다. 첫 쓰기 값은 전송 중으로 빠지고 나머지가 TX FIFO(8칸)에 남는다.
+    // 전송을 멈춘다. SSE를 켜야 첫 쓰기 값이 전송 중으로 빠지고 나머지가 TX FIFO(8칸)에 남는다.
     rp2040.spi[0].onTransmit = () => {};
+    rp2040.writeUint32(SSPCR1, SSE);
     for (let i = 0; i < 5; i++) {
       rp2040.writeUint32(SSPDR, i);
     }
@@ -99,10 +103,8 @@ describe('RPSPI: 리셋 직후 SSPRIS', () => {
 });
 
 const SSPCR0 = SPI0_BASE + 0x000;
-const SSPCR1 = SPI0_BASE + 0x004;
 const DSS_8BIT = 7; // 데이터 크기 8비트
 const SSPDMACR = SPI0_BASE + 0x024;
-const SSE = 1 << 1;
 const TXDMAE = 1 << 1;
 const RXDMAE = 1 << 0;
 
@@ -253,4 +255,97 @@ describe('RPSPI: DMA 요청(DREQ)', () => {
     expect(rp2040.readUint32(SSPDMACR)).toBe(0);
     expect(spiDREQ(rp2040)).toEqual({ tx: false, rx: false });
   });
+});
+
+const SSPSR = SPI0_BASE + 0x00c;
+const TFE = 1 << 0;
+const BSY = 1 << 4;
+
+// 보낸 값을 기록하고 바로 0을 받아 전송을 끝내는 SPI0을 만든다
+function createRecorder() {
+  const clock = new MockClock();
+  const rp2040 = new RP2040(clock);
+  const sent: number[] = [];
+  rp2040.spi[0].onTransmit = (value) => {
+    sent.push(value);
+    rp2040.spi[0].completeTransmit(0);
+  };
+  rp2040.writeUint32(SSPCR0, DSS_8BIT);
+  return { clock, rp2040, sent };
+}
+
+// 표 519 SSE: 0이면 SSP 동작이 꺼진다
+describe('RPSPI: SSPCR1.SSE와 전송', () => {
+  it('SSE=0이면 SSPDR에 쓴 값을 전송하지 않고 TX FIFO에 남긴다', () => {
+    const { rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPDR, 0x11);
+    expect(sent).toEqual([]);
+    expect(rp2040.readUint32(SSPSR) & TFE).toBe(0);
+    // 표 521: TX FIFO가 비어 있지 않으면 BSY다
+    expect(rp2040.readUint32(SSPSR) & BSY).toBe(BSY);
+  });
+
+  it('SSE를 켜면 TX FIFO에 기다리던 값을 순서대로 전송한다', () => {
+    const { rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x11, 0x22]);
+    expect(rp2040.readUint32(SSPSR) & TFE).toBe(TFE);
+  });
+
+  it('전송 중 SSE를 끄면 진행 중 프레임만 끝내고 다음 값은 SSE를 다시 켤 때 보낸다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    const sent: number[] = [];
+    spi.onTransmit = (value) => sent.push(value); // 전송 완료는 테스트가 부른다
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPCR1, 0);
+    spi.completeTransmit(0xa5);
+    expect(sent).toEqual([0x11]);
+    expect(rp2040.readUint32(SSPDR)).toBe(0xa5);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x11, 0x22]);
+  });
+
+  it('SSE를 켜면 CPU가 미리 쓴 값 뒤에 TX DREQ로 깨어난 DMA 값이 이어진다', () => {
+    const { clock, rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPDMACR, TXDMAE);
+    rp2040.writeUint8(0x20001000, 0x5a);
+    // 채널 0: SRAM 1바이트를 SSPDR로, SPI0 TX DREQ로 페이싱
+    rp2040.writeUint32(DMA_CH0_READ_ADDR, 0x20001000);
+    rp2040.writeUint32(DMA_CH0_WRITE_ADDR, SSPDR);
+    rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 1);
+    rp2040.writeUint32(
+      DMA_CH0_CTRL_TRIG,
+      DMA_EN | (DREQChannel.DREQ_SPI0_TX << DMA_TREQ_SEL_SHIFT),
+    );
+    clock.advance(10);
+    expect(sent).toEqual([]);
+    expect(spiDREQ(rp2040).tx).toBe(false);
+    rp2040.writeUint32(SSPCR1, SSE);
+    clock.advance(10);
+    expect(sent).toEqual([0x11, 0x22, 0x5a]);
+  });
+});
+
+// 표 518·519·523: Reserved 비트는 저장하지 않는다
+describe('RPSPI: 제어 레지스터 Reserved 비트', () => {
+  it.each([
+    { name: 'SSPCR0', address: SSPCR0, bits: 0xffff },
+    { name: 'SSPCR1', address: SSPCR1, bits: 0xf },
+    { name: 'SSPIMSC', address: SPI0_BASE + 0x014, bits: 0xf },
+  ])(
+    '$name 레지스터는 정의된 비트만 저장하고 Reserved 비트는 0으로 읽는다',
+    ({ address, bits }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(address, 0xffffffff);
+      expect(rp2040.readUint32(address)).toBe(bits);
+    },
+  );
 });
