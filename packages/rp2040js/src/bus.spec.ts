@@ -133,6 +133,9 @@ interface WindowCase {
 
   /** 쓰기마다 XIP 미러 쓰기 경고를 남기는지 여부 */
   writeWarning: boolean;
+
+  /** 32비트 쓰기가 저장하는 비트. 예약 비트가 있는 레지스터는 마스크 밖 비트를 0으로 읽는다. 기본은 전체 */
+  storedBits?: number;
 }
 
 /** 버스로 값을 넣고 읽는 창의 `fill`·`peek` */
@@ -223,6 +226,8 @@ const windowCases: WindowCase[] = [
     peek: (rp2040) => rp2040.core.VTOR,
     write: 'wordOnly',
     writeWarning: false,
+    // 표 107: TBLOFF[31:8]만 저장한다.
+    storedBits: 0xffffff00,
   },
   {
     name: 'APB 주변장치 WATCHDOG SCRATCH0',
@@ -259,8 +264,9 @@ const windowCases: WindowCase[] = [
 // 16·8비트 읽기는 모든 창에서 워드의 해당 바이트를 돌려준다.
 describe('주소 창별 정렬 접근', () => {
   describe.each(windowCases)('$name', (windowCase) => {
-    const { address, fill, peek, write, writeWarning } = windowCase;
-    const [after32, after16, after8] = WRITE_RESULTS[write];
+    const { address, fill, peek, write, writeWarning, storedBits = 0xffffffff } = windowCase;
+    const [rawAfter32, after16, after8] = WRITE_RESULTS[write];
+    const after32 = (rawAfter32 & storedBits) >>> 0;
     const [label32, label16, label8] = WRITE_LABELS[write];
 
     function prepare() {

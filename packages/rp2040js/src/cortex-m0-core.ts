@@ -23,7 +23,7 @@ const SCR_SLEEPDEEP = 1 << 2;
 const SCR_SEVONPEND = 1 << 4;
 const SCR_WRITE_BITS = SCR_SEVONPEND | SCR_SLEEPDEEP | SCR_SLEEPONEXIT;
 
-enum ExecutionMode {
+export enum ExecutionMode {
   Mode_Thread,
   Mode_Handler,
 }
@@ -140,6 +140,17 @@ export class CortexM0Core {
     // 리셋은 이벤트 레지스터를 지운다(§2.4.2.8.2). SCR 리셋값은 0이다(표 109).
     this.eventRegistered = false;
     this.scr = 0;
+  }
+
+  /**
+   * 활성 예외 상태를 모두 지우고 스레드 모드로 돌아온다. AIRCR.VECTCLRACTIVE(표 108)가 부른다.
+   * 스택은 다시 만들지 않는다. 디버거가 다시 설정해야 한다.
+   */
+  clearActiveExceptions() {
+    this.IPSR = 0;
+    this.currentMode = ExecutionMode.Mode_Thread;
+    this.nvic.clearActive();
+    this.interruptsUpdated = true;
   }
 
   get SCR() {

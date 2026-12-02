@@ -15,6 +15,7 @@ export const LOWEST_PRIORITY = 4;
 export const ICSR_NMIPENDSET = 1 << 31;
 export const ICSR_PENDSVSET = 1 << 28;
 export const ICSR_PENDSVCLR = 1 << 27;
+const SHCSR_SVCALLPENDED = 1 << 15;
 export const ICSR_PENDSTSET = 1 << 26;
 export const ICSR_PENDSTCLR = 1 << 25;
 const ICSR_ISRPENDING = 1 << 22;
@@ -361,6 +362,30 @@ export class Nvic {
     if (value & (ICSR_NMIPENDSET | ICSR_PENDSVSET | ICSR_PENDSTSET)) {
       this.onChange(newlyPending);
     }
+  }
+
+  /**
+   * SHCSR 쓰기(표 113). SVCALLPENDED(비트 15)가 1이면 SVCall을 pending으로 세우고 0이면 지운다.
+   * 새로 pending이 되면 한 번 알린다. 나머지 비트는 예약이다.
+   */
+  writeShcsr(value: number) {
+    const pend = (value & SHCSR_SVCALLPENDED) !== 0;
+    const newlyPending = pend && !this.svCallPending;
+    this.svCallPending = pend;
+    this.onChange(newlyPending);
+  }
+
+  /** SHCSR 읽기(표 113). SVCall이 pending이면 SVCALLPENDED(비트 15)가 1이다. */
+  readShcsr() {
+    return this.svCallPending ? SHCSR_SVCALLPENDED : 0;
+  }
+
+  /**
+   * 모든 IRQ의 활성 표시를 지운다. AIRCR.VECTCLRACTIVE(표 108)가 부른다.
+   * pending은 그대로 둔다.
+   */
+  clearActive() {
+    this.active = 0;
   }
 
   /** ICSR 읽기. `vectActive`는 코어의 IPSR다. */
