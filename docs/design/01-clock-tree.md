@@ -99,7 +99,7 @@
 
 | 소비자               | 방식                                                          | 클록 |
 | -------------------- | ------------------------------------------------------------- | ---- |
-| `RPPPB` SysTick      | `onChange`로 `Timer32.frequency`를 바꾼다.                    | sys  |
+| `RPPPB` SysTick      | `onChange`로 `SysTick.processorFrequency`를 바꾼다.           | sys  |
 | `RPPWM` 채널 타이머  | `onChange`로 채널마다 `Timer32.frequency`를 바꾼다.           | sys  |
 | `RPUART`             | `onChange`로 받아, 분주기가 설정돼 있으면 보율을 다시 알린다. | peri |
 | `Simulator`          | 명령마다 `frequency()`를 읽는다.                              | sys  |

@@ -67,7 +67,7 @@ ICSR 읽기·쓰기 비트 배치는 `Nvic`이 가진다(`readIcsr`, `writeIcsr`
 - 읽기: NMIPENDSET, PENDSVSET, PENDSTSET, ISRPENDING(enable된 IRQ가 pending), VECTPENDING, VECTACTIVE. VECTACTIVE는 코어의 IPSR를 인자로 받는다.
 - 쓰기: SET 비트를 모두 반영하고 `onChange`를 한 번만 부른다. CLR 비트만 쓰면 부르지 않는다. SET과 CLR을 함께 쓰면 CLR이 이긴다. 기존 동작을 그대로 옮겼다.
 - SHPR2는 SVCall(비트 31:30), SHPR3는 PendSV(23:22)와 SysTick(31:30) 우선순위다. 쓰면 `onChange(false)`를 부른다.
-- SysTick 알람은 `pendSysTick()`을 부른다. PPB는 SysTick 타이머와 레지스터를 계속 가진다.
+- SysTick은 만료 때 TICKINT가 켜져 있으면 `pendSysTick()`을 부른다. 규칙은 [SysTick](13-systick.md)에 있다.
 
 ## 경계와 한계
 

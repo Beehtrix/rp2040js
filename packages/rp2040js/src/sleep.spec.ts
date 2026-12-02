@@ -62,7 +62,7 @@ function createChip(sleepOpcode = opcodeWFI()) {
   return { rp2040, core, clock: rp2040.clock as MockClock };
 }
 
-/** SysTick을 clk_sys 100사이클 주기로 켜고 인터럽트를 허용한다. */
+/** SysTick을 clk_sys 101사이클(RVR 100 + 1) 주기로 켜고 인터럽트를 허용한다. */
 function startSysTick(rp2040: RP2040) {
   rp2040.writeUint32(SYST_RVR, 100);
   rp2040.writeUint32(SYST_CVR, 0);

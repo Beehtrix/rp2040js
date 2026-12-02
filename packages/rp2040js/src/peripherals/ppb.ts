@@ -1,6 +1,6 @@
 import type { CortexM0Core } from '../cortex-m0-core.js';
 import { RP2040 } from '../rp2040.js';
-import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
+import { SysTick } from '../systick.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 export const CPUID = 0xd00;
@@ -38,18 +38,12 @@ const NVIC_IPR7 = 0x41c;
  * Included peripheral: NVIC, SysTick timer
  */
 export class RPPPB extends BasePeripheral implements Peripheral {
-  // Systick
-  systickCountFlag = false;
-  systickClkSource = false;
-  systickIntEnable = false;
-  systickReload = 0;
-  readonly systickTimer = new Timer32(this.rp2040.clock, this.rp2040.clocks.frequency('sys'));
-  readonly systickAlarm = new Timer32PeriodicAlarm(this.systickTimer, () => {
-    this.systickCountFlag = true;
-    if (this.systickIntEnable) {
-      this.core.nvic.pendSysTick();
-    }
-    this.systickTimer.set(this.systickReload);
+  // SysTick 규칙은 SysTick 모듈에 있다. PPB는 레지스터 접근을 넘기고 clk_sys 주파수를 알린다.
+  private readonly systick = new SysTick({
+    clock: this.rp2040.clock,
+    referenceFrequency: SYSTICK_REF_FREQUENCY,
+    processorFrequency: this.rp2040.clocks.frequency('sys'),
+    onException: () => this.core.nvic.pendSysTick(),
   });
 
   /** @param core 이 PPB가 속한 코어. NVIC·SCB·SysTick 예외는 이 코어에 간다. */
@@ -59,28 +53,14 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     readonly core: CortexM0Core,
   ) {
     super(rp2040, name);
-    rp2040.clocks.onChange('sys', () => this.updateSystickFrequency());
-    this.systickTimer.top = 0xffffff;
-    this.systickTimer.mode = TimerMode.Decrement;
-    this.systickAlarm.target = 0;
-    this.systickAlarm.enable = true;
+    rp2040.clocks.onChange('sys', () => {
+      this.systick.processorFrequency = rp2040.clocks.frequency('sys');
+    });
     this.reset();
   }
 
   reset() {
-    // COUNTFLAG도 SYST_CSR 필드라 리셋값 0으로 돌린다(표 89). 쓰기로는 지워지지 않는다.
-    this.systickCountFlag = false;
-    this.writeUint32(SYST_CSR, 0);
-    this.writeUint32(SYST_RVR, 0xffffff);
-    this.systickTimer.set(0xffffff);
-  }
-
-  /** CLKSOURCE에 맞춰 SysTick 카운터의 클록을 고른다. 1이면 clk_sys, 0이면 1 µs tick이다. */
-  private updateSystickFrequency() {
-    const hz = this.systickClkSource ? this.rp2040.clocks.frequency('sys') : SYSTICK_REF_FREQUENCY;
-    if (this.systickTimer.frequency !== hz) {
-      this.systickTimer.frequency = hz;
-    }
+    this.systick.reset();
   }
 
   readUint32(offset: number) {
@@ -125,20 +105,14 @@ export class RPPPB extends BasePeripheral implements Peripheral {
         return core.nvic.shpr3;
 
       /* SysTick */
-      case SYST_CSR: {
-        const countFlagValue = this.systickCountFlag ? 1 << 16 : 0;
-        const clkSourceValue = this.systickClkSource ? 1 << 2 : 0;
-        const tickIntValue = this.systickIntEnable ? 1 << 1 : 0;
-        const enableFlagValue = this.systickTimer.enable ? 1 << 0 : 0;
-        this.systickCountFlag = false;
-        return countFlagValue | clkSourceValue | tickIntValue | enableFlagValue;
-      }
+      case SYST_CSR:
+        return this.systick.readCsr();
       case SYST_CVR:
-        return this.systickTimer.counter;
+        return this.systick.readCvr();
       case SYST_RVR:
-        return this.systickReload;
+        return this.systick.readRvr();
       case SYST_CALIB:
-        return 0x0000270f;
+        return this.systick.readCalib();
     }
     return super.readUint32(offset);
   }
@@ -193,16 +167,13 @@ export class RPPPB extends BasePeripheral implements Peripheral {
 
       // SysTick
       case SYST_CSR:
-        this.systickClkSource = value & (1 << 2) ? true : false;
-        this.updateSystickFrequency();
-        this.systickIntEnable = value & (1 << 1) ? true : false;
-        this.systickTimer.enable = value & (1 << 0) ? true : false;
+        this.systick.writeCsr(value);
         return;
       case SYST_CVR:
-        this.systickTimer.set(0);
+        this.systick.writeCvr(value);
         return;
       case SYST_RVR:
-        this.systickReload = value;
+        this.systick.writeRvr(value);
         return;
 
       default:
