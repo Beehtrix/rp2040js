@@ -24,6 +24,7 @@
 | `pnpm test:micropython-spi`                          | 데모가 MicroPython SPI 통합 테스트를 실행한다.                                                                                                                                       |
 | `pnpm test:flash-write`                              | 데모가 bootrom의 flash 지우기·쓰기 함수를 직접 호출해 SSI flash 쓰기를 확인한다.                                                                                                     |
 | `pnpm test:bootrom-boot`                             | 데모가 bootrom을 리셋부터 실행해 CHIP_RESET 검사를 지나 flash 부팅을 시도하는지 확인한다.                                                                                            |
+| `pnpm test:kaluma`                                   | 데모가 Kaluma UF2를 실행해 USB CDC REPL로 JavaScript 평가, 타이머, LittleFS 쓰기·읽기를 확인한다.                                                                                    |
 | `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                                                                                               |
 
 - 데모 명령은 `apps/demo`를 작업 디렉터리로 실행한다. 기본 이미지, `--image`, `littlefs.img`, `fat12.img` 같은 상대 경로는 `apps/demo` 기준이다.

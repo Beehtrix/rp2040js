@@ -20,7 +20,8 @@
     "start:gdbdiff": "pnpm --filter @cp949/rp2040js start:gdbdiff",
     "test:micropython-spi": "pnpm --filter @rp2040js/demo test:micropython-spi",
     "test:flash-write": "pnpm --filter @rp2040js/demo test:flash-write",
-    "test:bootrom-boot": "pnpm --filter @rp2040js/demo test:bootrom-boot"
+    "test:bootrom-boot": "pnpm --filter @rp2040js/demo test:bootrom-boot",
+    "test:kaluma": "pnpm --filter @rp2040js/demo test:kaluma"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

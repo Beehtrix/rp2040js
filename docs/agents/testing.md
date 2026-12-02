@@ -15,7 +15,7 @@
 - Cortex-M0+ 명령어 실행 결과, 레지스터, 플래그, 사이클 수.
 - 주변장치 레지스터의 읽기·쓰기 마스크, 쓰기로 지우는 비트, 원자적 레지스터 접근.
 - 가상 시계 기준의 타이머 카운터, 알람, `clk_sys` 변경 뒤의 실행 시간.
-- UF2 적재, 파일시스템 이미지 적재, USB CDC 입출력. 이 계약은 [MicroPython 통합 테스트](#micropython-통합-테스트)가 확인한다.
+- UF2 적재, 파일시스템 이미지 적재, USB CDC 입출력. 이 계약은 [MicroPython 통합 테스트](#micropython-통합-테스트)와 [Kaluma 통합 테스트](#kaluma-통합-테스트)가 확인한다.
 
 ## 개발과 실행
 
@@ -79,6 +79,24 @@
 - `--expect-text`는 문자열을 찾으면 `TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다.
 - 3단계의 이미지 생성을 건너뛰면 펌웨어가 REPL에서 멈춰 `timeout`이 종료 코드 124로 끝난다.
 - `*.uf2`와 `*.img`는 Git에서 제외한다.
+
+## Kaluma 통합 테스트
+
+데모가 Kaluma(JavaScript 런타임) UF2를 실행하고 USB CDC REPL로 명령을 보낸다. 절차는 `.github/workflows/ci-kaluma.yml`과 같다. 펌웨어 버전과 SHA-256은 워크플로의 `env`가 정한다.
+
+```sh
+pnpm build
+cd apps/demo
+curl -fsSL -o kaluma.uf2 https://github.com/kaluma-project/kaluma/releases/download/1.2.1/kaluma-rp2-pico-1.2.1.uf2
+timeout 30 pnpm test:kaluma
+```
+
+- 첫 프롬프트를 받은 뒤 명령을 하나씩 보낸다. 결과 줄에서 기대 문자열을 찾으면 다음 명령으로 넘어간다.
+- 기대 문자열은 명령 안에서 조립한다. REPL이 되돌려 보내는 명령 줄과 결과 줄을 구분하기 위해서다.
+- `Error`가 든 줄을 받으면 종료 코드 1로 끝난다. 프롬프트나 결과가 오지 않으면 `timeout`이 종료 코드 124로 끝낸다.
+- Kaluma는 RP2040 Pico용 UF2를 1.2.x까지만 배포한다. 이후 릴리스의 UF2는 RP2350용이다.
+- Kaluma 1.2.1의 `fs.writeFile`은 TypedArray만 받는다. Node.js의 `writeFileSync`는 없다.
+- 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 
 ## Pico SDK 통합 테스트
 

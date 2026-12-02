@@ -6,6 +6,7 @@ JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에
 [![MicroPython](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml)
 [![Pico SDK](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml)
 [![Pico dormant](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml)
+[![Kaluma](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml)
 
 ## 개요
 
@@ -117,6 +118,22 @@ sudo umount fat12/
 ```
 
 MicroPython과 같은 이유로 펌웨어는 이 파일시스템에 쓸 수 없다.
+
+### Kaluma
+
+[Kaluma](https://github.com/kaluma-project/kaluma)는 RP2040용 JavaScript 런타임이다. RP2040 Pico용 UF2 [kaluma-rp2-pico-1.2.1.uf2](https://github.com/kaluma-project/kaluma/releases/download/1.2.1/kaluma-rp2-pico-1.2.1.uf2)를 받아 `apps/demo/kaluma.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 30 pnpm test:kaluma
+```
+
+- USB CDC REPL에 JavaScript 명령을 보내 REPL 평가, `setTimeout`, LittleFS 쓰기·읽기 결과를 확인한다.
+- 모두 확인하면 `KALUMA TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
+- REPL에 직접 연결하려면 `pnpm start:circuitpython --image kaluma.uf2`를 쓴다. Ctrl+X로 끝낸다.
+- `start:micropython`은 `littlefs.img`가 있으면 `0x100a0000`에 적재한다. 이 주소는 Kaluma가 펌웨어용으로 예약한 영역(`0x100fc000` 미만) 안이다.
 
 ## 온라인 예제
 
