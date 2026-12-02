@@ -269,6 +269,11 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
   }
 
+  /** SPECIAL=1, GC_OR_START=0이면 General Call이다. */
+  private get generalCall() {
+    return !!(this.targetAddress & SPECIAL) && !(this.targetAddress & GC_OR_START);
+  }
+
   completeStart() {
     if (this.txFIFO.empty || this.state !== I2CState.Start || this.stop) {
       this.onStop();
@@ -277,14 +282,26 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     const mode = this.txFIFO.peek() & CMD ? I2CMode.Read : I2CMode.Write;
     this.state = I2CState.Connect;
     this.setInterrupts(R_START_DET);
-    const addressMask = this.masterBits === 10 ? 0x3ff : 0xff;
+    // General Call은 주소 0x00 쓰기만 내보낸다(표 503).
+    if (this.generalCall) {
+      if (mode === I2CMode.Read) {
+        this.abort(ABRT_GCALL_READ);
+        this.state = I2CState.Stop;
+        this.onStop();
+        return;
+      }
+      this.onConnect(0x00, I2CMode.Write);
+      return;
+    }
+    // START BYTE(SPECIAL=1, GC_OR_START=1)는 모델링하지 않는다. 일반 주소 연결을 유지한다.
+    const addressMask = this.masterBits === 10 ? 0x3ff : 0x7f;
     this.onConnect(this.targetAddress & addressMask, mode);
   }
 
   completeConnect(ack: boolean, nackByte = 0) {
     if (!ack || this.stop) {
       if (!ack) {
-        if (!this.targetAddress) {
+        if (this.generalCall) {
           this.abort(ABRT_GCALL_NOACK);
         } else if (this.control & IC_10BITADDR_MASTER) {
           this.abort(nackByte === 0 ? ABRT_10ADDR1_NOACK : ABRT_10ADDR2_NOACK);
@@ -464,7 +481,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_TAR:
-        this.targetAddress = value & 0x3ff;
+        // bit 11:0에 주소와 SPECIAL·GC_OR_START를 저장한다(표 448).
+        this.targetAddress = value & 0xfff;
         return;
 
       case IC_SAR:
