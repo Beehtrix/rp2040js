@@ -32,14 +32,6 @@ const LOAD_SHIFT = 0;
 const FORCE = 1 << 1;
 const TIMER = 1 << 0;
 
-// TICK bits:
-const COUNT_MASK = 0x1ff;
-const COUNT_SHIFT = 11;
-const RUNNING = 1 << 10;
-const TICK_ENABLE = 1 << 9;
-const CYCLES_MASK = 0x1ff;
-const CYCLES_SHIFT = 0;
-
 const TICK_FREQUENCY = 2_000_000; // Actually 1 MHz, but due to errata RP2040-E1, the timer is decremented twice per tick
 
 export class RPWatchdog extends BasePeripheral implements Peripheral {
@@ -48,7 +40,6 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
   readonly scratchData = new Uint32Array(8);
 
   private enable = false;
-  private tickEnable = true;
   private reason = 0;
   private pauseDbg0 = true;
   private pauseDbg1 = true;
@@ -83,12 +74,13 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     });
     this.alarm.target = 0;
     this.alarm.enable = false;
+    // 박자 생성기가 정지(ENABLE=0)하거나 재개하면 카운터를 멈추거나 돌린다
+    rp2040.tickGenerator.onChange(() => this.updateRunning());
   }
 
   /** 전원 인가 상태로 돌린다. 카운터와 알람을 멈추고 SCRATCH·REASON도 지운다. */
   reset() {
     this.enable = false;
-    this.tickEnable = true;
     this.reason = 0;
     this.pauseDbg0 = true;
     this.pauseDbg1 = true;
@@ -100,13 +92,13 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
   }
 
   /**
-   * 카운터를 돌릴지 다시 정한다. CTRL·TICK 쓰기와 코어의 디버거 정지가 바뀔 때 부른다.
+   * 카운터를 돌릴지 다시 정한다. CTRL 쓰기, 박자 생성기 변경, 코어의 디버거 정지가 바뀔 때 부른다.
    * 데이터시트 §4.7.6 CTRL: PAUSE_DBG0·PAUSE_DBG1이 켜져 있으면 해당 코어가 디버그 모드인 동안 카운터를 멈춘다.
    * PAUSE_JTAG는 모델링하지 않는다. 멈춘 카운터는 값을 유지하고 다시 돌면 그 값에서 이어 준다.
    */
   updateRunning() {
     const paused = this.rp2040.scheduler.debugPaused(this.pauseDbg0, this.pauseDbg1);
-    const running = this.enable && this.tickEnable && !paused;
+    const running = this.enable && this.rp2040.tickGenerator.frequency > 0 && !paused;
     this.timer.enable = running;
     this.alarm.enable = running;
   }
@@ -136,8 +128,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
         return this.scratchData[(offset - SCRATCH0) >> 2];
 
       case TICK:
-        // TODO COUNT bits
-        return this.tickEnable ? RUNNING | TICK_ENABLE : 0;
+        return this.rp2040.tickGenerator.readTick();
     }
     return super.readUint32(offset);
   }
@@ -173,9 +164,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
         break;
 
       case TICK:
-        this.tickEnable = !!(value & TICK_ENABLE);
-        this.updateRunning();
-        // TODO - handle CYCLES (tick also affectes timer)
+        this.rp2040.tickGenerator.writeTick(value);
         break;
 
       default:

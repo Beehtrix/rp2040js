@@ -39,6 +39,7 @@ import { RPXIPCtrl } from './peripherals/xip-ctrl.js';
 import { RPXOSC } from './peripherals/xosc.js';
 import { ResetBlock, ResetSequence } from './reset-sequence.js';
 import { RPSIO } from './sio.js';
+import { TickGenerator } from './tick-generator.js';
 import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
 
 // 주소 상수는 bus.ts에 있다. 기존 import 경로를 유지하려고 다시 내보낸다.
@@ -106,6 +107,8 @@ export class RP2040 {
   readonly pllSys = new RPPLL(this, 'PLL_SYS_BASE');
   readonly pllUsb = new RPPLL(this, 'PLL_USB_BASE');
   readonly clocks = new RPClocks(this, 'CLOCKS_BASE');
+  /** TIMER·watchdog·SysTick(CLKSOURCE=0)에 박자를 주는 박자 생성기. 레지스터는 WATCHDOG `TICK`이다. 계약은 `docs/design/14-tick-generator.md`. */
+  readonly tickGenerator = new TickGenerator(this.clock, this.clocks);
 
   /** clk_sys 주파수(Hz). `clocks.frequency('sys')`와 같다. */
   get clkSys() {
@@ -303,6 +306,8 @@ export class RP2040 {
   readonly resetSequence = new ResetSequence(
     [
       { block: ResetBlock.TIMER, reset: () => this.timer.reset() },
+      // TICK은 watchdog 레지스터지만 박자를 받는 TIMER·SysTick이 먼저 멈춘 뒤 돌린다
+      { reset: () => this.tickGenerator.reset() },
       { reset: () => this.watchdog.reset() },
       { block: ResetBlock.RTC, reset: () => this.rtc.reset() },
       // DREQ는 주변장치가 내는 신호다. DMA 블록을 리셋해도 레벨은 그대로이고 칩 리셋만 내린다.
