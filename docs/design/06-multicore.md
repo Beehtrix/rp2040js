@@ -100,17 +100,17 @@
 - `rp2040.core`: `rp2040.cores[0]`. 지금 의미를 유지한다.
 - `rp2040.sio`: 객체 하나다. 코어별 레지스터는 현재 코어로 고른다.
 - `rp2040.ppb`: core0의 PPB다.
-- `onBreak(code)`: 어느 코어의 BKPT든 부른다. GDB 서버는 BKPT를 실행한 코어의 PC만 되돌린다. core0의 PC를 core1의 `breakRewind`로 되돌리면 안 된다.
+- `onBreak(code)`: 어느 코어의 BKPT든 부른다. GDB 서버가 붙어 있는 동안은 `DebugControl`이 이 함수를 대신하고 BKPT를 실행한 코어의 PC만 되돌린다(`10-debug.md`). core0의 PC를 core1의 `breakRewind`로 되돌리면 안 된다.
 - GDB 서버는 코어를 스레드로 보인다. core0이 스레드 1, core1이 스레드 2다. OpenOCD의 RP2040 설정과 같은 번호다.
   - core1이 리셋으로 잡혀 있어도 스레드 목록(`qfThreadInfo`)에는 두 스레드가 다 있다.
   - BKPT 정지는 `T05thread:N;`으로 BKPT를 실행한 코어를 알린다. `?`와 `qC`는 마지막으로 정지한 스레드를 알린다. Ctrl-C 정지는 `T02thread:N;`으로 마지막으로 정지한 스레드를 알린다. 그 스레드가 `vCont;c:N`으로 멈춰 둔 스레드면 실행 중이던 스레드를 알린다. 스레드 번호가 없으면 GDB가 스레드 1로 가정해 서버와 어긋난다.
   - `Hg`가 레지스터 읽기·쓰기(`g`·`p`·`P`)와 메모리 접근의 코어를 고른다. `Hg0`·`Hg-1`은 마지막으로 정지한 스레드다. 정지를 알릴 때마다 `Hg` 선택도 정지한 스레드로 바꾼다. all-stop 모드의 GDB는 `thread:N` 정지 응답을 받으면 서버의 현재 스레드가 N이 됐다고 보고 `Hg`를 다시 보내지 않기 때문이다(gdb `remote.c`의 `record_currthread`). `Hc`는 `c`·`s` 패킷의 대상을 고른다. `Hc N` 뒤의 `c`는 스레드 N만 실행하고 `s`는 스레드 N만 단계 실행한다. `Hc-1`·`Hc0` 뒤의 `c`는 모든 스레드를 실행하고, `s`는 마지막으로 정지한 스레드를 단계 실행하며 다른 코어도 함께 진행한다. vCont를 쓰지 않는 GDB가 이 경로를 쓴다(gdb `remote.c`의 `remote_resume_with_hc`).
-  - `vCont;s:N;c`는 스레드 N을 `rp2040.step(core)`로 한 명령 진행한다. 다른 코어도 실행 순서대로 함께 진행한다. 스레드 없는 `vCont;s`는 마지막으로 정지한 스레드를 같은 방식으로 진행한다.
+  - `vCont;s:N;c`는 스레드 N을 `debug.step(core, false)`(`rp2040.step(core)`)로 한 명령 진행한다. 다른 코어도 실행 순서대로 함께 진행한다. 스레드 없는 `vCont;s`는 마지막으로 정지한 스레드를 같은 방식으로 진행한다.
   - 나머지 스레드의 계속은 스레드를 적지 않은 `c`이거나 단계 실행 대상이 아닌 스레드를 적은 `c:M`이다. LLDB는 `vCont;c:2;s:1`처럼 계속할 스레드를 적는다.
-  - `vCont;s:N`처럼 나머지 스레드의 계속이 없으면 `rp2040.stepAlone(core)`로 그 코어만 진행하고 다른 코어는 멈춰 둔다. GDB는 중단점을 건너뛸 때 이 형식을 보낸다. 그 사이 다른 스레드의 정지를 받으면 GDB가 내부 오류를 낸다(gdb `infrun.c`의 `finish_step_over`).
+  - `vCont;s:N`처럼 나머지 스레드의 계속이 없으면 `rp2040.stepAlone(core)`로 그 코어만 진행하고 다른 코어는 멈춰 둔다(`debug.step(core, true)`). GDB는 중단점을 건너뛸 때 이 형식을 보낸다. 그 사이 다른 스레드의 정지를 받으면 GDB가 내부 오류를 낸다(gdb `infrun.c`의 `finish_step_over`).
   - 신호를 실은 `S`·`C` 액션은 신호를 무시하고 `s`·`c`로 처리한다.
   - `c` 패킷은 바로 답하지 않고 두 코어를 실행한다. 응답은 정지할 때의 정지 응답이다. `c addr`는 마지막으로 정지한 스레드의 PC를 `addr`로 바꾼다.
-  - `vCont;c:N`처럼 계속할 스레드를 적으면 적은 스레드만 실행하고 나머지 코어는 `scheduler.debugHalted`로 멈춰 둔다. GDB `scheduler-locking on`의 continue가 이 형식이다. 스레드를 적지 않은 `c`와 `c:-1`·`c:0`은 모든 스레드다. 없는 스레드면 `E01`로 답하고 실행하지 않는다.
+  - `vCont;c:N`처럼 계속할 스레드를 적으면 적은 스레드만 실행하고 나머지 코어는 `debug.setHalted()`(`scheduler.debugHalted`)로 멈춰 둔다. GDB `scheduler-locking on`의 continue가 이 형식이다. 스레드를 적지 않은 `c`와 `c:-1`·`c:0`은 모든 스레드다. 없는 스레드면 `E01`로 답하고 실행하지 않는다.
   - 멈춰 둔 코어는 디버그 모드로 본다. watchdog은 `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(리셋값 1)에 따라 그동안 카운터를 멈춘다(데이터시트 §4.7.6). 두 소비자의 판정은 `scheduler.debugPaused(pause0, pause1)`가 한다. TIMER도 `DBGPAUSE`(리셋값 0x7, DBG0·DBG1 모두 1)에 따라 카운터와 알람을 멈춘다(§4.6.5). 그래서 기본값에서는 `vCont;c:2`로 core1만 실행하는 동안 TIMER가 멈춰, core1의 `sleep_ms` 같은 TIMER 대기가 끝나지 않는다. 실물과 같은 동작이다. `PAUSE` 레지스터는 펌웨어가 쓴 값만 보인다.
   - 멈춤 표시는 다음 계속 실행(`c`, `vCont;c`)이 새로 정하고, 단계 실행(`vCont;s`)과 마지막 연결 해제가 모두 푼다.
   - 단계 실행 중의 BKPT는 단계 응답 하나로만 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다. BKPT를 실행한 코어가 단계 대상이 아니면 단계 응답 대신 그 스레드의 정지(`T05thread:N;`)로 알린다.
