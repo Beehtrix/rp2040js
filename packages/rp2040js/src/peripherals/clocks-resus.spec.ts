@@ -478,6 +478,25 @@ describe('클록 복구: 윈도우와 FRCE', () => {
     expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
   });
 
+  it('CLK_REF_CTRL 쓰기로 윈도우가 열리면 새 clk_ref 주파수로 센다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // clk_sys와 clk_ref가 모두 XOSC(12 MHz)다. XOSC를 끄면 clk_ref도 멈춰 윈도우가 열리지 않는다.
+    rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
+    rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
+    rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_XOSC);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 0xff);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    // clk_ref를 ROSC(6.5 MHz)로 옮기면 윈도우가 열린다. 255 × 6.5 MHz 주기 = 39.23 µs다.
+    // 이전 clk_ref(12 MHz)로 세면 21.25 µs에 발동한다.
+    rp2040.writeUint32(CLK_REF_CTRL, 0);
+    clock.advance(39.2);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
   it('복구한 뒤 ENABLE을 꺼도 RESUSSED와 clk_ref 전환이 남는다', () => {
     const { clock, rp2040 } = createSdkChip();
     rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
@@ -513,7 +532,7 @@ describe('클록 복구: 재계산과 알림', () => {
   });
 });
 
-// INTR·INTE·INTF·INTS는 비트 0(CLK_SYS_RESUS) 하나뿐이다(표 248 이후의 인터럽트 레지스터).
+// INTR·INTE·INTF·INTS는 비트 0(CLK_SYS_RESUS) 하나뿐이다(표 254~257).
 describe('CLOCKS 인터럽트', () => {
   const pending = (rp2040: RP2040) => !!(rp2040.core.nvic.pending & (1 << IRQ.CLOCKS));
 
@@ -579,6 +598,16 @@ describe('CLOCKS 인터럽트', () => {
     expect(rp2040.readUint32(INTE)).toEqual(1);
     rp2040.writeUint32(INTE | ATOMIC_CLEAR, 1);
     expect(rp2040.readUint32(INTE)).toEqual(0);
+  });
+
+  it('읽기 전용인 INTR·INTS·RESUS_STATUS·ENABLED에 쓰면 무시하고 경고하지 않는다', () => {
+    const { rp2040 } = createRP2040();
+    const warn = vi.fn();
+    rp2040.logger = { debug() {}, info() {}, warn, error() {} };
+    for (const address of [INTR, INTS, CLK_SYS_RESUS_STATUS, ENABLED0, ENABLED1]) {
+      rp2040.writeUint32(address, 1);
+    }
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('INTR은 읽기 전용이라 써서 지울 수 없다. CLEAR가 지우면 라인이 내려간다', () => {
@@ -688,6 +717,39 @@ describe('CLOCKS WAKE_EN·SLEEP_EN·ENABLED 레지스터', () => {
   });
 });
 
+// RESETS.RESET에서 PLL_SYS(비트 12) 블록을 리셋하면 PLL은 꺼짐(PWR 0x2d)으로 돌아간다(표 203).
+describe('클록 복구: RESETS 블록 리셋', () => {
+  const RESETS_RESET = 0x4000c000;
+  const RESET_PLL_SYS = 1 << 12;
+
+  /** 리셋 직후 블록은 리셋 중이다. 풀었다가 다시 걸어야 블록 리셋이 일어난다. */
+  function enterReset(rp2040: RP2040) {
+    rp2040.writeUint32(RESETS_RESET | ATOMIC_CLEAR, RESET_PLL_SYS);
+    rp2040.writeUint32(RESETS_RESET | ATOMIC_SET, RESET_PLL_SYS);
+  }
+
+  it('clk_sys 소스인 PLL_SYS를 블록 리셋하면 멈춤으로 보고 복구한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    enterReset(rp2040);
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+  });
+
+  it('clk_sys가 clk_ref일 때 PLL_SYS를 블록 리셋하면 복구하지 않는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    // pico-sdk clocks_init()은 clk_sys를 clk_ref로 옮긴 뒤 PLL을 리셋한다.
+    rp2040.writeUint32(CLK_SYS_CTRL, 0);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    enterReset(rp2040);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+});
+
 describe('클록 복구: 칩 리셋', () => {
   it('리셋하면 RESUS_CTRL·RESUSSED·clk_ref 전환이 리셋값으로 돌아간다', () => {
     const { clock, rp2040 } = createSdkChip();
@@ -712,21 +774,24 @@ describe('클록 복구: 칩 리셋', () => {
   });
 });
 
-// bootrom B1이 BOOTSEL 경로(flash 부팅 대신 USB 부트)에서 CLOCKS·XOSC·PLL_SYS에 쓰는 순서다.
-// 데모의 bootrom 실행에서 쓰기를 기록한 값이다. 시각은 리셋 뒤 경과 나노초다.
+// bootrom B1이 BOOTSEL 경로(flash 부팅 대신 USB 부트)에서 CLOCKS·ROSC·XOSC·PLL_SYS에 쓰는 순서다.
+// 데모의 bootrom 실행에서 쓰기를 기록한 값이다. 시각은 리셋 뒤 경과 나노초다. ROSC·XOSC CTRL은 FREQ_RANGE를 0으로 쓴다.
 // RESUS_CTRL=0x1ff는 XOSC·PLL이 꺼진 채 쓰고, clk_sys는 PLL_SYS가 켜진 뒤에 AUX로 바꾼다.
 describe('클록 복구: bootrom BOOTSEL 경로', () => {
   it('XOSC·PLL이 꺼진 상태에서 RESUS_CTRL을 켜도 clk_sys를 PLL_SYS로 옮길 때까지 복구하지 않는다', () => {
     const { clock, rp2040 } = createRP2040();
+    // XOSC 모델은 FREQ_RANGE 0을 경고한다. 이 테스트는 복구만 보므로 로그를 끈다.
+    rp2040.logger = { debug() {}, info() {}, warn() {}, error() {} };
     const writes: Array<[number, number, number]> = [
       [128, WAKE_EN0, 0xffffffff],
       [168, WAKE_EN1, 0xffffffff],
+      [12216, ROSC_CTRL, OSC_ENABLE],
       [12272, CLK_REF_CTRL | ATOMIC_CLEAR, 0x3],
       [13657, CLK_SYS_RESUS_CTRL, 0x1ff],
       [14734, CLK_SYS_CTRL | ATOMIC_CLEAR, 0x1],
       [16734, CLK_SYS_DIV, 0x100],
       [17503, CLK_USB_DIV, 0x100],
-      [18580, XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE],
+      [18580, XOSC_CTRL, OSC_ENABLE],
       [25195, PLL_CS, 0x1],
       [26118, PLL_FBDIV_INT, 0x64],
       [27195, PLL_PRIM, 0x55000],

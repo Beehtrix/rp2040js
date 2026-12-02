@@ -17,7 +17,7 @@ clk_sys의 소스가 멈췄을 때 clk_sys를 clk_ref로 되돌리는 규칙과 
 
 - `clock`: 윈도우 알람을 만드는 가상 시계.
 - `isStopped()`: clk_sys의 소스가 멈췄고 clk_ref로 되살릴 수 있는지.
-- `refFrequency()`: clk_ref 주파수(Hz). 윈도우를 열 때 한 번 읽는다.
+- `refFrequency()`: clk_ref 주파수(Hz). 윈도우를 열 때 한 번 읽는다. `RPClocks`는 캐시가 아니라 레지스터로 계산한 값을 준다. `CLK_REF_CTRL` 쓰기는 `update()` 전에 판정하기 때문이다. 모델이 없는 소스(GPIN)라 0이면 마지막 값을 준다.
 - `onChange()`: RESUSSED나 강제 플래그가 바뀐 뒤 부른다. 새 값은 `resussed`·`forced`로 읽는다.
 
 모듈이 내놓는 것은 `read()`, `write(value)`, `evaluate()`, `reset()`, `resussed`, `forced`다.
@@ -98,10 +98,11 @@ clk_sys의 소스가 멈췄을 때 clk_sys를 clk_ref로 되돌리는 규칙과 
 
 `RPClocks`가 다음에서 `evaluate()`를 부른다.
 
-1. `update()`가 끝날 때. 알림 리스너가 예외를 던져도 판정은 한다. CLOCKS·PLL 레지스터 쓰기가 모두 `update()`를 거친다.
+1. `update()`가 끝날 때. 알림 리스너가 예외를 던져도 판정은 한다. 판정에 쓰는 `CLK_REF_CTRL`·`CLK_SYS_CTRL`과 PLL 레지스터 쓰기가 `update()`를 거친다.
 2. 발진기(XOSC·ROSC)의 `running`이 바뀔 때(`oscillatorChanged()`). 첫 `update()` 전에도 부른다. 이때 주파수는 다시 계산하지 않는다.
 3. `oscillatorDormantChanged()`가 끝날 때. chip dormant 진입과 해제를 반영한다.
 4. `checkDormantWake()`가 칩을 깨운 뒤.
+5. RESETS가 PLL_SYS·PLL_USB 블록을 리셋한 뒤(`pllReset()`, [리셋 순서](08-reset-sequence.md)의 후처리). 리셋한 PLL은 `onChange`를 부르지 않는다.
 
 `CLK_SYS_RESUS_CTRL` 쓰기는 `write()`가 판정까지 한다. 발동이나 CLEAR로 RESUSSED가 바뀌면 `onChange()`가 `RPClocks.resusChanged()`를 부르고, 이것이 INTR 비트 0을 RESUSSED에 맞춘 뒤 `update()`로 clk_sys를 다시 계산한다.
 
@@ -146,5 +147,5 @@ clk_sys의 소스가 멈췄을 때 clk_sys를 clk_ref로 되돌리는 규칙과 
 ## 검증
 
 - `packages/rp2040js/src/clock-resus.spec.ts`가 모듈 경계에서 전이를 확인한다. 시계는 `MockClock`이고 `isStopped`·`refFrequency`·`onChange`는 가짜다.
-- `packages/rp2040js/src/peripherals/clocks-resus.spec.ts`가 `RP2040`의 버스 경계에서 레지스터 값, pico-sdk 처리 흐름, 멈춤으로 보는 소스와 제외 조건, PLL_USB·ROSC·clk_ref AUX 조합, 윈도우와 FRCE, 첫 재계산 전 판정, chip dormant 진입·해제, CLOCKS 인터럽트와 IRQ 17, WAKE_EN·SLEEP_EN·ENABLED, 칩 리셋, bootrom BOOTSEL 경로의 레지스터 쓰기 순서를 확인한다.
-- `apps/demo`의 `pnpm test:bootrom-boot`가 bootrom의 BOOTSEL 판정과 부트 2단계 진입을 확인한다. RESUS가 오발동하면 이 경로가 clk_sys를 바꿔 어긋난다.
+- `packages/rp2040js/src/peripherals/clocks-resus.spec.ts`가 `RP2040`의 버스 경계에서 레지스터 값, pico-sdk 처리 흐름, 멈춤으로 보는 소스와 제외 조건, PLL_USB·ROSC·clk_ref AUX 조합, 윈도우와 FRCE, `CLK_REF_CTRL` 쓰기로 열린 윈도우의 길이, 첫 재계산 전 판정, chip dormant 진입·해제, RESETS PLL 블록 리셋, CLOCKS 인터럽트와 IRQ 17, WAKE_EN·SLEEP_EN·ENABLED, 칩 리셋, bootrom BOOTSEL 경로의 레지스터 쓰기 순서를 확인한다.
+- `apps/demo`의 `pnpm test:bootrom-boot`가 bootrom을 BOOTSEL 경로로 1,000,000개 명령 실행한 뒤 `RESUS_CTRL`이 0x1ff, RESUSSED가 0, clk_sys가 48 MHz인지 확인한다. bootrom은 RESUSSED를 지우지 않으므로 실행 중 한 번이라도 오발동하면 남는다.

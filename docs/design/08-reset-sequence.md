@@ -39,6 +39,7 @@ IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면 pad 
 모든 행 뒤에 같은 마스크로 돈다.
 
 - CS 재계산: IO_QSPI 또는 PADS_QSPI 비트가 켜졌으면 `ssi.updateChipSelect()`로 리셋한 값에서 CS 레벨을 다시 계산해 flash에 알린다.
+- 클록 복구 판정: PLL_SYS 또는 PLL_USB 비트가 켜졌으면 `clocks.pllReset()`으로 클록 복구가 멈춤을 다시 판정한다. 리셋한 PLL이 clk_sys의 소스이면 윈도우를 연다. 칩 리셋에서는 `clocks.reset()`이 RESUS를 끈 뒤라 아무 일도 하지 않는다. 규칙은 [클록 복구](17-clock-resus.md)에 있다.
 - GPIO 핀 갱신: 리셋한 블록과 관계없이 모든 핀을 한 번 다시 평가한다. `gpioOutputSources.outputChanged`에 GPIO 0~29 전체 마스크를 넘긴다. 근거는 `12-gpio-pin.md`의 출력 변경 알림 절이다.
 
 ## 오류 처리
@@ -48,7 +49,7 @@ IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면 pad 
 
 ## 블록 리셋의 범위
 
-- PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 PWR이 꺼짐(0x2d)이라 0 Hz이고 `RPClocks`가 마지막 값을 유지한다. 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다. 소스는 리셋 중에 `onChange`를 부르지 않는다. 규칙은 [클록 소스](15-clock-sources.md)에 있다.
+- PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 PWR이 꺼짐(0x2d)이라 0 Hz이고 `RPClocks`가 마지막 값을 유지한다. 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다. 소스는 리셋 중에 `onChange`를 부르지 않는다. 클록 복구 판정만 후처리에서 한다. 규칙은 [클록 소스](15-clock-sources.md)에 있다.
 - DMA를 리셋해도 DREQ 레벨은 그대로다. 칩 리셋만 `dreq.reset()`을 부른다. 근거는 `07-dreq.md`다.
 - `RESETS.RESET`과 `RESET_DONE`은 `resetBlocks()`가 바꾸지 않는다. 레지스터 값은 `RPReset`이 관리한다.
 

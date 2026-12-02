@@ -68,6 +68,8 @@ const ENABLED0 = 0xb0;
 const ENABLED1 = 0xb4;
 // INTE(0xbc)·INTF(0xc0)·INTS(0xc4)는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
 const CLOCKS_INTR = 0xb8;
+// INTS는 InterruptRegisters가 읽는다. 쓰기는 RO라 여기서 무시한다.
+const CLOCKS_INTS = 0xc4;
 // INTR 비트 0은 CLK_SYS_RESUS다.
 const INTR_CLK_SYS_RESUS = 1 << 0;
 
@@ -256,7 +258,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.resus = new ClockResus({
       clock: rp2040.clock,
       isStopped: () => this.sysSourceStopped,
-      refFrequency: () => this.hz.ref,
+      // CLK_REF_CTRL 쓰기는 update() 전에 판정하므로 캐시가 아닌 레지스터 값으로 계산한다.
+      // 모델링하지 않은 소스(GPIN)라 0이면 마지막 값을 쓴다.
+      refFrequency: () => this.refFreq || this.hz.ref,
       onChange: () => this.resusChanged(),
     });
   }
@@ -400,6 +404,14 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       // 주파수는 다시 계산하지 않지만 클록 복구는 소스의 동작 상태를 본다.
       this.resus.evaluate();
     }
+  }
+
+  /**
+   * 내부용. RESETS가 PLL 블록을 리셋한 뒤 부른다. 리셋한 PLL은 알리지 않으므로 클록 복구만 다시 판정한다.
+   * 주파수는 다시 계산하지 않는다. 규칙은 docs/design/08-reset-sequence.md에 있다.
+   */
+  pllReset() {
+    this.resus.evaluate();
   }
 
   /** 내부용. 발진기가 chip dormant 조정에 참여하려고 등록한다. */
@@ -897,6 +909,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case ENABLED0:
       case ENABLED1:
+      case CLOCKS_INTR:
+      case CLOCKS_INTS:
         break; /* RO */
       case FC0_REF_KHZ:
         this.fc0RefKhz = value & FC0_REF_KHZ_MASK;

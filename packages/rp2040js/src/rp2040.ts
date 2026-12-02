@@ -370,6 +370,12 @@ export class RP2040 {
           this.ssi.updateChipSelect();
         }
       },
+      // 리셋한 PLL이 clk_sys의 소스였으면 클록 복구가 멈춤을 판정해야 한다. PLL은 리셋 중에 알리지 않는다.
+      (mask) => {
+        if (has(mask, ResetBlock.PLL_SYS) || has(mask, ResetBlock.PLL_USB)) {
+          this.clocks.pllReset();
+        }
+      },
       // 블록 리셋으로 주변장치의 핀 출력이 바뀌었을 수 있다. 모든 핀을 다시 평가해 바뀐 핀의 리스너와 입력에 알린다.
       // IO_BANK0 리셋이 이미 맞춘 핀은 값이 같아 아무 일도 하지 않는다.
       () => this.gpioOutputSources.outputChanged(ALL_GPIO_PINS),
