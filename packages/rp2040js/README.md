@@ -86,7 +86,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - `rp2040.gpio[n].ctrl`, `padValue`, `irqStatus`, `irqEnableMask`, `irqForceMask`는 읽기 전용이다. pad와 CTRL은 펌웨어가 레지스터로 쓰고, 호스트 코드는 `writePad`, `writeCtrl`, `writeIrqEnable`, `writeIrqForce`로 쓴다.
 - `onByte`는 펌웨어가 UARTDR에 쓴 문자의 프레임 전송이 끝나는 시점(IBRD·FBRD·LCR_H 기준 가상 시간)에 호출한다. IBRD가 0이면 쓰는 즉시 호출한다. 호스트가 `uart.feedByte(value)`로 보낸 문자는 UARTEN과 RXE가 켜져 있을 때만 받고, RX FIFO(32칸, FEN=0이면 1칸)가 가득 차면 버리고 오버런을 표시한다.
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
-- 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
+- 재계산을 일으키는 첫 CLOCKS·PLL·ROSC `DIV` 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
 - XOSC·ROSC·PLL은 클록 소스로 동작한다. 규칙은 [클록 소스 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/15-clock-sources.md)에 있다.
   - PLL은 `PWR.PD`가 1이거나 `PWR.VCOPD`가 1이고 `CS.BYPASS`가 0이면 꺼진다. 이때 `CS.LOCK`은 0이고 `pllSys.frequency`·`pllUsb.frequency`는 0이다. `BYPASS=1`이면 `VCOPD=1`이어도 기준 클록을 내고 `LOCK`은 0이다(데이터시트가 정하지 않아 둔 가정). 리셋 직후 PLL은 꺼져 있다. `PWR`을 0으로 쓰면 지연 없이 `LOCK`이 1이 된다.

@@ -13,7 +13,10 @@ export interface ClockSource {
   /** 출력 주파수(Hz). 0은 이 소스가 주파수를 내지 않는다는 뜻이다. */
   readonly frequency: number;
 
-  /** `running`이나 `frequency`가 바뀔 때 `listener`를 부른다. 해제 함수를 돌려준다. */
+  /**
+   * `running`이나 `frequency`가 바뀔 때 `listener`를 부른다. 해제 함수를 돌려준다.
+   * PLL은 예외다. 레지스터를 쓸 때마다 부르고, 기준 클록(`xoscFreq`)이 바뀔 때는 부르지 않는다.
+   */
   onChange(listener: ClockSourceListener): () => void;
 }
 
