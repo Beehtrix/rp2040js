@@ -1,6 +1,8 @@
 import { ClockResus } from '../clock-resus.js';
 import type { ClockSource } from '../clock-source.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 import { DEFAULT_ROSC_HZ } from './rosc.js';
 
@@ -58,6 +60,10 @@ const FC0_INTERVAL = 0x90;
 const FC0_SRC = 0x94;
 const FC0_STATUS = 0x98;
 const FC0_RESULT = 0x9c;
+// INTE(0xbc)·INTF(0xc0)·INTS(0xc4)는 InterruptRegisters가 INTR 다음의 표준 배치로 맡는다.
+const CLOCKS_INTR = 0xb8;
+// INTR 비트 0은 CLK_SYS_RESUS다.
+const INTR_CLK_SYS_RESUS = 1 << 0;
 
 // FC0 레지스터 필드 폭(표 240~245)과 리셋값
 const FC0_REF_KHZ_MASK = 0xfffff;
@@ -213,6 +219,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   private updated = false;
   // 클록 복구(RESUS). 상태와 윈도우 규칙은 모듈이 갖고, 멈춤 판정과 clk_sys 반영은 RPClocks가 맡는다.
   private readonly resus: ClockResus;
+  /** CLOCKS 인터럽트. INTR 비트 0은 RESUSSED의 수준이라 읽기 전용이고, CLEAR로만 내려간다. */
+  readonly interrupts: InterruptRegisters;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
@@ -225,6 +233,12 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     // PLL 레지스터를 쓰면 바로 다시 계산한다. 첫 update() 전에도 계산한다.
     rp2040.pllSys.onChange(() => this.update());
     rp2040.pllUsb.onChange(() => this.update());
+    this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
+      bits: INTR_CLK_SYS_RESUS,
+      intr: CLOCKS_INTR,
+      irq: IRQ.CLOCKS,
+      clear: [],
+    });
     this.resus = new ClockResus({
       clock: rp2040.clock,
       isStopped: () => this.sysSourceStopped,
@@ -273,6 +287,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.fc0Result = 0;
     this.updated = false;
     this.resus.reset();
+    this.interrupts.reset();
     this.rp2040.core.dormant = false;
     this.applyFrequencies(this.initialFrequencies(this.source('rosc').frequency));
   }
@@ -313,8 +328,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     }
   }
 
-  /** 클록 복구가 RESUSSED나 강제 전환을 바꾼 뒤 부른다. clk_sys를 다시 계산해 알린다. */
+  /** 클록 복구가 RESUSSED나 강제 전환을 바꾼 뒤 부른다. INTR을 맞추고 clk_sys를 다시 계산해 알린다. */
   private resusChanged() {
+    this.interrupts.assign(INTR_CLK_SYS_RESUS, this.resus.resussed ? INTR_CLK_SYS_RESUS : 0);
     this.update();
   }
 

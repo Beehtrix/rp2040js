@@ -3,6 +3,7 @@
 // pico-sdk `clocks_enable_resus()`·`clocks_handle_resus()`의 레지스터 순서를 따른다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 
 const CLOCKS_BASE = 0x40008000;
@@ -14,6 +15,10 @@ const CLK_USB_DIV = CLOCKS_BASE + 0x58;
 const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
 const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
 const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
+const INTR = CLOCKS_BASE + 0xb8;
+const INTE = CLOCKS_BASE + 0xbc;
+const INTF = CLOCKS_BASE + 0xc0;
+const INTS = CLOCKS_BASE + 0xc4;
 
 const PLL_SYS_BASE = 0x40028000;
 const PLL_CS = PLL_SYS_BASE + 0x00;
@@ -25,6 +30,7 @@ const XOSC_CTRL = 0x40024000;
 const XOSC_DORMANT = 0x40024008;
 const ROSC_CTRL = 0x40060000;
 
+const ATOMIC_XOR = 0x1000;
 const ATOMIC_SET = 0x2000;
 const ATOMIC_CLEAR = 0x3000;
 
@@ -363,6 +369,110 @@ describe('클록 복구: 재계산과 알림', () => {
     ).toThrow('리스너 오류');
     clock.advance(1);
     expect(status(rp2040)).toEqual(1);
+  });
+});
+
+// INTR·INTE·INTF·INTS는 비트 0(CLK_SYS_RESUS) 하나뿐이다(표 248 이후의 인터럽트 레지스터).
+describe('CLOCKS 인터럽트', () => {
+  const pending = (rp2040: RP2040) => !!(rp2040.core.nvic.pending & (1 << IRQ.CLOCKS));
+
+  /** RESUS를 TIMEOUT 6으로 켜고 PLL_SYS를 꺼서 복구가 일어나기 직전 상태로 둔다. */
+  function createStoppedChip() {
+    const chip = createSdkChip();
+    chip.rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    chip.rp2040.writeUint32(PLL_PWR, 1);
+    return chip;
+  }
+
+  it('리셋 직후 INTR·INTE·INTF·INTS는 0이고 IRQ가 서 있지 않다', () => {
+    const { rp2040 } = createRP2040();
+    for (const address of [INTR, INTE, INTF, INTS]) {
+      expect(rp2040.readUint32(address)).toEqual(0);
+    }
+    expect(pending(rp2040)).toBe(false);
+  });
+
+  it('복구하면 INTR이 서고 INTE가 켜져 있으면 INTS와 IRQ 17이 선다', () => {
+    const { clock, rp2040 } = createStoppedChip();
+    rp2040.writeUint32(INTE, 1);
+    clock.advance(0.49);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(pending(rp2040)).toBe(false);
+    clock.advance(0.01);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(rp2040.readUint32(INTS)).toEqual(1);
+    expect(pending(rp2040)).toBe(true);
+  });
+
+  it('INTE가 꺼져 있으면 INTR만 서고 INTS와 IRQ는 서지 않는다', () => {
+    const { clock, rp2040 } = createStoppedChip();
+    clock.advance(1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(rp2040.readUint32(INTS)).toEqual(0);
+    expect(pending(rp2040)).toBe(false);
+  });
+
+  it('복구한 뒤 INTE를 켜면 그때 IRQ 17이 선다', () => {
+    const { clock, rp2040 } = createStoppedChip();
+    clock.advance(1);
+    rp2040.writeUint32(INTE, 1);
+    expect(pending(rp2040)).toBe(true);
+  });
+
+  it('INTF가 켜져 있으면 복구하지 않아도 INTS와 IRQ 17이 서고 INTR은 0이다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(INTF, 1);
+    expect(rp2040.readUint32(INTF)).toEqual(1);
+    expect(rp2040.readUint32(INTS)).toEqual(1);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(pending(rp2040)).toBe(true);
+  });
+
+  it('INTE·INTF는 비트 0만 저장하고 별칭 쓰기도 따른다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(INTE, 0xffffffff);
+    expect(rp2040.readUint32(INTE)).toEqual(1);
+    rp2040.writeUint32(INTE | ATOMIC_XOR, 1);
+    expect(rp2040.readUint32(INTE)).toEqual(0);
+    rp2040.writeUint32(INTE | ATOMIC_SET, 1);
+    expect(rp2040.readUint32(INTE)).toEqual(1);
+    rp2040.writeUint32(INTE | ATOMIC_CLEAR, 1);
+    expect(rp2040.readUint32(INTE)).toEqual(0);
+  });
+
+  it('INTR은 읽기 전용이라 써서 지울 수 없다. CLEAR가 지우면 라인이 내려간다', () => {
+    const { clock, rp2040 } = createStoppedChip();
+    const levels: boolean[] = [];
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ.CLOCKS) {
+        levels.push(value);
+      }
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(INTE, 1);
+    clock.advance(1);
+    rp2040.writeUint32(INTR, 1);
+    expect(rp2040.readUint32(INTR)).toEqual(1);
+    expect(levels.at(-1)).toBe(true);
+    rp2040.writeUint32(CLK_SYS_CTRL, 0);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    expect(rp2040.readUint32(INTR)).toEqual(0);
+    expect(rp2040.readUint32(INTS)).toEqual(0);
+    expect(levels.at(-1)).toBe(false);
+  });
+
+  it('칩 리셋은 INTR·INTE·INTF를 지우고 IRQ 17을 내린다', () => {
+    const { clock, rp2040 } = createStoppedChip();
+    rp2040.writeUint32(INTE, 1);
+    rp2040.writeUint32(INTF, 1);
+    clock.advance(1);
+    expect(pending(rp2040)).toBe(true);
+    rp2040.reset();
+    for (const address of [INTR, INTE, INTF, INTS]) {
+      expect(rp2040.readUint32(address)).toEqual(0);
+    }
+    expect(pending(rp2040)).toBe(false);
   });
 });
 
