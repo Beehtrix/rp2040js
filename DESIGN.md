@@ -13,7 +13,7 @@
 | [버스](docs/design/02-bus.md)                                   | `RPBus`의 주소 창 표, 창별 8·16비트 정책, 빠른 경로 순서, 정렬 처리, 데이터시트와 다르게 둔 동작.                                              |
 | [SSI와 flash 쓰기](docs/design/03-ssi-flash.md)                 | SS 레벨 결정 규칙, CS가 올라가는 시점의 가정, flash 명령 확정 시점, bootrom을 건너뛸 때 필요한 설정.                                           |
 | [PIO 타이밍](docs/design/04-pio-timing.md)                      | PIO 분주기와 가상 시계 알람, 명령 사이클 규칙(delay·stall·EXEC), 가정.                                                                         |
-| [HardFault와 lockup](docs/design/05-hardfault.md)               | HardFault 진입 조건, 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, 가정.                                                         |
+| [HardFault와 lockup](docs/design/05-hardfault.md)               | HardFault 진입 조건(SVC 승격 포함), 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, PUSH·POP·예외 진입 사이클, 가정과 한계.        |
 | [멀티코어](docs/design/06-multicore.md)                         | 코어별·공유 상태, 현재 코어 규칙, 실행 순서, SIO FIFO, SEV, 인터럽트 배선, PSM core1 리셋, 검증.                                               |
 | [DREQ](docs/design/07-dreq.md)                                  | `DREQLines`의 레벨 갱신·깨우기 계약, 펄스, 주변장치별 요청 조건, 리셋 소유권, 가정.                                                            |
 | [리셋 순서표](docs/design/08-reset-sequence.md)                 | 칩 리셋과 블록 리셋이 함께 쓰는 표, 비트 이름, pad·IO 짝지우기, 후처리, 오류 처리.                                                             |

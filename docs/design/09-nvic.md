@@ -21,7 +21,8 @@
 - 시스템 예외(NMI, SVCall, PendSV, SysTick)는 `take()`가 pending을 지운다.
 - IRQ는 `take()`가 pending을 그대로 둔다. 코어가 진입을 끝내고 `IPSR`가 그 예외가 되었을 때만 `activate(irq)`를 부른다. HardFault로 승격하거나 lockup이면 pending으로 남는다.
 - IRQ 처리기에서 돌아올 때 코어가 `deactivate(irq)`를 부른다. 라인이 아직 high이면 다시 pending이 되고 `onChange(true)`로 알린다.
-- SVC 명령은 `pendSvCall()`로 SVCall을 pending으로 만든다. 명령 실행 중이라 `onChange`를 부르지 않고, 코어가 `interruptsUpdated`를 직접 올린다. SEVONPEND 이벤트를 만들지 않는다.
+- SVC 명령은 실행 우선순위가 SVCall보다 낮을 때(숫자가 클 때) `pendSvCall()`로 SVCall을 pending으로 만든다. 명령 실행 중이라 `onChange`를 부르지 않고, 코어가 `interruptsUpdated`를 직접 올린다. SEVONPEND 이벤트를 만들지 않는다.
+- 실행 우선순위(PRIMASK 포함)가 SVCall 우선순위보다 높거나 같으면 SVCall을 받을 수 없어 pending 대신 HardFault로 올린다([HardFault와 lockup](05-hardfault.md)). 데이터시트는 쓰지 않아 가정이다.
 
 ## 선택 순서
 
