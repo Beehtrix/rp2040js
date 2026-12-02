@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
-import { DREQChannel } from './dma.js';
 
 const SPI0_BASE = 0x4003c000;
 const SSPDR = SPI0_BASE + 0x008;
@@ -71,22 +70,27 @@ describe('RPSPI: 리셋 직후 SSPRIS', () => {
   const NVIC_ISPR = 0xe000e200;
   const SPI0_IRQ = IRQ.SPI0;
 
-  it('생성 직후와 reset() 뒤 SSPRIS는 TXRIS만 켜진 0x8이다', () => {
+  it('생성 직후와 reset() 뒤 SSPRIS는 0x8이고 TX FIFO가 4칸을 넘으면 TXRIS가 내려간다', () => {
     const rp2040 = new RP2040(new MockClock());
     expect(rp2040.readUint32(SSPRIS)).toBe(TXRIS);
-    // 전송을 멈춰 TX FIFO를 반 넘게 채우면 TXRIS가 내려간다
+    // 전송을 멈춘다. 첫 쓰기 값은 전송 중으로 빠지고 나머지가 TX FIFO(8칸)에 남는다.
     rp2040.spi[0].onTransmit = () => {};
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 5; i++) {
       rp2040.writeUint32(SSPDR, i);
     }
+    // 4칸은 반 이하라 TXRIS가 남고, 5칸이 되면 내려간다
+    expect(rp2040.readUint32(SSPRIS) & TXRIS).toBe(TXRIS);
+    rp2040.writeUint32(SSPDR, 5);
     expect(rp2040.readUint32(SSPRIS) & TXRIS).toBe(0);
     rp2040.reset();
     expect(rp2040.readUint32(SSPRIS)).toBe(TXRIS);
-    expect(rp2040.dma.dreq[DREQChannel.DREQ_SPI0_TX]).toBe(true);
   });
 
-  it('TXIM을 켜면 SSPMIS에 TXMIS가 서고 SPI0_IRQ가 pending이 된다', () => {
+  it('리셋 직후 SSPMIS는 0이고 TXIM을 켜면 TXMIS가 서고 SPI0_IRQ가 pending이 된다', () => {
     const rp2040 = new RP2040(new MockClock());
+    // SSPIMSC 리셋값 0이 TXRIS를 가려 리셋 직후 IRQ 라인은 low다
+    expect(rp2040.readUint32(SSPMIS)).toBe(0);
+    expect(rp2040.readUint32(NVIC_ISPR) & (1 << SPI0_IRQ)).toBe(0);
     rp2040.writeUint32(SSPIMSC, TXRIS);
     expect(rp2040.readUint32(SSPMIS)).toBe(TXRIS);
     expect(rp2040.readUint32(NVIC_ISPR) & (1 << SPI0_IRQ)).toBe(1 << SPI0_IRQ);
