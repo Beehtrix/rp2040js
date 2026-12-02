@@ -361,6 +361,15 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
     this.busy = true;
     this.checkInterrupts();
+    if (this.generalCall && this.state !== I2CState.Idle && this.txFIFO.peek() & CMD) {
+      // 표 503 ABRT_GCALL_READ: General Call을 보낸 뒤 이어지는 바이트를 읽기로 프로그램하면 abort하고 STOP을 낸다.
+      // RESTART가 붙어도 General Call 주소를 다시 보내지 않고 여기서 멈춘다(가정).
+      this.txFIFO.pull();
+      this.abort(ABRT_GCALL_READ);
+      this.state = I2CState.Stop;
+      this.onStop();
+      return;
+    }
     const restart = !!(this.txFIFO.peek() & RESTART) && !this.pendingRestart && !this.stop;
     if (this.state === I2CState.Idle || restart) {
       this.pendingRestart = restart;
@@ -394,23 +403,38 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.checkInterrupts();
   }
 
+  /**
+   * IC_TAR가 General Call 모드다(표 475: SPECIAL=1, GC_OR_START=0).
+   * SPECIAL을 지울 때까지 이 모드에 남고, 쓰기만 할 수 있다.
+   */
+  private get generalCall() {
+    return (this.targetAddress & (SPECIAL | GC_OR_START)) === SPECIAL;
+  }
+
   completeStart() {
     if (this.txFIFO.empty || this.state !== I2CState.Start || this.stop) {
       this.onStop();
       return;
     }
-    const mode = this.txFIFO.peek() & CMD ? I2CMode.Read : I2CMode.Write;
     this.state = I2CState.Connect;
     this.setInterrupts(R_START_DET);
-    const addressMask = this.masterBits === 10 ? 0x3ff : 0xff;
-    this.onConnect(this.targetAddress & IC_TAR_ADDRESS_MASK & addressMask, mode);
+    if (this.generalCall) {
+      // 표 475: General Call은 bit 9:0을 무시하고 General Call 주소(0x00, 쓰기)를 보낸다
+      this.onConnect(0x00, I2CMode.Write);
+      return;
+    }
+    // START BYTE(SPECIAL=1, GC_OR_START=1)는 START BYTE와 반복 START를 모델링하지 않는다.
+    // §4.3.6.4와 표 484 RESTART_DET Note: START BYTE 뒤 RESTART에 이어 주소 필드가 온다. 그래서 IC_TAR 주소 연결로 근사한다.
+    const mode = this.txFIFO.peek() & CMD ? I2CMode.Read : I2CMode.Write;
+    const addressMask = this.masterBits === 10 ? IC_TAR_ADDRESS_MASK : 0x7f;
+    this.onConnect(this.targetAddress & addressMask, mode);
   }
 
   completeConnect(ack: boolean, nackByte = 0) {
     if (!ack || this.stop) {
       if (!ack) {
-        // General Call·START BYTE(bit 11:10)는 모델링하지 않는다. 주소 0을 General Call로 본다.
-        if (!(this.targetAddress & IC_TAR_ADDRESS_MASK)) {
+        // 표 503 ABRT_GCALL_NOACK: General Call 모드(SPECIAL=1)에서 보낸 General Call에만 해당한다
+        if (this.generalCall) {
           this.abort(ABRT_GCALL_NOACK);
         } else if (this.control & IC_10BITADDR_MASTER) {
           this.abort(nackByte === 0 ? ABRT_10ADDR1_NOACK : ABRT_10ADDR2_NOACK);
