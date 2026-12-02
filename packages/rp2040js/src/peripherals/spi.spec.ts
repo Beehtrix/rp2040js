@@ -703,13 +703,46 @@ describe('RPSPI: SSPCR1.LBM 루프백', () => {
 const RORIM = 1 << 0;
 
 describe('RPSPI: RX 오버런', () => {
+  const SSPIMSC = SPI0_BASE + 0x014;
+  const SSPMIS = SPI0_BASE + 0x01c;
+  const NVIC_ISPR = 0xe000e200;
+  const NVIC_ICPR = 0xe000e280;
+  const SPI0_PENDING = 1 << IRQ.SPI0;
+
   it('RORIM만 켜고 RX FIFO가 찬 뒤 1프레임을 더 보내면 SPI0 IRQ가 pending이 된다', () => {
     const { rp2040 } = createRecorder();
-    rp2040.writeUint32(SPI0_BASE + 0x014, RORIM); // SSPIMSC
+    rp2040.writeUint32(SSPIMSC, RORIM);
     rp2040.writeUint32(SSPCR1, SSE);
     for (let i = 0; i < 9; i++) rp2040.writeUint32(SSPDR, i);
-    expect(rp2040.readUint32(SPI0_BASE + 0x01c) & RORIM).toBe(RORIM); // SSPMIS
-    expect(rp2040.readUint32(0xe000e200) & (1 << IRQ.SPI0)).toBe(1 << IRQ.SPI0); // NVIC_ISPR
+    expect(rp2040.readUint32(SSPMIS) & RORIM).toBe(RORIM);
+    expect(rp2040.readUint32(NVIC_ISPR) & SPI0_PENDING).toBe(SPI0_PENDING);
+  });
+
+  // NVIC는 라인이 high인 IRQ의 pending을 ICPR로 지워도 다시 세운다. 그래서 ICPR 뒤 pending으로 라인 레벨을 본다.
+  it('RORIC로 지우면 IRQ 라인이 내려가고 RX FIFO가 찬 채로 다시 오버런하면 다시 pending이 된다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPIMSC, RORIM);
+    rp2040.writeUint32(SSPCR1, SSE);
+    for (let i = 0; i < 9; i++) rp2040.writeUint32(SSPDR, i);
+    rp2040.writeUint32(SSPICR, RORIC);
+    rp2040.writeUint32(NVIC_ICPR, SPI0_PENDING);
+    expect(rp2040.readUint32(SSPMIS) & RORIM).toBe(0);
+    expect(rp2040.readUint32(NVIC_ISPR) & SPI0_PENDING).toBe(0);
+    rp2040.writeUint32(SSPDR, 9);
+    expect(rp2040.readUint32(SSPMIS) & RORIM).toBe(RORIM);
+    expect(rp2040.readUint32(NVIC_ISPR) & SPI0_PENDING).toBe(SPI0_PENDING);
+  });
+
+  // 데이터시트는 RX FIFO가 찬 뒤 받은 프레임을 어떻게 하는지 쓰지 않는다(표 523 RORIM: "Receive FIFO written to while full").
+  // 이 구현은 그 프레임을 버리고 FIFO의 값을 지킨다(가정). 보낸 값을 구분하려고 LBM 루프백으로 받는다.
+  it('RX FIFO가 찬 뒤 받은 프레임은 버리고 FIFO에 있던 8개 값은 그대로 둔다', () => {
+    const { rp2040 } = createRecorder();
+    rp2040.writeUint32(SSPCR1, SSE | LBM);
+    for (let i = 0; i < 10; i++) rp2040.writeUint32(SSPDR, i);
+    expect(Array.from({ length: 8 }, () => rp2040.readUint32(SSPDR))).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7,
+    ]);
+    expect(rp2040.readUint32(SSPSR) & RNE).toBe(0);
   });
 
   // TX·RX DMA 전이중 전송: 실물은 프레임 시간 동안 RX DMA가 FIFO를 비운다.

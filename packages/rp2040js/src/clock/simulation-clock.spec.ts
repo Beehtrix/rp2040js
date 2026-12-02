@@ -27,6 +27,21 @@ describe('SimulationClock: 알람 순서', () => {
     expect(fired).toEqual(['a', 'b', 'a']);
   });
 
+  it('예약 중이거나 취소한 알람을 같은 시각으로 다시 예약하면 같은 시각 알람들의 맨 뒤로 간다', () => {
+    const clock = new SimulationClock();
+    const fired: string[] = [];
+    const a = clock.createAlarm(() => fired.push('a'));
+    const b = clock.createAlarm(() => fired.push('b'));
+    a.schedule(100);
+    b.schedule(100);
+    clock.createAlarm(() => fired.push('c')).schedule(100);
+    a.schedule(100);
+    b.cancel();
+    b.schedule(100);
+    clock.tick(100);
+    expect(fired).toEqual(['c', 'a', 'b']);
+  });
+
   it('다른 시각의 알람은 시각 순서대로 울린다', () => {
     const clock = new SimulationClock();
     const fired: number[] = [];
