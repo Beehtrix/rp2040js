@@ -251,6 +251,67 @@ describe('SCR과 WFE', () => {
     expect(core.eventRegistered).toBe(false);
   });
 
+  // PRIMASK=1이라 예외는 받지 않으므로 WFE는 SEVONPEND 이벤트로만 깨어난다
+  it('SEVONPEND가 켜져 있으면 PRIMASK=1에서도 SysTick 알람의 pending 전이가 WFE 대기를 푼다', () => {
+    const { rp2040, core, clock } = createChip(WFE);
+    core.PM = true;
+    rp2040.writeUint32(SCR, SCR_SEVONPEND);
+    rp2040.step(); // WFE
+    expect(core.waiting).toBe(true);
+    startSysTick(rp2040);
+    clock.advance(10);
+    expect(core.waiting).toBe(false);
+    rp2040.step();
+    expect(core.IPSR).toBe(0);
+    expect(core.PC).toBe(CODE + 4);
+  });
+
+  it.each([
+    ['PENDSVSET', PENDSVSET],
+    ['PENDSTSET', PENDSTSET],
+  ])(
+    'SEVONPEND가 켜져 있으면 PRIMASK=1에서도 ICSR %s의 pending 전이가 WFE 대기를 푼다',
+    (_name, bit) => {
+      const { rp2040, core } = createChip(WFE);
+      core.PM = true;
+      rp2040.writeUint32(SCR, SCR_SEVONPEND);
+      rp2040.step(); // WFE
+      expect(core.waiting).toBe(true);
+      rp2040.writeUint32(ICSR, bit);
+      expect(core.waiting).toBe(false);
+      rp2040.step();
+      expect(core.IPSR).toBe(0);
+      expect(core.PC).toBe(CODE + 4);
+    },
+  );
+
+  // 이벤트는 pending이 아니던 예외가 pending이 될 때만 생긴다(§2.4.2.8.2 "entering the pending state")
+  it.each([
+    ['ICSR PENDSVSET 재쓰기', PENDSVSET],
+    ['ICSR PENDSTSET 재쓰기', PENDSTSET],
+  ])('SEVONPEND가 켜져 있어도 이미 pending인 예외의 %s는 WFE 대기를 풀지 않는다', (_name, bit) => {
+    const { rp2040, core } = createChip(WFE);
+    core.PM = true;
+    rp2040.writeUint32(ICSR, bit);
+    rp2040.writeUint32(SCR, SCR_SEVONPEND);
+    rp2040.step(); // WFE
+    expect(core.waiting).toBe(true);
+    rp2040.writeUint32(ICSR, bit);
+    expect(core.waiting).toBe(true);
+  });
+
+  it('SEVONPEND가 켜져 있어도 SysTick이 이미 pending이면 SysTick 알람은 WFE 대기를 풀지 않는다', () => {
+    const { rp2040, core, clock } = createChip(WFE);
+    core.PM = true;
+    rp2040.writeUint32(ICSR, PENDSTSET);
+    rp2040.writeUint32(SCR, SCR_SEVONPEND);
+    rp2040.step(); // WFE
+    expect(core.waiting).toBe(true);
+    startSysTick(rp2040);
+    clock.advance(10);
+    expect(core.waiting).toBe(true);
+  });
+
   it('core.reset()은 SCR과 이벤트 레지스터를 지워 다음 WFE가 잠든다', () => {
     const { rp2040, core } = createChip(WFE);
     rp2040.writeUint32(SCR, SCR_SEVONPEND);
