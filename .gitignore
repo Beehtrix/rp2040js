@@ -14,3 +14,6 @@ dist
 coverage/
 *.tsbuildinfo
 .worktrees/
+
+# 멀티코어 검사 펌웨어 빌드 출력
+apps/demo/test/multicore/build/

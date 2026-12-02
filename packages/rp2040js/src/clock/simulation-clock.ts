@@ -48,7 +48,9 @@ export class SimulationClock implements IClock {
     alarm.nanos = this.nanos + nanos;
     let alarmListItem = this.nextAlarm;
     let lastItem = null;
-    while (alarmListItem && alarmListItem.nanos < alarm.nanos) {
+    // 같은 시각의 알람은 예약한 순서대로 울린다(FIFO). 그래서 schedule(0)으로 다시 예약한
+    // DMA 채널은 이미 기다리던 채널 뒤에 서고, 같은 시각의 채널들이 번갈아 돈다.
+    while (alarmListItem && alarmListItem.nanos <= alarm.nanos) {
       lastItem = alarmListItem;
       alarmListItem = alarmListItem.next;
     }
@@ -94,6 +96,11 @@ export class SimulationClock implements IClock {
       alarm = this.nextAlarm;
     }
     this.nanosCounter = targetNanos;
+  }
+
+  /** 예약된 알람이 있는지 알려준다. `nanosToNextAlarm`은 알람이 없을 때와 지금 울릴 알람이 있을 때 모두 0이다. */
+  get hasAlarm() {
+    return this.nextAlarm !== null;
   }
 
   get nanosToNextAlarm() {

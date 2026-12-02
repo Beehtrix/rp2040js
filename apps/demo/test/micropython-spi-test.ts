@@ -1,19 +1,12 @@
 import fs from 'fs';
-import { ConsoleLogger, GPIOPinState, LogLevel, Simulator } from '@cp949/rp2040js';
+import { GPIOPinState } from '@cp949/rp2040js';
 import minimist from 'minimist';
-import { bootromB1 } from '../bootrom.js';
-import { loadMicropythonFlashImage, loadUF2 } from '../load-flash.js';
+import { loadMicropythonFlashImage } from '../load-flash.js';
+import { prepareChip } from './harness/chip.js';
 
 const args = minimist(process.argv.slice(2));
 
-const simulator = new Simulator();
-const mcu = simulator.rp2040;
-mcu.loadBootrom(bootromB1);
-mcu.logger = new ConsoleLogger(LogLevel.Error);
-
-const imageName = 'micropython.uf2';
-console.log(`Loading uf2 image ${imageName}`);
-loadUF2(imageName, mcu);
+const { simulator, mcu } = prepareChip({ image: 'micropython.uf2' });
 
 const littlefs = 'littlefs-spi.img';
 
@@ -52,5 +45,5 @@ mcu.spi[0].onTransmit = (char) => {
   transmitAlarm.schedule(2000); // 2us per byte, so 4 MHz SPI
 };
 
-mcu.core.PC = 0x10000000;
+mcu.bootFromFlash();
 simulator.execute();

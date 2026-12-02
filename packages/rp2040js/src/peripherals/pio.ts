@@ -1,6 +1,9 @@
+import { FUNCTION_PIO0, FUNCTION_PIO1 } from '../gpio-output-sources.js';
 import { RP2040 } from '../rp2040.js';
+import { bitReverse } from '../utils/bit.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 // Generic registers
@@ -18,12 +21,8 @@ const INSTR_MEM0 = 0x48;
 const INSTR_MEM31 = 0x0c4;
 
 const INTR = 0x128; // Raw Interrupts
-const IRQ0_INTE = 0x12c; // Interrupt Enable for irq0
-const IRQ0_INTF = 0x130; // Interrupt Force for irq0
-const IRQ0_INTS = 0x134; // Interrupt status after masking & forcing for irq0
-const IRQ1_INTE = 0x138; // Interrupt Enable for irq1
-const IRQ1_INTF = 0x13c; // Interrupt Force for irq1
-const IRQ1_INTS = 0x140; // Interrupt status after masking & forcing for irq1
+const IRQ0_INTE = 0x12c; // Interrupt Enable for irq0 (IRQ0_INTF·IRQ0_INTS는 +4, +8)
+const IRQ1_INTE = 0x138; // Interrupt Enable for irq1 (IRQ1_INTF·IRQ1_INTS는 +4, +8)
 
 // State-machine specific registers
 const TXF0 = 0x010;
@@ -61,6 +60,13 @@ const FDEBUG_RXSTALL = 1 << 0;
 
 // SHIFTCTRL bits
 const SHIFTCTRL_AUTOPUSH = 1 << 16;
+// 표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX
+const SHIFTCTRL_FJOIN_TX = 1 << 30;
+const SHIFTCTRL_FJOIN_RX = 1 << 31;
+const SHIFTCTRL_FJOIN_MASK = (SHIFTCTRL_FJOIN_TX | SHIFTCTRL_FJOIN_RX) >>> 0;
+// FIFO 하나는 4칸이다. FJOIN하면 상대 FIFO의 저장소를 가져와 8칸이 된다(§3.5.3).
+const FIFO_DEPTH = 4;
+const FIFO_JOINED_DEPTH = FIFO_DEPTH * 2;
 const SHIFTCTRL_AUTOPULL = 1 << 17;
 const SHIFTCTRL_IN_SHIFTDIR = 1 << 18; // 1 = shift input shift register to right (data enters from left). 0 = to left
 const SHIFTCTRL_OUT_SHIFTDIR = 1 << 19; // 1 = shift out of output shift register to right. 0 = to left
@@ -80,18 +86,20 @@ export enum WaitType {
   Out, // Out instruction
 }
 
-function bitReverse(x: number) {
-  x = ((x & 0x55555555) << 1) | ((x & 0xaaaaaaaa) >>> 1);
-  x = ((x & 0x33333333) << 2) | ((x & 0xcccccccc) >>> 2);
-  x = ((x & 0x0f0f0f0f) << 4) | ((x & 0xf0f0f0f0) >>> 4);
-  x = ((x & 0x00ff00ff) << 8) | ((x & 0xff00ff00) >>> 8);
-  x = ((x & 0x0000ffff) << 16) | ((x & 0xffff0000) >>> 16);
-  return x >>> 0;
-}
-
 function irqIndex(irq: number, machineIndex: number): number {
   const rel = !!(irq & 0x10);
   return rel ? (irq & 0x4) | (((irq & 0x3) + machineIndex) & 0x3) : irq & 0x7;
+}
+
+/**
+ * `firstPin`에서 시작해 `count`개 핀에 쓰는 마스크와, 그 위치로 돌린 `value`를 만든다.
+ * 핀 번호는 GPIO31 다음에 GPIO0으로 이어진다(§3.5.6.1). `count`가 32 이상이면 32핀 전체다.
+ */
+function pinWindow(value: number, firstPin: number, count: number) {
+  const base = count >= 32 ? 0xffffffff : (1 << count) - 1;
+  const rotate = (x: number) => (firstPin ? (x << firstPin) | (x >>> (32 - firstPin)) : x);
+  const mask = rotate(base);
+  return { mask, shifted: rotate(value) & mask };
 }
 
 const dreqRx0 = [
@@ -130,7 +138,8 @@ export class StateMachine {
   inputShiftCount = 0;
   outputShiftReg = 0;
   outputShiftCount = 0;
-  cycles = 0;
+  /** 명령이 끝난 뒤 남은 delay 사이클. 0보다 크면 상태 머신은 이 사이클을 아무것도 실행하지 않고 보낸다. */
+  delayCounter = 0;
 
   execOpcode: number = 0;
   execValid = false;
@@ -138,11 +147,13 @@ export class StateMachine {
 
   clockDivInt: number = 1;
   clockDivFrac: number = 0;
+  /** 분주기 누산값. 단위는 CLKDIV.FRAC과 같은 1/256 clk_sys 사이클이다. */
+  private dividerAcc = 0;
   execCtrl = 0x1f << 12;
   shiftCtrl = 0b11 << 18;
   pinCtrl = 0x5 << 26;
-  readonly rxFIFO = new FIFO(4);
-  readonly txFIFO = new FIFO(4);
+  readonly rxFIFO = new FIFO(FIFO_JOINED_DEPTH);
+  readonly txFIFO = new FIFO(FIFO_JOINED_DEPTH);
 
   outPinValues: number = 0;
   outPinDirection: number = 0;
@@ -152,6 +163,16 @@ export class StateMachine {
   waitIndex = 0;
   waitPolarity = false;
   waitDelay = -1;
+  /**
+   * 멈춘 명령이 풀릴 때 PC를 다음 명령으로 넘길지 정한다.
+   * 프로그램 메모리 명령만 true다. SMx_INSTR로 주입한 명령은 PC를 진행시키지 않고,
+   * OUT/MOV EXEC로 실행한 명령은 EXEC 사이클에 PC를 이미 넘겼다(§3.5.7).
+   */
+  private advanceOnRelease = false;
+  /** SMx_INSTR 쓰기로 명령을 실행하는 중이다. 주입한 명령은 delay를 무시한다(§3.5.7). */
+  private injecting = false;
+  /** 이 상태 머신이 자기 사이클을 실행하는 중이다. 이때 풀린 멈춤만 이 사이클을 마지막 사이클로 쓴다. */
+  private stepping = false;
 
   readonly dreqRx = this.pio.dreqRx[this.index];
   readonly dreqTx = this.pio.dreqTx[this.index];
@@ -161,24 +182,73 @@ export class StateMachine {
     readonly pio: RPPIO,
     readonly index: number,
   ) {
+    this.txFIFO.capacity = FIFO_DEPTH;
+    this.rxFIFO.capacity = FIFO_DEPTH;
+    this.updateDMARx();
+    this.updateDMATx();
+  }
+
+  /** 상태 머신을 끄고 레지스터·FIFO·멈춤 상태를 생성 직후 값으로 돌린다. */
+  reset() {
+    this.enabled = false;
+    this.x = 0;
+    this.y = 0;
+    this.pc = 0;
+    this.inputShiftReg = 0;
+    this.inputShiftCount = 0;
+    this.outputShiftReg = 0;
+    this.outputShiftCount = 0;
+    this.delayCounter = 0;
+    this.execOpcode = 0;
+    this.execValid = false;
+    this.updatePC = true;
+    this.clockDivInt = 1;
+    this.clockDivFrac = 0;
+    this.dividerAcc = 0;
+    this.execCtrl = 0x1f << 12;
+    this.shiftCtrl = 0b11 << 18;
+    this.pinCtrl = 0x5 << 26;
+    this.txFIFO.capacity = FIFO_DEPTH;
+    this.rxFIFO.capacity = FIFO_DEPTH;
+    this.outPinValues = 0;
+    this.outPinDirection = 0;
+    this.waiting = false;
+    this.waitType = WaitType.None;
+    this.waitIndex = 0;
+    this.waitPolarity = false;
+    this.waitDelay = -1;
+    this.advanceOnRelease = false;
+    this.injecting = false;
+    this.stepping = false;
     this.updateDMARx();
     this.updateDMATx();
   }
 
   private updateDMATx() {
-    if (this.txFIFO.full) {
-      this.rp2040.dma.clearDREQ(this.dreqTx);
-    } else {
-      this.rp2040.dma.setDREQ(this.dreqTx);
-    }
+    this.rp2040.dreq.set(this.dreqTx, !this.txFIFO.full);
   }
 
   private updateDMARx() {
-    if (this.rxFIFO.empty) {
-      this.rp2040.dma.clearDREQ(this.dreqRx);
-    } else {
-      this.rp2040.dma.setDREQ(this.dreqRx);
+    this.rp2040.dreq.set(this.dreqRx, !this.rxFIFO.empty);
+  }
+
+  /**
+   * SHIFTCTRL의 FJOIN 비트에 맞춰 FIFO 깊이를 바꾼다.
+   * 합쳐진 쪽은 8칸이 되고 상대 쪽은 0칸이 된다. 둘 다 켜면 둘 다 0칸이다.
+   * 비트가 바뀌면 두 FIFO의 내용을 버린다(§3.5.3 Caution).
+   */
+  private updateFifoJoin(oldShiftCtrl: number) {
+    if (((oldShiftCtrl ^ this.shiftCtrl) & SHIFTCTRL_FJOIN_MASK) === 0) {
+      return;
     }
+    const joinTx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_TX);
+    const joinRx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_RX);
+    this.txFIFO.capacity = joinRx ? 0 : joinTx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
+    this.rxFIFO.capacity = joinTx ? 0 : joinRx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
+    this.updateDMATx();
+    this.updateDMARx();
+    this.checkWait();
+    this.pio.interrupts.refresh();
   }
 
   writeFIFO(value: number) {
@@ -191,7 +261,7 @@ export class StateMachine {
     this.updateDMATx();
     this.checkWait();
     if (this.txFIFO.full) {
-      this.pio.checkInterrupts();
+      this.pio.interrupts.refresh();
     }
   }
 
@@ -205,7 +275,7 @@ export class StateMachine {
     this.updateDMARx();
     this.checkWait();
     if (this.rxFIFO.empty) {
-      this.pio.checkInterrupts();
+      this.pio.interrupts.refresh();
     }
     return result;
   }
@@ -504,7 +574,7 @@ export class StateMachine {
           if (!this.rxFIFO.full) {
             this.rxFIFO.push(this.inputShiftReg);
             this.updateDMARx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else {
             this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
             this.pio.fdebug |= this.pio.rxStall;
@@ -524,7 +594,7 @@ export class StateMachine {
           if (!this.txFIFO.empty) {
             this.outputShiftReg = this.txFIFO.pull();
             this.updateDMATx();
-            this.pio.checkInterrupts();
+            this.pio.interrupts.refresh();
           } else {
             this.pio.txStall |= FDEBUG_TXSTALL << this.index;
             this.pio.fdebug |= this.pio.txStall;
@@ -534,6 +604,8 @@ export class StateMachine {
 
         if (!this.waiting) {
           this.outInstruction(arg);
+          // 시프트로 카운트가 임계값에 닿으면 같은 사이클에 다시 채운다(§3.5.4.2 OUT 사이클 의사코드)
+          this.autopullRefill();
         }
         break;
       }
@@ -548,9 +620,13 @@ export class StateMachine {
         }
         if (arg & 0x80) {
           // PULL
+          // 카운트가 PULL_THRESH 아래이고 다음 중 하나면 no-op이다. 카운트도 바꾸지 않는다.
+          // - IfEmpty=1이다(§3.4.7.2).
+          // - autopull이 켜져 있다. OSR이 가득 찬 것으로 보고 barrier로 동작한다(§3.4.7.2 Note, §3.5.4.2).
+          // 그 밖에는 TX FIFO에서 꺼낸다. FIFO가 비면 Block에 따라 멈추거나 X를 복사한다.
+          const ifEmpty = ifFullOrEmpty;
           if (
-            ifFullOrEmpty &&
-            this.shiftCtrl & SHIFTCTRL_AUTOPULL &&
+            (ifEmpty || this.shiftCtrl & SHIFTCTRL_AUTOPULL) &&
             this.outputShiftCount < this.pullThreshold
           ) {
             break;
@@ -558,36 +634,37 @@ export class StateMachine {
           if (!this.txFIFO.empty) {
             this.outputShiftReg = this.txFIFO.pull();
             this.updateDMATx();
-            this.pio.checkInterrupts();
-          } else {
+            this.pio.interrupts.refresh();
+          } else if (block) {
             this.pio.txStall |= FDEBUG_TXSTALL << this.index;
             this.pio.fdebug |= this.pio.txStall;
-            if (block) {
-              this.wait(WaitType.txFIFO, false, 0);
-            } else {
-              this.outputShiftReg = this.x;
-            }
+            this.wait(WaitType.txFIFO, false, 0);
+          } else {
+            // non-blocking PULL은 멈추지 않으므로 TXSTALL을 세우지 않는다.
+            // FDEBUG.TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다.
+            this.outputShiftReg = this.x;
           }
           this.outputShiftCount = 0;
         } else {
           // PUSH
-          if (
-            ifFullOrEmpty &&
-            this.shiftCtrl & SHIFTCTRL_AUTOPUSH &&
-            this.inputShiftCount < this.pushThreshold
-          ) {
+          // IfFull=1이고 카운트가 PUSH_THRESH 아래이면 no-op이다. ISR과 카운트도 바꾸지 않는다(§3.4.6.2).
+          // autopush 설정과는 관계없다. PULL과 달리 autopush는 PUSH 동작을 바꾸지 않는다(§3.5.4.2).
+          const ifFull = ifFullOrEmpty;
+          if (ifFull && this.inputShiftCount < this.pushThreshold) {
             break;
           }
           if (!this.rxFIFO.full) {
             this.rxFIFO.push(this.inputShiftReg);
             this.updateDMARx();
-            this.pio.checkInterrupts();
-          } else {
+            this.pio.interrupts.refresh();
+          } else if (block) {
             this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
             this.pio.fdebug |= this.pio.rxStall;
-            if (block) {
-              this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-            }
+            this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
+          } else {
+            // non-blocking PUSH는 데이터를 버린 한 번의 사건이다. FDEBUG에만 RXSTALL을 세우고
+            // 멈춤 래치(rxStall)는 두지 않아 write-1-to-clear로 지워진다(§3.4.6.2).
+            this.pio.fdebug |= FDEBUG_RXSTALL << this.index;
           }
           this.inputShiftReg = 0;
           this.inputShiftCount = 0;
@@ -650,28 +727,26 @@ export class StateMachine {
       }
     }
 
-    this.cycles++;
-
     const { sidesetCount, execCtrl } = this;
     const delaySideset = (opcode >> 8) & 0x1f;
     const sideEn = !!(execCtrl & EXECCTRL_SIDE_EN);
-    const delay = delaySideset & ((1 << (5 - sidesetCount)) - 1);
+    // SMx_INSTR로 주입한 명령은 delay를 무시한다(§3.5.7).
+    // OUT/MOV EXEC 자체의 delay도 무시한다. 대상 명령의 delay만 적용한다(§3.4.5.2).
+    const delay =
+      this.injecting || this.execValid ? 0 : delaySideset & ((1 << (5 - sidesetCount)) - 1);
 
     if (sidesetCount && (!sideEn || delaySideset & 0x10)) {
       const sideset = delaySideset >> (5 - sidesetCount);
       this.setSideset(sideset, sideEn ? sidesetCount - 1 : sidesetCount);
     }
 
-    if (this.execValid) {
-      this.execValid = false;
-      this.executeInstruction(this.execOpcode);
-    } else if (this.waiting) {
+    if (this.waiting) {
       if (this.waitDelay < 0) {
         this.waitDelay = delay;
       }
       this.checkWait();
     } else {
-      this.cycles += delay;
+      this.delayCounter = delay;
     }
   }
 
@@ -692,15 +767,59 @@ export class StateMachine {
     }
   }
 
+  /**
+   * 상태 머신 한 사이클을 실행한다. 분주기가 클록 인에이블을 낸 사이클에만 부른다.
+   * 사이클 하나는 delay 대기, 멈춘 명령의 해제 확인, EXEC 대상 명령, 프로그램 명령 중 하나만 처리한다.
+   */
   step() {
+    if (this.delayCounter > 0) {
+      this.delayCounter--;
+    } else {
+      this.stepping = true;
+      this.runCycle();
+      this.stepping = false;
+    }
+    // 백그라운드 autopull: 사이클 끝에 카운트가 임계값 이상이면 TX FIFO에서 채운다(§3.5.4.2).
+    // delay 사이클과 멈춘 명령의 사이클도 OUT 사이클이 아니므로 채운다.
+    // 멈춘 OUT·PULL은 카운트를 0으로 두므로 여기서 채우지 않는다.
+    // 멈춘 OUT의 카운트 0은 하드웨어와 다른 단순화다. 하드웨어는 채우기 전까지 임계값 이상으로 남긴다.
+    this.autopullRefill();
+  }
+
+  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이며 TX FIFO에 데이터가 있으면 OSR을 채운다(§3.5.4.2). */
+  private autopullRefill() {
+    if (!this.autopullPending || this.txFIFO.empty) {
+      return;
+    }
+    this.outputShiftReg = this.txFIFO.pull();
+    this.outputShiftCount = 0;
+    this.updateDMATx();
+    this.pio.interrupts.refresh();
+  }
+
+  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이라 TX FIFO 데이터를 기다린다 */
+  private get autopullPending() {
+    return !!(this.shiftCtrl & SHIFTCTRL_AUTOPULL) && this.outputShiftCount >= this.pullThreshold;
+  }
+
+  private runCycle() {
     if (this.waiting) {
+      // 멈춤이 풀린 사이클이 그 명령의 마지막 사이클이다. 다음 명령은 다음 사이클에 실행한다(§3.2.4).
       this.checkWait();
-      if (this.waiting) {
-        return;
-      }
+      return;
+    }
+    if (this.execValid) {
+      // OUT/MOV EXEC의 대상 명령은 EXEC 다음 사이클에 프로그램 명령 대신 실행한다(§3.4.5.2).
+      // PC는 EXEC 사이클에 이미 넘겼으므로 대상 명령은 PC를 진행시키지 않는다.
+      // 대상 명령이 JMP 등으로 PC를 바꾸면 그 값을 쓴다.
+      this.execValid = false;
+      this.advanceOnRelease = false;
+      this.executeInstruction(this.execOpcode);
+      return;
     }
 
     this.updatePC = true;
+    this.advanceOnRelease = true;
     this.executeInstruction(this.pio.instructions[this.pc]);
     if (this.updatePC) {
       this.nextPC();
@@ -808,18 +927,37 @@ export class StateMachine {
       case SM0_CLKDIV:
         this.clockDivFrac = (value >>> 8) & 0xff;
         this.clockDivInt = value >>> 16;
+        // 분주기는 멈추지 않고 이어서 돈다. 누산값이 새 분주비를 넘으면 다음 사이클에 한 번 낸다.
+        this.dividerAcc = Math.min(this.dividerAcc, this.divisor - 1);
         break;
       case SM0_EXECCTRL:
-        this.execCtrl = ((value & 0x7fffffff) | (this.execCtrl & 0x80000000)) >>> 0;
+        // 비트 6:5는 예약이고 EXEC_STALLED[31]은 RO다(표 391).
+        this.execCtrl = ((value & 0x7fffff9f) | (this.execCtrl & 0x80000000)) >>> 0;
         break;
       case SM0_SHIFTCTRL:
-        this.shiftCtrl = value;
+        {
+          const oldShiftCtrl = this.shiftCtrl;
+          // [15:0]은 예약이다(표 392).
+          this.shiftCtrl = (value & 0xffff0000) >>> 0;
+          this.updateFifoJoin(oldShiftCtrl);
+        }
         break;
       case SM0_ADDR:
         /* read-only */
         break;
       case SM0_INSTR:
+        // 새 명령이 멈춘 명령(이전 INSTR 또는 프로그램 메모리)을 대체한다(§3.5.7).
+        // 프로그램 메모리 명령이 멈춘 경우 PC가 그대로라서 다음 step()에서 다시 실행된다.
+        this.cancelWait();
+        this.advanceOnRelease = false;
+        this.injecting = true;
         this.executeInstruction(value & 0xffff);
+        if (this.execValid) {
+          // 주입한 OUT/MOV EXEC의 대상 명령도 바로 실행한다(§3.5.7)
+          this.execValid = false;
+          this.executeInstruction(this.execOpcode);
+        }
+        this.injecting = false;
         if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
         }
@@ -842,16 +980,61 @@ export class StateMachine {
   }
 
   restart() {
-    this.cycles = 0;
+    this.delayCounter = 0;
+    this.execValid = false;
     this.inputShiftCount = 0;
     this.outputShiftCount = 32;
     this.inputShiftReg = 0;
-    this.waiting = false;
+    this.cancelWait();
     // TODO any pin write left asserted due to OUT_STICKY.
   }
 
+  /**
+   * 멈춘 명령을 취소한다. EXEC_STALLED와 이 머신의 FDEBUG TXSTALL·RXSTALL 래치를 함께 지운다.
+   * FDEBUG 플래그 자체는 write-1-to-clear로 지운다.
+   */
+  private cancelWait() {
+    this.waiting = false;
+    this.waitType = WaitType.None;
+    this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
+    this.clearStallLatches();
+  }
+
+  private clearStallLatches() {
+    this.pio.txStall &= ~(FDEBUG_TXSTALL << this.index);
+    this.pio.rxStall &= ~(FDEBUG_RXSTALL << this.index);
+  }
+
+  /** CLKDIV를 1/256 사이클 단위로 환산한 값. INT=0은 65536이다(표 390). */
+  get divisor() {
+    return (this.clockDivInt || 65536) * 256 + this.clockDivFrac;
+  }
+
+  /** 분주기 위상을 0으로 되돌린다(CTRL.CLKDIV_RESTART). */
   clkDivRestart() {
-    this.pio.warn('clkDivRestart not implemented');
+    this.dividerAcc = 0;
+  }
+
+  /**
+   * clk_sys를 `cycles` 사이클 진행시키고 그동안 분주기가 낸 클록 인에이블 수를 돌려준다.
+   * 사이클마다 256을 더하고 CLKDIV에 닿으면 빼며 한 번 낸다. 1차 델타-시그마 분주기와 같다(§3.5.5).
+   */
+  advanceDivider(cycles: number) {
+    const total = this.dividerAcc + 256 * cycles;
+    const divisor = this.divisor;
+    const ticks = Math.floor(total / divisor);
+    this.dividerAcc = total - ticks * divisor;
+    return ticks;
+  }
+
+  /**
+   * 다음에 이 상태 머신이 상태를 바꾸는 사이클까지 필요한 clk_sys 사이클 수.
+   * delay 중이면 남은 delay를 건너뛰고, 멈춘 명령은 해제 조건을 매 틱 확인한다.
+   * 백그라운드 autopull로 채울 데이터가 있으면 다음 틱이다.
+   */
+  cyclesUntilAction() {
+    const ticks = this.autopullPending && !this.txFIFO.empty ? 1 : this.delayCounter + 1;
+    return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
   }
 
   checkWait() {
@@ -859,6 +1042,8 @@ export class StateMachine {
       return;
     }
 
+    // 멈췄던 OUT PC가 풀리며 PC를 바꿨는지 기록한다. 바꿨으면 풀릴 때 PC를 넘기지 않는다
+    let pcWritten = false;
     switch (this.waitType) {
       case WaitType.IRQ: {
         const irqValue = !!(this.pio.irq & (1 << this.waitIndex));
@@ -886,7 +1071,7 @@ export class StateMachine {
           this.rxFIFO.push(this.waitIndex);
           this.waiting = false;
           this.updateDMARx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -896,7 +1081,7 @@ export class StateMachine {
           this.outputShiftReg = this.txFIFO.pull();
           this.waiting = false;
           this.updateDMATx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -904,23 +1089,52 @@ export class StateMachine {
       case WaitType.Out: {
         if (!this.txFIFO.empty) {
           this.outputShiftReg = this.txFIFO.pull();
+          // OUT PC만 updatePC를 내린다. 멈춤 동안 내려 둔 값은 바로 되돌린다
+          this.updatePC = true;
           this.outInstruction(this.waitIndex);
+          pcWritten = !this.updatePC;
+          this.updatePC = false;
           this.waiting = false;
           this.updateDMATx();
-          this.pio.checkInterrupts();
+          this.pio.interrupts.refresh();
         }
         break;
       }
     }
 
     if (!this.waiting) {
-      this.nextPC();
-      this.cycles += this.waitDelay;
+      if (this.advanceOnRelease && !pcWritten) {
+        this.nextPC();
+      }
+      const execStalled = this.execCtrl & EXECCTRL_EXEC_STALLED;
       this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
+      // 프로그램 명령이 자기 사이클 밖에서 풀린 경우다. CPU의 FIFO·IRQ 접근, 다른 상태 머신의 IRQ, 입력 변화가 원인이다.
+      // 멈춘 명령은 다음 사이클에도 실행 중이므로 다음 틱을 그 명령의 마지막 사이클로 쓴다(§3.2.4).
+      const externalRelease = this.stepping || this.injecting || execStalled ? 0 : 1;
+      // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
+      this.clearStallLatches();
+      if (this.execValid && execStalled) {
+        // SMx_INSTR로 주입한 OUT EXEC가 풀렸다. 주입한 명령은 분주기와 delay를 무시하므로 대상 명령도 바로 실행한다(§3.5.7).
+        // PC는 주입한 명령이 진행시키지 않는다. 대상 명령이 멈추면 EXEC_STALLED를 다시 켠다.
+        this.execValid = false;
+        this.advanceOnRelease = false;
+        this.delayCounter = 0;
+        this.injecting = true;
+        this.executeInstruction(this.execOpcode);
+        this.injecting = false;
+        if (this.waiting) {
+          this.execCtrl |= EXECCTRL_EXEC_STALLED;
+        }
+      } else if (this.execValid) {
+        // 프로그램의 OUT EXEC가 풀렸다. 대상 명령은 다음 사이클에 실행한다. OUT EXEC 자체의 delay는 무시한다(§3.4.5.2).
+        this.delayCounter = externalRelease;
+      } else {
+        // delay는 멈춤이 풀린 사이클 뒤에 시작한다(§3.2.4)
+        this.delayCounter = Math.max(0, this.waitDelay) + externalRelease;
+      }
     }
   }
 }
-
 export class RPPIO extends BasePeripheral implements Peripheral {
   readonly instructions = new Uint32Array(32);
   readonly dreqRx = this.index ? dreqRx1 : dreqRx0;
@@ -932,7 +1146,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     new StateMachine(this.rp2040, this, 3),
   ];
 
-  stopped = true;
   fdebug = 0;
   txStall = 0;
   rxStall = 0;
@@ -942,12 +1155,55 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   pinDirections = 0;
   oldPinValues = 0;
   oldPinDirections = 0;
-  private runTimer: NodeJS.Timeout | null = null;
+  /**
+   * 다음 상태 머신 동작 시각까지 거는 가상 시계 알람.
+   * 알람이 불리면 시각을 역산한 값과 무관하게 겨냥한 사이클까지 진행한다.
+   * 역산만 쓰면 큰 시각에서 부동소수점 오차로 0사이클이 나와 같은 시각에 알람이 끝없이 다시 걸린다.
+   */
+  private readonly alarm = this.rp2040.clock.createAlarm(() => {
+    this.advance(this.alarmCycle);
+    this.schedule();
+  });
+  /** 사이클 번호 0의 가상 시각(ns). clk_sys가 바뀐 시각이다. */
+  private baseNanos = this.rp2040.clock.nanos;
+  /** `baseNanos` 이후 분주기와 상태 머신에 반영한 clk_sys 사이클 수 */
+  private syncedCycles = 0;
+  /** 알람이 겨냥한 사이클 번호(`baseNanos` 기준) */
+  private alarmCycle = 0;
+  /** `baseNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
+  private sysFreq = 0;
 
-  irq0IntEnable = 0;
-  irq0IntForce = 0;
-  irq1IntEnable = 0;
-  irq1IntForce = 0;
+  /**
+   * INTR은 FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)에서 계산하는 읽기 전용 값이다.
+   * IRQ0 그룹이 `firstIrq`, IRQ1 그룹이 `firstIrq + 1` 라인을 구동한다.
+   */
+  readonly interrupts: InterruptRegisters;
+
+  /**
+   * 명령 메모리, 상태 머신, IRQ 플래그, FDEBUG, 인터럽트 레지스터를 리셋값으로 돌리고 예약한 알람을 취소한다.
+   * 핀 출력은 0으로 둔다. GPIO에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 리셋 후처리로 핀을 다시 맞춘다.
+   */
+  reset() {
+    this.alarm.cancel();
+    this.instructions.fill(0);
+    for (const machine of this.machines) {
+      machine.reset();
+    }
+    this.fdebug = 0;
+    this.txStall = 0;
+    this.rxStall = 0;
+    this.inputSyncBypass = 0;
+    this.irq = 0;
+    this.pinValues = 0;
+    this.pinDirections = 0;
+    this.oldPinValues = 0;
+    this.oldPinDirections = 0;
+    this.baseNanos = this.rp2040.clock.nanos;
+    this.syncedCycles = 0;
+    this.alarmCycle = 0;
+    this.sysFreq = this.rp2040.clocks.frequency('sys');
+    this.interrupts.reset();
+  }
 
   constructor(
     rp2040: RP2040,
@@ -956,9 +1212,32 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     readonly index: number,
   ) {
     super(rp2040, name);
+    // PIO0과 PIO1만 있다. 다른 index는 FUNCSEL이 정해지지 않아 등록에서 RangeError가 난다.
+    rp2040.gpioOutputSources.register([FUNCTION_PIO0, FUNCTION_PIO1][index], {
+      outputEnable: () => this.pinDirections,
+      outputValue: () => this.pinValues,
+    });
+    this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
+      bits: 0xfff,
+      intr: INTR,
+      groups: [standardGroup(firstIrq, IRQ0_INTE), standardGroup(firstIrq + 1, IRQ1_INTE)],
+      clear: [],
+      computed: () => this.fifoAndIrqFlags,
+    });
+    this.sysFreq = rp2040.clocks.frequency('sys');
+    rp2040.clocks.onChange('sys', (hz) => {
+      // 바뀌기 전 주파수로 지금까지의 사이클을 반영한 뒤 새 주파수로 이어간다.
+      // 사이클 중간에 바뀌면 남은 부분은 버린다.
+      this.advance();
+      this.sysFreq = hz;
+      this.baseNanos = this.rp2040.clock.nanos;
+      this.syncedCycles = 0;
+      this.schedule();
+    });
   }
 
-  get intRaw() {
+  /** FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)로 만드는 INTR 값 */
+  private get fifoAndIrqFlags() {
     return (
       ((this.irq & 0xf) << 8) |
       (!this.machines[3].txFIFO.full ? 0x80 : 0) |
@@ -972,12 +1251,16 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     );
   }
 
-  get irq0IntStatus() {
-    return (this.intRaw & this.irq0IntEnable) | this.irq0IntForce;
-  }
-
-  get irq1IntStatus() {
-    return (this.intRaw & this.irq1IntEnable) | this.irq1IntForce;
+  protected peekUint32(offset: number) {
+    // RXFn은 읽으면 RX FIFO에서 꺼낸다.
+    switch (offset) {
+      case RXF0:
+      case RXF1:
+      case RXF2:
+      case RXF3:
+        return 0;
+    }
+    return super.peekUint32(offset);
   }
 
   readUint32(offset: number) {
@@ -1043,25 +1326,18 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         return this.pinDirections;
       case DBG_CFGINFO:
         return 0x200404;
-      case INTR:
-        return this.intRaw;
-      case IRQ0_INTE:
-        return this.irq0IntEnable;
-      case IRQ0_INTF:
-        return this.irq0IntForce;
-      case IRQ0_INTS:
-        return this.irq0IntStatus;
-      case IRQ1_INTE:
-        return this.irq1IntEnable;
-      case IRQ1_INTF:
-        return this.irq1IntForce;
-      case IRQ1_INTS:
-        return this.irq1IntStatus;
     }
     return super.readUint32(offset);
   }
 
   writeUint32(offset: number, value: number) {
+    // 쓰기가 상태 머신 상태를 바꾸기 전에 지금 시각까지 진행해 두고, 쓴 뒤에 다음 동작 시각을 다시 건다.
+    this.advance();
+    this.writeRegister(offset, value);
+    this.schedule();
+  }
+
+  private writeRegister(offset: number, value: number) {
     if (offset >= INSTR_MEM0 && offset <= INSTR_MEM31) {
       const index = (offset - INSTR_MEM0) >> 2;
       this.instructions[index] = value & 0xffff;
@@ -1094,14 +1370,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
             this.machines[index].clkDivRestart();
           }
         }
-        const shouldRun = value & 0xf;
-        if (this.stopped && shouldRun) {
-          this.stopped = false;
-          this.run();
-        }
-        if (!shouldRun) {
-          this.stopped = true;
-        }
         break;
       }
       case FDEBUG:
@@ -1131,52 +1399,26 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         this.irq |= value;
         this.irqUpdated();
         break;
-      case IRQ0_INTE:
-        this.irq0IntEnable = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ0_INTF:
-        this.irq0IntForce = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ1_INTE:
-        this.irq1IntEnable = value & 0xfff;
-        this.checkInterrupts();
-        break;
-      case IRQ1_INTF:
-        this.irq1IntForce = value & 0xfff;
-        this.checkInterrupts();
-        break;
       default:
         super.writeUint32(offset, value);
     }
   }
 
   pinValuesChanged(value: number, firstPin: number, count: number) {
-    // TODO: wrapping after pin 31
-    const mask = count > 31 ? 0xffffffff : ((1 << count) - 1) << firstPin;
-    const newValue = ((this.pinValues & ~mask) | ((value << firstPin) & mask)) & 0x3fffffff;
-    this.pinValues = newValue;
+    const { mask, shifted } = pinWindow(value, firstPin, count);
+    this.pinValues = ((this.pinValues & ~mask) | shifted) & 0x3fffffff;
   }
 
   pinDirectionsChanged(value: number, firstPin: number, count: number) {
-    // TODO: wrapping after pin 31
-    const mask = count > 31 ? 0xffffffff : ((1 << count) - 1) << firstPin;
-    const newValue = ((this.pinDirections & ~mask) | ((value << firstPin) & mask)) & 0x3fffffff;
-    this.pinDirections = newValue;
-  }
-
-  checkInterrupts() {
-    const { firstIrq } = this;
-    this.rp2040.setInterrupt(firstIrq, !!this.irq0IntStatus);
-    this.rp2040.setInterrupt(firstIrq + 1, !!this.irq1IntStatus);
+    const { mask, shifted } = pinWindow(value, firstPin, count);
+    this.pinDirections = ((this.pinDirections & ~mask) | shifted) & 0x3fffffff;
   }
 
   irqUpdated() {
     for (const machine of this.machines) {
       machine.checkWait();
     }
-    this.checkInterrupts();
+    this.interrupts.refresh();
   }
 
   checkChangedPins() {
@@ -1186,16 +1428,14 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       this.oldPinDirections = this.pinDirections;
       this.oldPinValues = this.pinValues;
 
-      // Notify GPIO about the changed pins
-      const { gpio } = this.rp2040;
-      for (let gpioIndex = 0; gpioIndex < gpio.length; gpioIndex++) {
-        if (changedPins & (1 << gpioIndex)) {
-          gpio[gpioIndex].checkForUpdates();
-        }
-      }
+      this.rp2040.gpioOutputSources.outputChanged(changedPins);
     }
   }
 
+  /**
+   * 분주기를 거치지 않고 켜진 상태 머신마다 한 사이클을 실행한다. 사이클 규칙을 단위로 확인하는 데 쓴다.
+   * 실행 중에는 가상 시계 알람이 분주기 틱에 맞춰 상태 머신을 실행한다.
+   */
   step() {
     for (const machine of this.machines) {
       // CTRL.SM_ENABLE이 꺼진 머신은 명령 메모리를 실행하지 않는다.
@@ -1207,23 +1447,65 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.checkChangedPins();
   }
 
-  run() {
-    for (let i = 0; i < 1000 && !this.stopped; i++) {
-      this.step();
+  /**
+   * 가상 시계의 현재 시각까지 clk_sys 사이클을 진행한다.
+   * 분주기는 SM_ENABLE과 무관하게 돌고, 켜진 상태 머신은 분주기가 낸 틱마다 한 사이클을 실행한다(§3.5.5).
+   */
+  private advance(minCycle = 0) {
+    const { sysFreq } = this;
+    const nanos = this.rp2040.clock.nanos;
+    if (sysFreq <= 0) {
+      this.baseNanos = nanos;
+      this.syncedCycles = 0;
+      return;
     }
-    if (!this.stopped) {
-      this.runTimer = setTimeout(() => this.run(), 0);
+    // 사이클 경계 시각은 baseNanos에서 매번 곱해 구한다. 더해 나가면 오차가 쌓인다.
+    // 알람은 사이클 경계 시각에 불려서 나눗셈 결과가 정수에 가깝다. 부동소수점 오차만 흡수한다.
+    const elapsed = Math.floor(((nanos - this.baseNanos) * sysFreq) / 1e9 + 1e-6);
+    const cycles = Math.max(elapsed, minCycle) - this.syncedCycles;
+    if (cycles <= 0) {
+      return;
     }
+    this.syncedCycles += cycles;
+    let executed = false;
+    for (const machine of this.machines) {
+      let ticks = machine.advanceDivider(cycles);
+      if (machine.enabled) {
+        for (; ticks > 0; ticks--) {
+          machine.step();
+          executed = true;
+        }
+      }
+    }
+    if (executed) {
+      this.checkChangedPins();
+    }
+  }
+
+  /** 켜진 상태 머신 중 가장 이른 동작 시각에 알람을 건다. 켜진 머신이 없으면 알람을 걸지 않는다. */
+  private schedule() {
+    this.alarm.cancel();
+    if (this.sysFreq <= 0) {
+      return;
+    }
+    let cycles = Infinity;
+    for (const machine of this.machines) {
+      if (machine.enabled) {
+        cycles = Math.min(cycles, machine.cyclesUntilAction());
+      }
+    }
+    if (cycles === Infinity) {
+      return;
+    }
+    this.alarmCycle = this.syncedCycles + cycles;
+    const target = this.baseNanos + (this.alarmCycle * 1e9) / this.sysFreq;
+    this.alarm.schedule(Math.max(0, target - this.rp2040.clock.nanos));
   }
 
   stop() {
     for (const machine of this.machines) {
       machine.enabled = false;
     }
-    this.stopped = true;
-    if (this.runTimer) {
-      clearTimeout(this.runTimer);
-      this.runTimer = null;
-    }
+    this.alarm.cancel();
   }
 }

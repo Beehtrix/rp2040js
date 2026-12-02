@@ -78,7 +78,7 @@ EOF
 
 MicroPython 데모는 PC를 플래시 시작 주소 `0x10000000`에 직접 설정한다. 이 경로에서 확인한 범위는 해당 UF2의 실행과 USB CDC 입출력이다. [데모 진입점](https://github.com/cp949/rp2040js/blob/a4068f7b65aafd313a9bf41c1256252f7a0df0c6/demo/micropython-run.ts#L93)
 
-실보드 대조와 ARMv6-M 전체 명령어 검증은 미실행이다. Pico SDK·Arduino·CircuitPython의 펌웨어 실행, DMA·UART·SPI·I²C의 전체 레지스터 대조, SIO 코어 간 FIFO의 런타임 검사, USB 전기 신호와 아날로그 특성 검증도 미실행이다.
+실보드 대조와 ARMv6-M 전체 명령어 검증은 미실행이다. Pico SDK·Arduino·CircuitPython의 펌웨어 실행, DMA·UART·SPI·I²C의 전체 레지스터 대조, USB 전기 신호와 아날로그 특성 검증도 미실행이다.
 
 ## 후속 수정
 
@@ -101,6 +101,8 @@ MicroPython 데모는 PC를 플래시 시작 주소 `0x10000000`에 직접 설�
 테스트 도구인 `MockClock.advance()`가 현재 시각을 한 번 더 더하던 문제도 `2de7ecf`에서 수정했다.
 
 소스에서 추가로 확인한 범위의 단일 코어 구현, PIO 가상 시계 미연동, `SMx_CLKDIV` 미적용은 바뀌지 않았다.
+
+이후 멀티코어 구현(`feat/multicore`)에서 단일 코어 항목을 해결했다. `RP2040.cores`가 코어 2개를 만들고 `SIO.CPUID`는 현재 코어 번호를 돌려준다. SIO는 코어 간 FIFO(`FIFO_ST`·`FIFO_WR`·`FIFO_RD`), 코어별 나눗셈기·보간기, SEV 이벤트 전달을 구현한다. core1은 bootrom의 기동 절차로 시작한다. 계약은 [멀티코어 설계](design/06-multicore.md)에 있고, `pnpm test:multicore`가 pico_multicore 펌웨어로 확인한다. 실보드 대조는 하지 않았다.
 
 ### 재검증 (커밋 `a9ec89d`, 2026-12-01)
 

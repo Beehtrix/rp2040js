@@ -7,11 +7,9 @@ const FLASH_START_ADDRESS = 0x10000000;
 
 const MICROPYTHON_FS_FLASH_START = 0xa0000;
 const MICROPYTHON_FS_BLOCKSIZE = 4096;
-const MICROPYTHON_FS_BLOCKCOUNT = 352;
 
 const CIRCUITPYTHON_FS_FLASH_START = 0x100000;
 const CIRCUITPYTHON_FS_BLOCKSIZE = 4096;
-const CIRCUITPYTHON_FS_BLOCKCOUNT = 512;
 
 function loadFlashImage(filename: string, rp2040: RP2040, flashStart: number, blockSize: number) {
   const file = openSync(filename, 'r');

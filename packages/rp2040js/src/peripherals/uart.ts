@@ -1,18 +1,28 @@
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const UARTDR = 0x0;
+// 읽으면 UARTRSR, 쓰면 UARTECR다.
+const UARTRSR = 0x4;
 const UARTFR = 0x18;
+const UARTILPR = 0x20;
 const UARTIBRD = 0x24;
 const UARTFBRD = 0x28;
 const UARTLCR_H = 0x2c;
 const UARTCR = 0x30;
+// UARTCR에서 쓸 수 있는 비트(표 417): CTSEN~LBE[15:7], SIRLP·SIREN·UARTEN[2:0]. [6:3]은 예약이다.
+const UARTCR_WRITE_BITS = 0xff87;
+const UARTIFLS = 0x34;
 const UARTIMSC = 0x38;
 const UARTIRIS = 0x3c;
 const UARTIMIS = 0x40;
 const UARTICR = 0x44;
+const UART_INT_MASK = 0x7ff;
+const UARTDMACR = 0x48;
 const UARTPERIPHID0 = 0xfe0;
 const UARTPERIPHID1 = 0xfe4;
 const UARTPERIPHID2 = 0xfe8;
@@ -25,9 +35,16 @@ const UARTPCELLID3 = 0xffc;
 // UARTFR bits:
 const TXFE = 1 << 7;
 const RXFF = 1 << 6;
+const TXFF = 1 << 5;
 const RXFE = 1 << 4;
+const BUSY = 1 << 3;
+
+// UARTRSR bits:
+const RSR_OE = 1 << 3;
 
 // UARTLCR_H bits:
+const STP2 = 1 << 3;
+const PEN = 1 << 1;
 const FEN = 1 << 4;
 
 // UARTCR bits:
@@ -35,9 +52,30 @@ const RXE = 1 << 9;
 const TXE = 1 << 8;
 const UARTEN = 1 << 0;
 
+// UARTDMACR bits (데이터시트 §4.2.8 Table 460)
+const RXDMAE = 1 << 0;
+const TXDMAE = 1 << 1;
+const DMAONERR = 1 << 2;
+const DMACR_MASK = RXDMAE | TXDMAE | DMAONERR;
+
 // Interrupt bits
+const UARTOEINTR = 1 << 10;
 const UARTTXINTR = 1 << 5;
 const UARTRXINTR = 1 << 4;
+
+// RX FIFO 항목에서 오버런을 나타내는 비트(데이터시트 표 443, UARTDR 비트 11)
+const DR_OE = 1 << 11;
+
+// 데이터시트 §4.2.2.4, §4.2.2.5: TX·RX FIFO는 각각 32칸이다. FEN=0이면 1칸이다.
+const FIFO_DEPTH = 32;
+
+// UARTIFLS(데이터시트 표 455). 리셋값은 RXIFLSEL=0b010, TXIFLSEL=0b010이다.
+const IFLS_RESET = 0x12;
+const IFLS_MASK = 0x3f;
+const TXIFLSEL_MASK = 0x7;
+// TXIFLSEL별 TX 인터럽트 기준(FIFO 칸 수 이하). 1/8, 1/4, 1/2, 3/4, 7/8이다.
+// 0b101~0b111은 reserved라 7/8로 둔다.
+const TX_INTERRUPT_LEVELS = [4, 8, 16, 24, 28];
 
 export interface IUARTDMAChannels {
   rx: DREQChannel;
@@ -46,12 +84,33 @@ export interface IUARTDMAChannels {
 
 export class RPUART extends BasePeripheral implements Peripheral {
   private ctrlRegister = RXE | TXE;
+  // 적외선 저전력 분주기(표 421 ILPDVSR[7:0])는 IrDA를 모델링하지 않아 저장만 한다.
+  private readonly registers = new RegisterTable([{ offset: UARTILPR, writeMask: 0xff }]);
   private lineCtrlRegister = 0;
-  private rxFIFO = new FIFO(32);
-  private interruptMask = 0;
-  private interruptStatus = 0;
+  private dmaControlRegister = 0;
+  private rxFIFO = new FIFO(FIFO_DEPTH);
+  private txFIFO = new FIFO(FIFO_DEPTH);
+  /**
+   * UARTRIS가 raw, UARTIMSC가 enable, UARTMIS가 status다. force가 없다.
+   * UARTICR에 쓰면 raw를 지운다.
+   */
+  readonly interrupts: InterruptRegisters;
+  /**
+   * 마지막으로 확인한 TX FIFO가 인터럽트 기준 이하였으면 true.
+   * TXINTR는 이 값이 false에서 true로 바뀔 때만 켜진다.
+   */
+  private txLevelMet = true;
+  private fifoLevelSelect = IFLS_RESET;
   private intDivisor = 0;
   private fracDivisor = 0;
+  /** 시프트 레지스터가 프레임을 내보내는 중이면 true */
+  private txShifting = false;
+  private txShiftByte = 0;
+  private readonly txAlarm;
+  /** UARTRSR.OE. UARTECR 쓰기로만 지워진다. */
+  private rsrOverrun = false;
+  /** 오버런이 났고 아직 FIFO에 복사하지 않은 상태. 다음에 FIFO에 들어가는 문자의 UARTDR.OE가 된다. */
+  private dataOverrun = false;
 
   public onByte?: (value: number) => void;
   public onBaudRateChange?: (baudRate: number) => void;
@@ -63,6 +122,44 @@ export class RPUART extends BasePeripheral implements Peripheral {
     readonly dreq: IUARTDMAChannels,
   ) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters(
+      (line, level) => this.rp2040.setInterrupt(line, level),
+      {
+        bits: UART_INT_MASK,
+        intr: UARTIRIS,
+        groups: [{ irq, enable: UARTIMSC, status: UARTIMIS }],
+        clear: [UARTICR],
+      },
+    );
+    // FEN=0이 리셋 상태이므로 FIFO는 1칸이다.
+    this.rxFIFO.capacity = 1;
+    this.txFIFO.capacity = 1;
+    this.txAlarm = rp2040.clock.createAlarm(() => this.txFrameDone());
+    rp2040.clocks.onChange('peri', () => this.clkPeriChanged());
+  }
+
+  /**
+   * 레지스터, FIFO, 전송 중인 프레임, DMA 요청을 리셋 상태로 되돌린다.
+   * `onByte`와 `onBaudRateChange` 같은 호스트 콜백은 유지한다.
+   */
+  reset() {
+    this.txAlarm.cancel();
+    this.txShifting = false;
+    this.ctrlRegister = RXE | TXE;
+    this.registers.reset();
+    this.lineCtrlRegister = 0;
+    this.dmaControlRegister = 0;
+    this.fifoLevelSelect = IFLS_RESET;
+    this.intDivisor = 0;
+    this.fracDivisor = 0;
+    this.rsrOverrun = false;
+    this.dataOverrun = false;
+    this.rxFIFO.capacity = 1;
+    this.txFIFO.capacity = 1;
+    // 데이터시트 표 457: TXRIS 리셋값은 0이다. 빈 FIFO는 기준 이하이므로 다음 쓰기 전까지 TXINTR가 꺼져 있다.
+    this.txLevelMet = true;
+    this.interrupts.reset();
+    this.updateDMARequests();
   }
 
   get enabled() {
@@ -102,45 +199,159 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   get baudRate() {
-    return Math.round(this.rp2040.clkPeri / (this.baudDivider * 16));
+    return Math.round(this.rp2040.clocks.frequency('peri') / (this.baudDivider * 16));
   }
 
   /** Re-reports the baud rate, unless the firmware has not set the divider yet. */
-  clkPeriChanged() {
+  private clkPeriChanged() {
     if (this.baudDivider) {
       this.onBaudRateChange?.(this.baudRate);
     }
   }
 
+  /**
+   * DMA 요청(DREQ)을 UART 상태에 맞춘다. 데이터시트 §4.2.5:
+   * - UARTRXDMASREQ: RXDMAE가 1이고 RX FIFO에 문자가 하나 이상 있을 때 켜진다.
+   * - UARTTXDMASREQ: TXDMAE가 1이고 TX FIFO에 빈 칸이 하나 이상 있을 때 켜진다.
+   * - UART가 꺼지면(UARTEN=0) 모든 요청이 꺼진다.
+   * 에뮬레이터의 DREQ는 단일 요청 하나뿐이라 버스트 요청(BREQ)과 DMACLR은 다루지 않는다.
+   * DMAONERR는 오류 인터럽트(UARTEINTR)가 없는 모델이라 저장만 한다.
+   */
+  private updateDMARequests() {
+    const { dreq } = this.rp2040;
+    dreq.set(
+      this.dreq.rx,
+      this.enabled && !!(this.dmaControlRegister & RXDMAE) && !this.rxFIFO.empty,
+    );
+    dreq.set(
+      this.dreq.tx,
+      this.enabled && !!(this.dmaControlRegister & TXDMAE) && !this.txFIFO.full,
+    );
+  }
+
+  /**
+   * FEN에 맞춰 두 FIFO의 깊이를 정한다. 깊이가 바뀌면 FIFO에 있던 문자는 버려진다.
+   * 데이터시트는 FEN을 바꾸는 순서를 UART를 끈 상태로 제한하므로 이 경우만 영향이 있다.
+   */
+  private updateFifoDepth() {
+    const depth = this.fifosEnabled ? FIFO_DEPTH : 1;
+    if (this.rxFIFO.capacity === depth) {
+      return;
+    }
+    this.rxFIFO.capacity = depth;
+    this.txFIFO.capacity = depth;
+    this.updateTxInterrupt(this.rxFIFO.empty ? UARTRXINTR : 0);
+    this.updateDMARequests();
+  }
+
+  /**
+   * 한 프레임을 내보내는 데 걸리는 시간(ns)을 돌려준다. IBRD가 0이면 0을 돌려준다.
+   * 프레임은 시작 비트 1개, 데이터 비트, 패리티 비트(PEN), 정지 비트 1~2개(STP2)다.
+   * 비트 하나는 16 x 분주기 개의 clk_peri 주기다(데이터시트 §4.2.3.2).
+   */
+  private get frameNanos() {
+    if (!this.intDivisor) {
+      return 0;
+    }
+    const bits =
+      1 +
+      (5 + ((this.lineCtrlRegister >>> 5) & 0x3)) +
+      (this.lineCtrlRegister & PEN ? 1 : 0) +
+      (this.lineCtrlRegister & STP2 ? 2 : 1);
+    return (bits * 16 * this.baudDivider * 1e9) / this.rp2040.clocks.frequency('peri');
+  }
+
+  /**
+   * 시프트 레지스터가 비어 있고 UARTEN·TXE가 켜져 있으면 TX FIFO의 다음 문자를 시프트 레지스터로 옮겨
+   * 프레임 시간 뒤에 내보낸다. 분주기가 없으면 시간을 계산할 수 없어 바로 내보낸다.
+   * 데이터시트 표 449 BUSY: UART가 꺼져 있어도 FIFO에 문자가 있으면 BUSY가 켜지지만 전송은 시작하지 않는다.
+   */
+  private startTransmit() {
+    while (!this.txShifting && this.enabled && this.txEnabled && !this.txFIFO.empty) {
+      const value = this.txFIFO.pull();
+      const nanos = this.frameNanos;
+      if (nanos) {
+        this.txShiftByte = value;
+        this.txShifting = true;
+        this.txAlarm.schedule(nanos);
+      } else {
+        this.onByte?.(value);
+      }
+    }
+    this.updateTxInterrupt();
+    this.updateDMARequests();
+  }
+
+  private txFrameDone() {
+    this.txShifting = false;
+    this.onByte?.(this.txShiftByte);
+    this.startTransmit();
+  }
+
+  /**
+   * TXINTR는 TX FIFO가 기준 이하가 되는 순간 켜지고, 기준을 넘기면 꺼진다.
+   * UARTICR로 지운 뒤에는 FIFO가 기준을 다시 가로지를 때까지 꺼져 있다.
+   * 기준은 FIFO를 켜면 UARTIFLS.TXIFLSEL이 정하고, 끄면 holding register가 비었을 때다.
+   * 데이터시트 §4.2.6.3 Note: 리셋 뒤 데이터를 쓰기 전에는 켜지지 않는다.
+   */
+  private updateTxInterrupt(alsoClear = 0) {
+    const txLevelSelect = Math.min(this.fifoLevelSelect & TXIFLSEL_MASK, 4);
+    const level = this.fifosEnabled ? TX_INTERRUPT_LEVELS[txLevelSelect] : 0;
+    const met = this.txFIFO.itemCount <= level;
+    // 기준을 넘으면 TXINTR를 끄고, 기준 아래로 새로 내려오면 켠다. 그대로면 건드리지 않는다.
+    // `alsoClear` 비트를 같이 지워 어느 경우든 IRQ 라인은 한 번만 보낸다.
+    const touchTx = !met || !this.txLevelMet;
+    this.interrupts.assign(alsoClear | (touchTx ? UARTTXINTR : 0), met && touchTx ? UARTTXINTR : 0);
+    this.txLevelMet = met;
+  }
+
   get flags() {
-    return (this.rxFIFO.full ? RXFF : 0) | (this.rxFIFO.empty ? RXFE : 0) | TXFE;
+    const busy = this.txShifting || !this.txFIFO.empty;
+    return (
+      (this.txFIFO.empty ? TXFE : 0) |
+      (this.rxFIFO.full ? RXFF : 0) |
+      (this.txFIFO.full ? TXFF : 0) |
+      (this.rxFIFO.empty ? RXFE : 0) |
+      (busy ? BUSY : 0)
+    );
   }
 
-  checkInterrupts() {
-    // TODO We should actually implement a proper FIFO for TX
-    this.interruptStatus |= UARTTXINTR;
-    this.rp2040.setInterrupt(this.irq, !!(this.interruptStatus & this.interruptMask));
-  }
-
+  /**
+   * 호스트가 UART로 문자를 보낸다. UARTEN이나 RXE가 꺼져 있으면 받지 않는다.
+   * RX FIFO가 가득 차 있으면 문자를 버리고 UARTRSR.OE와 OEINTR를 켠다.
+   * 데이터시트 §4.2.3.2.4: 오버런 상태는 자리가 난 뒤 다음에 들어오는 문자와 함께 FIFO에 복사된다.
+   */
   feedByte(value: number) {
-    this.rxFIFO.push(value);
+    if (!this.enabled || !this.rxEnabled) {
+      return;
+    }
+    if (this.rxFIFO.full) {
+      this.rsrOverrun = true;
+      this.dataOverrun = true;
+      this.interrupts.set(UARTOEINTR);
+      return;
+    }
+    this.rxFIFO.push((value & 0xff) | (this.dataOverrun ? DR_OE : 0));
+    this.dataOverrun = false;
     // TODO check if the FIFO has reached the threshold level
-    this.interruptStatus |= UARTRXINTR;
-    this.checkInterrupts();
+    this.interrupts.set(UARTRXINTR);
+    this.updateDMARequests();
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case UARTDR: {
         const value = this.rxFIFO.pull();
-        if (!this.rxFIFO.empty) {
-          this.interruptStatus |= UARTRXINTR;
-        } else {
-          this.interruptStatus &= ~UARTRXINTR;
-        }
-        this.checkInterrupts();
+        this.interrupts.assign(UARTRXINTR, this.rxFIFO.empty ? 0 : UARTRXINTR);
+        this.updateDMARequests();
         return value;
       }
+      case UARTRSR:
+        return this.rsrOverrun ? RSR_OE : 0;
       case UARTFR:
         return this.flags;
       case UARTIBRD:
@@ -151,12 +362,10 @@ export class RPUART extends BasePeripheral implements Peripheral {
         return this.lineCtrlRegister;
       case UARTCR:
         return this.ctrlRegister;
-      case UARTIMSC:
-        return this.interruptMask;
-      case UARTIRIS:
-        return this.interruptStatus;
-      case UARTIMIS:
-        return this.interruptStatus & this.interruptMask;
+      case UARTIFLS:
+        return this.fifoLevelSelect;
+      case UARTDMACR:
+        return this.dmaControlRegister;
       case UARTPERIPHID0:
         return 0x11;
       case UARTPERIPHID1:
@@ -178,9 +387,24 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case UARTDR:
-        this.onByte?.(value & 0xff);
+        // TX FIFO가 가득 찬 채로 쓴 문자는 버려진다.
+        if (!this.txFIFO.full) {
+          this.txFIFO.push(value & 0xff);
+          // 문자가 FIFO에 들어간 상태를 먼저 반영한다.
+          // FEN=0에서 holding register가 찼다가 시프트 레지스터로 비는 순간 TXINTR가 켜진다(§4.2.6.3 Note).
+          this.updateTxInterrupt();
+        }
+        this.startTransmit();
+        break;
+
+      case UARTRSR:
+        // UARTECR: 어떤 값을 써도 오류 비트가 모두 지워진다.
+        this.rsrOverrun = false;
         break;
 
       case UARTIBRD:
@@ -194,26 +418,24 @@ export class RPUART extends BasePeripheral implements Peripheral {
         break;
 
       case UARTLCR_H:
-        this.lineCtrlRegister = value;
+        this.lineCtrlRegister = value & 0xff;
+        this.updateFifoDepth();
         break;
 
       case UARTCR:
-        this.ctrlRegister = value;
-        if (this.enabled) {
-          this.rp2040.dma.setDREQ(this.dreq.tx);
-        } else {
-          this.rp2040.dma.clearDREQ(this.dreq.tx);
-        }
+        this.ctrlRegister = value & UARTCR_WRITE_BITS;
+        this.startTransmit();
         break;
 
-      case UARTIMSC:
-        this.interruptMask = value & 0x7ff;
-        this.checkInterrupts();
+      case UARTIFLS:
+        // RXIFLSEL은 저장만 한다. 수신 타임아웃(RTINTR)이 없어 RXINTR는 문자가 하나 이상이면 켜진다.
+        this.fifoLevelSelect = value & IFLS_MASK;
+        this.updateTxInterrupt();
         break;
 
-      case UARTICR:
-        this.interruptStatus &= ~this.rawWriteValue;
-        this.checkInterrupts();
+      case UARTDMACR:
+        this.dmaControlRegister = value & DMACR_MASK;
+        this.updateDMARequests();
         break;
 
       default:

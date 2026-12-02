@@ -5,6 +5,11 @@ JavaScript로 구현한 Raspberry Pi Pico(RP2040) 에뮬레이터다. Node.js에
 [![CI](https://github.com/cp949/rp2040js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci.yml)
 [![MicroPython](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-micropython.yml)
 [![Pico SDK](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-sdk.yml)
+[![Pico dormant](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-pico-dormant.yml)
+[![Kaluma](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-kaluma.yml)
+[![zeptoforth](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-zeptoforth.yml)
+[![mcujs](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-mcujs.yml)
+[![PicoRuby](https://github.com/cp949/rp2040js/actions/workflows/ci-picoruby.yml/badge.svg)](https://github.com/cp949/rp2040js/actions/workflows/ci-picoruby.yml)
 
 ## 개요
 
@@ -41,6 +46,8 @@ pnpm start
 - UART0에 쓴 데이터를 콘솔에 출력한다.
 - 포트 3333에 GDB 서버를 연다.
 - `--image`로 다른 hex 또는 UF2 파일을 지정한다.
+- `--expect-text <문자열>`은 UART0 출력의 한 줄에서 문자열을 찾는다. `--expect-count <n>`(기본값 1)번 찾으면 `TEST PASSED.`를 출력한다. 그 뒤 종료 코드 0으로 끝난다. 못 찾으면 종료하지 않으므로 `timeout`과 함께 쓴다.
+- `--wake-gpio <n>`은 칩이 dormant에 있는 동안 GPIO n 입력을 올려 깨운다(`sleep_goto_dormant_until_edge_high`용). 사용 예는 [Pico dormant CI](.github/workflows/ci-pico-dormant.yml)에 있다.
 
 ```sh
 pnpm start --image ./my-pico-project.uf2
@@ -80,7 +87,8 @@ with open(output_image, 'wb') as fh:
 ```
 
 - 다른 생성 도구: [littlefs-wasm](https://github.com/wokwi/littlefs-wasm), [littlefs 관련 프로젝트](https://github.com/littlefs-project/littlefs#related-projects).
-- 펌웨어는 파일시스템에 쓸 수 없다. SSI 주변장치에 플래시에 쓰는 경로가 없다. 우회 방법은 [wokwi/rp2040js#88](https://github.com/wokwi/rp2040js/issues/88)의 논의에 있다.
+- 펌웨어는 파일시스템에 쓸 수 있다. SSI가 flash 명령(WREN, WRDI, RDSR, page program, erase)을 처리하고 쓰기·지우기는 바로 끝난다. 쓴 내용은 XIP 읽기에 보인다. 에뮬레이터를 종료하면 flash 내용은 사라진다.
+- bootrom을 건너뛰고 `0x10000000`부터 시작하면 `rp2040.bootFromFlash()`로 시작한다. 이 메서드가 RESETS에서 TIMER·IO_QSPI·PADS_QSPI의 리셋을 풀고, IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0으로, SSI `SER`를 1로 쓴다. 이 설정이 없으면 flash가 SSI 명령을 받지 못한다. 데모도 이 메서드로 시작한다.
 
 ### CircuitPython
 
@@ -113,6 +121,68 @@ sudo umount fat12/
 ```
 
 MicroPython과 같은 이유로 펌웨어는 이 파일시스템에 쓸 수 없다.
+
+### Kaluma
+
+[Kaluma](https://github.com/kaluma-project/kaluma)는 RP2040용 JavaScript 런타임이다. RP2040 Pico용 UF2 [kaluma-rp2-pico-1.2.1.uf2](https://github.com/kaluma-project/kaluma/releases/download/1.2.1/kaluma-rp2-pico-1.2.1.uf2)를 받아 `apps/demo/kaluma.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 30 pnpm test:kaluma
+```
+
+- USB CDC REPL에 JavaScript 명령을 보내 REPL 평가, `setTimeout`, LittleFS 쓰기·읽기 결과를 확인한다.
+- 모두 확인하면 `KALUMA TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
+- REPL에 직접 연결하려면 `pnpm start:circuitpython --image kaluma.uf2`를 쓴다. Ctrl+X로 끝낸다.
+- `start:micropython`은 `littlefs.img`가 있으면 `0x100a0000`에 적재한다. 이 주소는 Kaluma가 펌웨어용으로 예약한 영역(`0x100fc000` 미만) 안이다.
+
+### zeptoforth
+
+[zeptoforth](https://github.com/tabemann/zeptoforth)는 RP2040용 Forth 런타임이다. 릴리스 [zeptoforth-1.17.2.2.tar.gz](https://github.com/tabemann/zeptoforth/releases/download/v1.17.2.2/zeptoforth-1.17.2.2.tar.gz)에서 `bin/1.17.2.2/rp2040/zeptoforth_kernel-1.17.2.2.uf2`를 꺼내 `apps/demo/zeptoforth_kernel.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 30 pnpm test:zeptoforth
+```
+
+- UART0 REPL에 Forth 명령을 보내 평가, RAM 컴파일, flash 컴파일, `reboot` 뒤 flash에 남은 정의를 확인한다.
+- 모두 확인하면 `ZEPTOFORTH TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
+- `reboot`는 watchdog 만료로 칩을 리셋한다. 라이브러리의 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
+
+### mcujs
+
+[mcujs](https://github.com/mcu-js/mcujs)는 JerryScript 기반 RP2040용 JavaScript 런타임이다. RP2040 Pico용 UF2 [mcujs-0.1.0-pico.uf2](https://github.com/mcu-js/mcujs/releases/download/v0.1.0/mcujs-0.1.0-pico.uf2)를 받아 `apps/demo/mcujs.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 30 pnpm test:mcujs
+```
+
+- USB CDC REPL에 JavaScript 명령을 보내 REPL 평가, `setTimeout`, GPIO25 출력, FAT 파일 쓰기·읽기를 확인한다.
+- 마지막으로 `/index.js`를 쓰고 `.usbreset`으로 재부팅한다. 다시 부팅한 펌웨어가 `index.js`를 실행하는지 확인한다.
+- 모두 확인하면 `MCUJS TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
+
+### PicoRuby
+
+[PicoRuby](https://github.com/picoruby/picoruby)의 R2P2는 RP2040용 Ruby 셸이다. 릴리스 4.0.5의 [R2P2-FEMTORUBY-4.0.5-PICO-20260929-604666ec.uf2.gz](https://github.com/picoruby/picoruby/releases/download/4.0.5/R2P2-FEMTORUBY-4.0.5-PICO-20260929-604666ec.uf2.gz)를 받아 압축을 풀고 `apps/demo/picoruby.uf2`로 두고 실행한다.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+timeout 60 pnpm test:picoruby
+```
+
+- 펌웨어는 USB CDC를 3개 노출한다. 셸이 있는 첫 CDC로 명령을 보낸다.
+- `irb`에서 Ruby 평가, `sleep_ms`, GPIO25 출력, LittleFS 파일 쓰기·읽기를 확인한다.
+- `Watchdog.reboot(10)`으로 재부팅한 뒤 셸의 `cat`으로 flash에 남은 파일을, `Watchdog.caused_reboot?`로 리셋 원인을 확인한다.
+- 모두 확인하면 `PICORUBY TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
+- `--image <경로>`로 다른 UF2를 적재한다.
 
 ## 온라인 예제
 

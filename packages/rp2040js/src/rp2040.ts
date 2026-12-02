@@ -1,22 +1,29 @@
+import { FLASH_START_ADDRESS, RPBus } from './bus.js';
 import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
+import { CoreScheduler } from './core-scheduler.js';
 import { CortexM0Core } from './cortex-m0-core.js';
+import { DebugControl } from './debug-control.js';
+import { DREQLines } from './dreq.js';
+import { ALL_GPIO_PINS, GpioOutputSources } from './gpio-output-sources.js';
 import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
 import { RPADC } from './peripherals/adc.js';
 import { RPBUSCTRL } from './peripherals/busctrl.js';
-import { RPClocks } from './peripherals/clocks.js';
+import { type ClockListener, RPClocks } from './peripherals/clocks.js';
 import { DREQChannel, RPDMA } from './peripherals/dma.js';
 import { RPI2C } from './peripherals/i2c.js';
+import { RPIOQSPI } from './peripherals/io-qspi.js';
 import { RPIO } from './peripherals/io.js';
 import { RPPADS } from './peripherals/pads.js';
-import { Peripheral, UnimplementedPeripheral } from './peripherals/peripheral.js';
+import { Peripheral } from './peripherals/peripheral.js';
 import { RPPIO } from './peripherals/pio.js';
 import { RPPLL } from './peripherals/pll.js';
 import { RPPPB } from './peripherals/ppb.js';
 import { RPPSM } from './peripherals/psm.js';
 import { RPPWM } from './peripherals/pwm.js';
 import { RPReset } from './peripherals/reset.js';
+import { RPROSC } from './peripherals/rosc.js';
 import { RP2040RTC } from './peripherals/rtc.js';
 import { RPSPI } from './peripherals/spi.js';
 import { RPSSI } from './peripherals/ssi.js';
@@ -26,71 +33,116 @@ import { RPTBMAN } from './peripherals/tbman.js';
 import { RPTimer } from './peripherals/timer.js';
 import { RPUART } from './peripherals/uart.js';
 import { RPUSBController } from './peripherals/usb.js';
+import { RPVregAndChipReset } from './peripherals/vreg-and-chip-reset.js';
 import { RPWatchdog } from './peripherals/watchdog.js';
+import { RPXIPCtrl } from './peripherals/xip-ctrl.js';
 import { RPXOSC } from './peripherals/xosc.js';
+import { ResetBlock, ResetSequence } from './reset-sequence.js';
 import { RPSIO } from './sio.js';
+import { TickGenerator } from './tick-generator.js';
 import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
 
-export const FLASH_START_ADDRESS = 0x10000000;
-export const FLASH_END_ADDRESS = 0x14000000;
-export const RAM_START_ADDRESS = 0x20000000;
-/** SRAM 뱅크 0~3을 64KB씩 스트라이프 없이 보는 미러의 시작 주소 */
-export const SRAM_NONSTRIPED_START_ADDRESS = 0x21000000;
-export const SRAM_NONSTRIPED_END_ADDRESS = 0x21040000;
-export const APB_START_ADDRESS = 0x40000000;
-export const DPRAM_START_ADDRESS = 0x50100000;
-export const SIO_START_ADDRESS = 0xd0000000;
+// 주소 상수는 bus.ts에 있다. 기존 import 경로를 유지하려고 다시 내보낸다.
+export {
+  APB_START_ADDRESS,
+  DPRAM_START_ADDRESS,
+  FLASH_END_ADDRESS,
+  FLASH_START_ADDRESS,
+  RAM_START_ADDRESS,
+  SIO_START_ADDRESS,
+  SRAM_NONSTRIPED_END_ADDRESS,
+  SRAM_NONSTRIPED_START_ADDRESS,
+} from './bus.js';
 
-const LOG_NAME = 'RP2040';
+export type { ClockListener } from './peripherals/clocks.js';
 
-/**
- * 비스트라이프 미러 주소를 sram 배열 오프셋으로 바꾼다.
- * sram 배열은 0x20000000 기준 스트라이프 순서이고, 뱅크 b의 워드 w는
- * 시스템 워드 w*4+b에 해당한다(데이터시트 표 154).
- */
-function nonStripedSramOffset(address: number) {
-  const offset = address - SRAM_NONSTRIPED_START_ADDRESS;
-  const bank = offset >>> 16;
-  const wordInBank = (offset & 0xffff) >>> 2;
-  return (((wordInBank << 2) | bank) << 2) | (offset & 0x3);
-}
+// bootFromFlash가 쓰는 레지스터 오프셋. IO_QSPI GPIO_QSPI_SS_CTRL(표 327)과 SSI SER(표 603)이다.
+const IO_QSPI_SS_CTRL = 0x0c;
+const SSI_SER = 0x10;
+// RESETS RESET 오프셋과 bootrom B1이 flash 부팅에서 리셋을 푸는 블록(TIMER, IO_QSPI, PADS_QSPI).
+// bootrom 실행 기록에서 얻은 값이다. test:bootrom-boot가 부트 2단계 진입 때 RESET 값으로 확인한다.
+const RESETS_RESET = 0x0;
+const BOOTROM_UNRESET_BLOCKS =
+  (1 << ResetBlock.TIMER) | (1 << ResetBlock.PADS_QSPI) | (1 << ResetBlock.IO_QSPI);
 
-/**
- * Notified after clk_sys changes. Listeners that cache a frequency derived from clk_sys
- * (PIO clock dividers, for instance) use this to re-derive it.
- */
-export type ClockListener = (clkSys: number, oldClkSys: number) => void;
+/** `mask`에 `block` 비트가 켜져 있다. */
+const has = (mask: number, block: number) => (mask & (1 << block)) !== 0;
 
 const KB = 1024;
 const MB = 1024 * KB;
-const MHz = 1_000_000;
 
 export class RP2040 {
   readonly bootrom = new Uint32Array(4 * KB);
   readonly sram = new Uint8Array(264 * KB);
   readonly sramView = new DataView(this.sram.buffer);
-  readonly flash = new Uint8Array(16 * MB);
+  // flash는 비휘발이다. 지운 상태(0xff)로 만들고 reset()은 데이터를 바꾸지 않는다.
+  readonly flash = new Uint8Array(16 * MB).fill(0xff);
   readonly flash16 = new Uint16Array(this.flash.buffer);
   readonly flashView = new DataView(this.flash.buffer);
   readonly usbDPRAM = new Uint8Array(4 * KB);
   readonly usbDPRAMView = new DataView(this.usbDPRAM.buffer);
 
-  readonly core = new CortexM0Core(this);
-
-  /* Clocks */
-  clkSys = 125 * MHz;
-  clkPeri = 125 * MHz;
-
-  /** Crystal oscillator frequency. 12 MHz on the Raspberry Pi Pico and most other boards. */
-  xoscFreq = 12 * MHz;
-  /** Ring oscillator frequency. Varies with voltage/temperature on real silicon. */
-  roscFreq = 6.5 * MHz;
+  /** 두 코어. `cores[0]`이 core0이다. 계약은 `docs/design/06-multicore.md`. */
+  readonly cores: readonly [CortexM0Core, CortexM0Core] = [
+    new CortexM0Core(this, 0),
+    new CortexM0Core(this, 1),
+  ];
+  /** core0. `cores[0]`과 같다. */
+  readonly core = this.cores[0];
+  /**
+   * 지금 버스에 접근하는 코어. SIO·PPB의 코어별 레지스터를 고를 때 쓴다.
+   * 코어가 명령을 실행하는 동안은 그 코어이고, 그 밖(호스트 코드, 시계 알람, GDB)에서는 core0이다.
+   */
+  currentCore: CortexM0Core = this.core;
+  /** 두 코어의 실행 순서. `Simulator.execute()`와 `step()`이 쓴다. */
+  readonly scheduler = new CoreScheduler(this);
+  /** 디버거(GDB 서버)가 칩을 다루는 접점. 계약은 `docs/design/10-debug.md`. */
+  readonly debug = new DebugControl(this);
 
   readonly pllSys = new RPPLL(this, 'PLL_SYS_BASE');
   readonly pllUsb = new RPPLL(this, 'PLL_USB_BASE');
   readonly clocks = new RPClocks(this, 'CLOCKS_BASE');
+  /** TIMER·watchdog·SysTick(CLKSOURCE=0)에 박자를 주는 박자 생성기. 레지스터는 WATCHDOG `TICK`이다. 계약은 `docs/design/14-tick-generator.md`. */
+  readonly tickGenerator = new TickGenerator(this.clock, this.clocks);
 
-  readonly ppb = new RPPPB(this, 'PPB');
+  /** clk_sys 주파수(Hz). `clocks.frequency('sys')`와 같다. */
+  get clkSys() {
+    return this.clocks.frequency('sys');
+  }
+
+  /** clk_peri 주파수(Hz). `clocks.frequency('peri')`와 같다. */
+  get clkPeri() {
+    return this.clocks.frequency('peri');
+  }
+
+  /** Crystal oscillator frequency. 12 MHz on the Raspberry Pi Pico and most other boards. */
+  get xoscFreq() {
+    return this.xosc.frequency;
+  }
+
+  /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
+  set xoscFreq(value: number) {
+    this.xosc.frequency = value;
+  }
+
+  /**
+   * Ring oscillator frequency. Varies with voltage/temperature on real silicon.
+   * `ROSC.DIV`가 리셋값(div=16)일 때의 주파수다. DIV를 반영한 실효값은 ROSC 소스의 `frequency`다.
+   */
+  get roscFreq() {
+    return this.rosc.baseFrequency;
+  }
+
+  /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
+  set roscFreq(value: number) {
+    this.rosc.baseFrequency = value;
+  }
+
+  /** core0의 PPB(NVIC·SCB·SysTick). core1 것은 `ppbFor(cores[1])`로 얻는다. */
+  readonly ppb = new RPPPB(this, 'PPB', this.cores[0]);
+  private readonly ppb1 = new RPPPB(this, 'PPB1', this.cores[1]);
+  /** FUNCSEL별 GPIO 출력 소스 등록부. sio, pwm, pio가 생성자에서 등록하므로 이들보다 먼저 만든다. */
+  readonly gpioOutputSources = new GpioOutputSources((pin) => this.gpio[pin].checkForUpdates());
   readonly sio = new RPSIO(this);
 
   readonly uart = [
@@ -103,7 +155,16 @@ export class RP2040 {
       tx: DREQChannel.DREQ_UART1_TX,
     }),
   ];
-  readonly i2c = [new RPI2C(this, 'I2C0', IRQ.I2C0), new RPI2C(this, 'I2C1', IRQ.I2C1)];
+  readonly i2c = [
+    new RPI2C(this, 'I2C0', IRQ.I2C0, {
+      rx: DREQChannel.DREQ_I2C0_RX,
+      tx: DREQChannel.DREQ_I2C0_TX,
+    }),
+    new RPI2C(this, 'I2C1', IRQ.I2C1, {
+      rx: DREQChannel.DREQ_I2C1_RX,
+      tx: DREQChannel.DREQ_I2C1_TX,
+    }),
+  ];
   readonly pwm = new RPPWM(this, 'PWM_BASE');
   readonly adc = new RPADC(this, 'ADC');
 
@@ -149,6 +210,11 @@ export class RP2040 {
     new GPIOPin(this, 5, 'SD3'),
   ];
 
+  /** 주변장치가 DMA에 내는 요청(DREQ) 신호의 레벨 저장소. */
+  readonly dreq = new DREQLines(
+    (channel) => this.dma.wakeChannels(channel),
+    (channel) => this.dma.pulseChannels(channel),
+  );
   readonly dma = new RPDMA(this, 'DMA');
   readonly pio = [
     new RPPIO(this, 'PIO0', IRQ.PIO0_IRQ0, 0),
@@ -168,23 +234,43 @@ export class RP2040 {
 
   public logger: Logger = new ConsoleLogger(LogLevel.Debug, true);
 
-  private readonly clockListeners = new Set<ClockListener>();
+  readonly ssi = new RPSSI(this, 'SSI');
+  readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
+  private readonly padsQspi = new RPPADS(this, 'PADS_QSPI_BASE', 'qspi');
+  /** XIP 캐시 컨트롤러 레지스터. 버스가 `ERR_BADWRITE`로 XIP 미러 쓰기의 폴트 여부를 정한다. */
+  readonly xipCtrl = new RPXIPCtrl(this, 'XIP_CTRL_BASE');
+  /** 전압 레귤레이터와 칩 수준 리셋 블록. `chipReset()`으로 리셋 원인을 CHIP_RESET에 남긴다. */
+  readonly vregAndChipReset = new RPVregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
+  /** watchdog 타이머. 만료하거나 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `reset()`이다. */
+  readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE');
+  // reset()이 부르는 주변장치. 공개 필드가 아닌 것만 여기 둔다.
+  private readonly sysCfg = new RP2040SysCfg(this, 'SYSCFG');
+  private readonly resets = new RPReset(this, 'RESETS_BASE');
+  private readonly psm = new RPPSM(this, 'PSM_BASE');
+  private readonly ioBank0 = new RPIO(this, 'IO_BANK0_BASE');
+  private readonly padsBank0 = new RPPADS(this, 'PADS_BANK0_BASE', 'bank0');
+  private readonly xosc = new RPXOSC(this, 'XOSC_BASE');
+  private readonly busCtrl = new RPBUSCTRL(this, 'BUSCTRL_BASE');
+  private readonly timer = new RPTimer(this, 'TIMER_BASE');
+  private readonly rtc = new RP2040RTC(this, 'RTC_BASE');
+  private readonly rosc = new RPROSC(this, 'ROSC_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
-    0x18000: new RPSSI(this, 'SSI'),
+    0x14000: this.xipCtrl,
+    0x18000: this.ssi,
     0x40000: new RP2040SysInfo(this, 'SYSINFO_BASE'),
-    0x40004: new RP2040SysCfg(this, 'SYSCFG'),
+    0x40004: this.sysCfg,
     0x40008: this.clocks,
-    0x4000c: new RPReset(this, 'RESETS_BASE'),
-    0x40010: new RPPSM(this, 'PSM_BASE'),
-    0x40014: new RPIO(this, 'IO_BANK0_BASE'),
-    0x40018: new UnimplementedPeripheral(this, 'IO_QSPI_BASE'),
-    0x4001c: new RPPADS(this, 'PADS_BANK0_BASE', 'bank0'),
-    0x40020: new RPPADS(this, 'PADS_QSPI_BASE', 'qspi'),
-    0x40024: new RPXOSC(this, 'XOSC_BASE'),
+    0x4000c: this.resets,
+    0x40010: this.psm,
+    0x40014: this.ioBank0,
+    0x40018: this.ioQspi,
+    0x4001c: this.padsBank0,
+    0x40020: this.padsQspi,
+    0x40024: this.xosc,
     0x40028: this.pllSys,
     0x4002c: this.pllUsb,
-    0x40030: new RPBUSCTRL(this, 'BUSCTRL_BASE'),
+    0x40030: this.busCtrl,
     0x40034: this.uart[0],
     0x40038: this.uart[1],
     0x4003c: this.spi[0],
@@ -193,11 +279,11 @@ export class RP2040 {
     0x40048: this.i2c[1],
     0x4004c: this.adc,
     0x40050: this.pwm,
-    0x40054: new RPTimer(this, 'TIMER_BASE'),
-    0x40058: new RPWatchdog(this, 'WATCHDOG_BASE'),
-    0x4005c: new RP2040RTC(this, 'RTC_BASE'),
-    0x40060: new UnimplementedPeripheral(this, 'ROSC_BASE'),
-    0x40064: new UnimplementedPeripheral(this, 'VREG_AND_CHIP_RESET_BASE'),
+    0x40054: this.timer,
+    0x40058: this.watchdog,
+    0x4005c: this.rtc,
+    0x40060: this.rosc,
+    0x40064: this.vregAndChipReset,
     0x4006c: new RPTBMAN(this, 'TBMAN_BASE'),
     0x50000: this.dma,
     0x50110: this.usbCtrl,
@@ -205,236 +291,212 @@ export class RP2040 {
     0x50300: this.pio[1],
   };
 
-  // Debugging
+  // 메모리 배열 필드보다 뒤에 만들어야 RPBus가 배열을 받는다
+  private readonly bus = new RPBus(this);
+
+  /**
+   * 내부용. 칩 리셋(`reset()`)과 RESETS 블록 리셋(RESETS.RESET 쓰기)이 함께 쓰는 순서표다. 계약은 `docs/design/08-reset-sequence.md`.
+   * 행 순서가 리셋 순서다. 시계 알람을 쓰는 블록부터 멈춘다. `block`이 없는 행은 칩 리셋에서만 돈다.
+   */
+  readonly resetSequence = new ResetSequence(
+    [
+      { block: ResetBlock.TIMER, reset: () => this.timer.reset() },
+      // TICK은 watchdog 레지스터다. TIMER가 알람을 지운 뒤, watchdog을 리셋하기 전에 박자를 리셋값으로 돌린다
+      { reset: () => this.tickGenerator.reset() },
+      { reset: () => this.watchdog.reset() },
+      { block: ResetBlock.RTC, reset: () => this.rtc.reset() },
+      // DREQ는 주변장치가 내는 신호다. DMA 블록을 리셋해도 레벨은 그대로이고 칩 리셋만 내린다.
+      { reset: () => this.dreq.reset() },
+      { block: ResetBlock.DMA, reset: () => this.dma.reset() },
+      { block: ResetBlock.PIO0, reset: () => this.pio[0].reset() },
+      { block: ResetBlock.PIO1, reset: () => this.pio[1].reset() },
+      { block: ResetBlock.USBCTRL, reset: () => this.usbCtrl.reset() },
+      { block: ResetBlock.ADC, reset: () => this.adc.reset() },
+      { block: ResetBlock.PWM, reset: () => this.pwm.reset() },
+      { block: ResetBlock.UART0, reset: () => this.uart[0].reset() },
+      { block: ResetBlock.UART1, reset: () => this.uart[1].reset() },
+      { block: ResetBlock.SPI0, reset: () => this.spi[0].reset() },
+      { block: ResetBlock.SPI1, reset: () => this.spi[1].reset() },
+      { block: ResetBlock.I2C0, reset: () => this.i2c[0].reset() },
+      { block: ResetBlock.I2C1, reset: () => this.i2c[1].reset() },
+      { reset: () => this.sio.reset() },
+      // 발진기·PLL을 먼저 돌리고 CLOCKS가 주파수를 다시 정해 리스너에 알린다. 칩 dormant도 여기서 풀린다.
+      // PLL 블록만 리셋하면 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 RPClocks가 마지막 값을 유지하고,
+      // 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
+      { reset: () => this.xosc.reset() },
+      { reset: () => this.rosc.reset() },
+      { block: ResetBlock.PLL_SYS, reset: () => this.pllSys.reset() },
+      { block: ResetBlock.PLL_USB, reset: () => this.pllUsb.reset() },
+      { reset: () => this.clocks.reset() },
+      { reset: () => this.resets.reset() },
+      { reset: () => this.psm.reset() },
+      { block: ResetBlock.BUSCTRL, reset: () => this.busCtrl.reset() },
+      { block: ResetBlock.SYSCFG, reset: () => this.sysCfg.reset() },
+      // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
+      { reset: () => this.xipCtrl.reset() },
+      { reset: () => this.ssi.reset() },
+      { block: ResetBlock.IO_QSPI, reset: () => this.ioQspi.reset() },
+      { block: ResetBlock.PADS_QSPI, reset: () => this.padsQspi.reset() },
+      // PADS_BANK0와 IO_BANK0는 짝이다. GPIO pad 레지스터는 PADS_BANK0 블록이다.
+      // - IO_BANK0만 리셋하면 pad는 그대로다.
+      // - PADS_BANK0만 리셋하면 pad 레지스터에 리셋값을 쓴 것처럼 돌아간다.
+      // - 둘을 함께 리셋하면 RPIO.reset()이 pad와 CTRL·인터럽트를 함께 맞춘다.
+      {
+        block: ResetBlock.PADS_BANK0,
+        reset: (mask) => {
+          this.padsBank0.reset();
+          if (!has(mask, ResetBlock.IO_BANK0)) {
+            this.padsBank0.resetGpioPads();
+          }
+        },
+      },
+      {
+        block: ResetBlock.IO_BANK0,
+        reset: (mask) => this.ioBank0.reset(has(mask, ResetBlock.PADS_BANK0)),
+      },
+      {
+        reset: () => {
+          this.currentCore = this.core;
+        },
+      },
+      { reset: () => this.cores[0].reset() },
+      { reset: () => this.cores[1].reset() },
+      // 모델에 바뀌는 상태가 없어 아무것도 하지 않는다
+      { block: ResetBlock.JTAG, reset: () => {} },
+      { block: ResetBlock.SYSINFO, reset: () => {} },
+      { block: ResetBlock.TBMAN, reset: () => {} },
+    ],
+    [
+      // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
+      (mask) => {
+        if (has(mask, ResetBlock.IO_QSPI) || has(mask, ResetBlock.PADS_QSPI)) {
+          this.ssi.updateChipSelect();
+        }
+      },
+      // 리셋한 PLL이 clk_sys의 소스였으면 클록 복구가 멈춤을 판정해야 한다. PLL은 리셋 중에 알리지 않는다.
+      (mask) => {
+        if (has(mask, ResetBlock.PLL_SYS) || has(mask, ResetBlock.PLL_USB)) {
+          this.clocks.pllReset();
+        }
+      },
+      // 블록 리셋으로 주변장치의 핀 출력이 바뀌었을 수 있다. 모든 핀을 다시 평가해 바뀐 핀의 리스너와 입력에 알린다.
+      // IO_BANK0 리셋이 이미 맞춘 핀은 값이 같아 아무 일도 하지 않는다.
+      () => this.gpioOutputSources.outputChanged(ALL_GPIO_PINS),
+    ],
+  );
+
+  /**
+   * 폴트 접근 수. 버스는 미매핑 주소 접근, 32비트 비정렬 접근, XIP 미러 쓰기마다 1씩 올린다.
+   * 코어의 LDRH·LDRSH·STRH는 홀수 주소에서 1 올린다.
+   * 버스는 접근한 쪽(코어, DMA, GDB)을 가리지 않고 센다. 코어는 명령 하나 전후의 값을 비교해
+   * 자기 접근의 폴트만 HardFault로 처리한다.
+   */
+  busFaults = 0;
+
+  // BKPT 명령이 부른다. UDF와 정의되지 않은 명령은 HardFault로 진입하며 이 훅을 부르지 않는다.
   // oxlint-disable-next-line eslint/no-unused-vars
-  public onBreak = (code: number) => {
-    // TODO: raise HardFault exception
-    // console.error('Breakpoint!', code);
-  };
+  public onBreak = (code: number) => {};
 
   constructor(readonly clock: IClock = new SimulationClock()) {
     this.reset();
   }
 
+  // loadBootrom()을 부른 적이 있다. bootrom이 없으면 core1은 0번지의 빈 벡터로 시작하므로 실행하지 않는다.
+  private bootromLoaded = false;
+
   loadBootrom(bootromData: Uint32Array) {
     this.bootrom.set(bootromData);
+    this.bootromLoaded = true;
     this.reset();
   }
 
-  reset() {
-    this.core.reset();
-    this.pwm.reset();
-    this.flash.fill(0xff);
-  }
-
-  readUint32(address: number) {
-    address = address >>> 0; // round to 32-bits, unsigned
-    if (address & 0x3) {
-      this.logger.error(
-        LOG_NAME,
-        `read from address ${address.toString(16)}, which is not 32 bit aligned`,
-      );
-    }
-
-    const { bootrom } = this;
-    if (address < bootrom.length * 4) {
-      return bootrom[address / 4];
-    } else if (address >= FLASH_START_ADDRESS && address < FLASH_END_ADDRESS) {
-      // Flash is mirrored four times:
-      // - 0x10000000 XIP
-      // - 0x11000000 XIP_NOALLOC
-      // - 0x12000000 XIP_NOCACHE
-      // - 0x13000000 XIP_NOCACHE_NOALLOC
-      const offset = address & 0x00ff_ffff;
-      if (offset + 3 < this.flash.length) {
-        return this.flashView.getUint32(offset, true);
-      }
-    } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
-      return this.sramView.getUint32(address - RAM_START_ADDRESS, true);
-    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
-      // 8/16비트 접근과 명령 페치도 readUint32로 내려와 이 경로를 쓴다
-      return this.sramView.getUint32(nonStripedSramOffset(address), true);
-    } else if (
-      address >= DPRAM_START_ADDRESS &&
-      address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
-    ) {
-      return this.usbDPRAMView.getUint32(address - DPRAM_START_ADDRESS, true);
-    } else if (address >>> 12 === 0xe000e) {
-      return this.ppb.readUint32(address & 0xfff);
-    } else if (address >= SIO_START_ADDRESS && address < SIO_START_ADDRESS + 0x10000000) {
-      return this.sio.readUint32(address - SIO_START_ADDRESS);
-    }
-
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      return peripheral.readUint32(address & 0x3fff);
-    }
-
-    this.logger.warn(LOG_NAME, `Read from invalid memory address: ${address.toString(16)}`);
-    return 0xffffffff;
+  /** core1이 실행 대상에서 빠져 있다. bootrom을 싣지 않았거나 PSM `FRCE_OFF.PROC1`이 잡고 있다. */
+  get core1Held() {
+    return !this.bootromLoaded || this.psm.core1Held;
   }
 
   /**
-   * Recomputes `clkSys` and `clkPeri` from the PLL and CLOCKS registers and updates the
-   * peripherals derived from them. Until firmware configures the clock tree, each keeps its default.
+   * bootrom을 건너뛰고 flash 시작 주소(`0x10000000`)의 부트 2단계부터 실행하도록 준비한다.
+   * bootrom이 부트 2단계로 넘어가기 전에 하는 설정 중 아래 세 가지를 대신 한다.
+   * - RESETS `RESET`에서 TIMER·IO_QSPI·PADS_QSPI의 리셋을 푼다. 다른 블록은 리셋 상태(표 203 리셋값)로 둔다.
+   * - IO_QSPI `GPIO_QSPI_SS_CTRL`의 FUNCSEL을 0(`xip_ss_n`)으로 써서 SS를 SSI에 연결한다.
+   * - SSI `SER`에 1을 써서 슬레이브 0을 선택한다.
+   *
+   * 리셋 상태(FUNCSEL 0x1f, `SER` 0)에서는 SS가 high로 남아 flash가 SSI 명령을 받지 못한다.
+   * 근거는 `docs/design/03-ssi-flash.md`의 "bootrom을 건너뛰는 경우"에 있다.
+   *
+   * LR은 0으로 둔다. bootrom은 LR 0으로 부트 2단계에 들어가고, 부트 2단계는 LR이 0이면 flash의 벡터 테이블로
+   * 넘어간다. 0이 아니면 그 주소로 돌아간다(pico-sdk `exit_from_boot2`).
    */
+  bootFromFlash() {
+    // 1→0 쓰기라 블록을 리셋하지 않는다
+    this.resets.writeUint32(
+      RESETS_RESET,
+      this.resets.readUint32(RESETS_RESET) & ~BOOTROM_UNRESET_BLOCKS,
+    );
+    this.ioQspi.writeUint32(IO_QSPI_SS_CTRL, 0);
+    this.ssi.writeUint32(SSI_SER, 1);
+    this.core.LR = 0;
+    this.core.PC = FLASH_START_ADDRESS;
+  }
+
+  /**
+   * 칩을 전원 인가 리셋(POR) 상태로 돌린다. 리셋 종류(RUN·watchdog)별 범위 차이는 모델링하지 않는다.
+   * - 메모리(SRAM, USB DPRAM)와 flash 데이터는 그대로다. flash 칩은 휘발성 상태만 지운다.
+   * - VREG_AND_CHIP_RESET은 바꾸지 않는다. 리셋 원인은 `vregAndChipReset.chipReset()`이 정한다.
+   * - 주변장치가 예약한 시계 알람은 취소한다. 외부 입력(GPIO 외부 구동, ADC 채널 값, 콜백)은 그대로다.
+   */
+  reset() {
+    this.resetSequence.resetChip();
+  }
+
+  /** 내부용. `CoreScheduler.setDebugHalted()`가 부른다. 디버그 모드를 따르는 watchdog·TIMER에 알린다. */
+  debugHaltChanged() {
+    this.watchdog.updateRunning();
+    this.timer.updateDebugPause();
+  }
+
+  /** `core`의 PPB. PPB는 코어마다 하나다. */
+  ppbFor(core: CortexM0Core) {
+    return core.index === 0 ? this.ppb : this.ppb1;
+  }
+
+  readUint32(address: number) {
+    return this.bus.readUint32(address);
+  }
+
+  /** @deprecated `clocks.update()`를 쓴다. */
   updateClocks() {
-    this.updateClkSys();
-    this.updateClkPeri();
+    this.clocks.update();
   }
 
-  private updateClkSys() {
-    const clkSys = this.clocks.sysFreq;
-    // 0 means clk_sys is fed from an unmodelled or unconfigured source: keep the last value
-    if (!clkSys || clkSys === this.clkSys) {
-      return;
-    }
-    const oldClkSys = this.clkSys;
-    this.clkSys = clkSys;
-    this.ppb.systickTimer.frequency = clkSys;
-    for (const channel of this.pwm.channels) {
-      channel.timer.frequency = this.pwm.clockFreq;
-    }
-    for (const listener of this.clockListeners) {
-      listener(clkSys, oldClkSys);
-    }
-  }
-
-  private updateClkPeri() {
-    const clkPeri = this.clocks.periFreq;
-    // 0 means the clock generator is stopped, or the source is one we do not model
-    if (!clkPeri || clkPeri === this.clkPeri) {
-      return;
-    }
-    this.clkPeri = clkPeri;
-    for (const uart of this.uart) {
-      uart.clkPeriChanged();
-    }
-  }
-
-  /** Registers a listener to be notified whenever clk_sys changes. Returns an unsubscribe function. */
+  /** @deprecated `clocks.onChange('sys', listener)`를 쓴다. 해제 함수를 돌려준다. */
   addClockListener(listener: ClockListener) {
-    this.clockListeners.add(listener);
-    return () => this.clockListeners.delete(listener);
+    return this.clocks.onChange('sys', listener);
   }
 
   findPeripheral(address: number) {
-    return this.peripherals[(address >>> 14) << 2];
+    return this.bus.findPeripheral(address);
   }
 
-  /** We assume the address is 16-bit aligned */
   readUint16(address: number) {
-    if (address >= FLASH_START_ADDRESS && address + 1 < FLASH_START_ADDRESS + this.flash.length) {
-      return this.flashView.getUint16(address - FLASH_START_ADDRESS, true);
-    } else if (address >= RAM_START_ADDRESS && address + 1 < RAM_START_ADDRESS + this.sram.length) {
-      return this.sramView.getUint16(address - RAM_START_ADDRESS, true);
-    }
-
-    const value = this.readUint32(address & 0xfffffffc);
-    return address & 0x2 ? (value & 0xffff0000) >>> 16 : value & 0xffff;
+    return this.bus.readUint16(address);
   }
 
   readUint8(address: number) {
-    if (address >= FLASH_START_ADDRESS && address < FLASH_START_ADDRESS + this.flash.length) {
-      return this.flash[address - FLASH_START_ADDRESS];
-    } else if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
-      return this.sram[address - RAM_START_ADDRESS];
-    }
-
-    const value = this.readUint16(address & 0xfffffffe);
-    return (address & 0x1 ? (value & 0xff00) >>> 8 : value & 0xff) >>> 0;
+    return this.bus.readUint8(address);
   }
 
   writeUint32(address: number, value: number) {
-    address = address >>> 0;
-    const { bootrom } = this;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (address & 0x3000) >> 12;
-      const offset = address & 0xfff;
-      peripheral.writeUint32Atomic(offset, value, atomicType);
-    } else if (address < bootrom.length * 4) {
-      // ROM 쓰기는 효과가 없고 버스 폴트도 없다(데이터시트 §2.6.1).
-      // ROM 내용은 loadBootrom()으로만 바꾼다.
-    } else if (
-      address >= FLASH_START_ADDRESS &&
-      address + 3 < FLASH_START_ADDRESS + this.flash.length
-    ) {
-      this.flashView.setUint32(address - FLASH_START_ADDRESS, value, true);
-    } else if (address >= RAM_START_ADDRESS && address + 3 < RAM_START_ADDRESS + this.sram.length) {
-      this.sramView.setUint32(address - RAM_START_ADDRESS, value, true);
-    } else if (address >= SRAM_NONSTRIPED_START_ADDRESS && address < SRAM_NONSTRIPED_END_ADDRESS) {
-      // 8/16비트 쓰기는 readUint32/writeUint32 읽기-수정-쓰기로 이 경로를 쓴다
-      this.sramView.setUint32(nonStripedSramOffset(address), value, true);
-    } else if (
-      address >= DPRAM_START_ADDRESS &&
-      address + 3 < DPRAM_START_ADDRESS + this.usbDPRAM.length
-    ) {
-      const offset = address - DPRAM_START_ADDRESS;
-      this.usbDPRAMView.setUint32(offset, value, true);
-      this.usbCtrl.DPRAMUpdated(offset, value);
-    } else if (address >= SIO_START_ADDRESS && address < SIO_START_ADDRESS + 0x10000000) {
-      this.sio.writeUint32(address - SIO_START_ADDRESS, value);
-    } else if (address >>> 12 === 0xe000e) {
-      this.ppb.writeUint32(address & 0xfff, value);
-    } else {
-      this.logger.warn(LOG_NAME, `Write to undefined address: ${address.toString(16)}`);
-    }
+    this.bus.writeUint32(address, value);
   }
 
   writeUint8(address: number, value: number) {
-    if (address >= RAM_START_ADDRESS && address < RAM_START_ADDRESS + this.sram.length) {
-      this.sram[address - RAM_START_ADDRESS] = value;
-      return;
-    }
-
-    const alignedAddress = (address & 0xfffffffc) >>> 0;
-    const offset = address & 0x3;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (alignedAddress & 0x3000) >> 12;
-      const offset = alignedAddress & 0xfff;
-      peripheral.writeUint32Atomic(
-        offset,
-        (value & 0xff) | ((value & 0xff) << 8) | ((value & 0xff) << 16) | ((value & 0xff) << 24),
-        atomicType,
-      );
-      return;
-    }
-    const originalValue = this.readUint32(alignedAddress);
-    const newValue = new Uint32Array([originalValue]);
-    new DataView(newValue.buffer).setUint8(offset, value);
-    this.writeUint32(alignedAddress, newValue[0]);
+    this.bus.writeUint8(address, value);
   }
 
   writeUint16(address: number, value: number) {
-    // we assume that addess is 16-bit aligned.
-    // Ideally we should generate a fault if not!
-
-    if (address >= RAM_START_ADDRESS && address + 1 < RAM_START_ADDRESS + this.sram.length) {
-      this.sramView.setUint16(address - RAM_START_ADDRESS, value, true);
-      return;
-    }
-
-    const alignedAddress = (address & 0xfffffffc) >>> 0;
-    const offset = address & 0x3;
-    const peripheral = this.findPeripheral(address);
-    if (peripheral) {
-      const atomicType = (alignedAddress & 0x3000) >> 12;
-      const offset = alignedAddress & 0xfff;
-      peripheral.writeUint32Atomic(offset, (value & 0xffff) | ((value & 0xffff) << 16), atomicType);
-      return;
-    }
-    if (offset === 3) {
-      // The halfword spans two words
-      this.writeUint8(address, value & 0xff);
-      this.writeUint8(address + 1, (value >> 8) & 0xff);
-      return;
-    }
-    const originalValue = this.readUint32(alignedAddress);
-    const newValue = new Uint32Array([originalValue]);
-    new DataView(newValue.buffer).setUint16(offset, value, true);
-    this.writeUint32(alignedAddress, newValue[0]);
+    this.bus.writeUint16(address, value);
   }
 
   get gpioValues() {
@@ -448,8 +510,21 @@ export class RP2040 {
     return result;
   }
 
+  /** 주변장치 IRQ 라인. 두 코어의 NVIC에 같은 라인으로 들어간다(§2.3.2). */
   setInterrupt(irq: number, value: boolean) {
-    this.core.setInterrupt(irq, value);
+    this.cores[0].nvic.setLine(irq, value);
+    this.cores[1].nvic.setLine(irq, value);
+  }
+
+  /** IRQ 13(IO_BANK0)은 코어별 신호다. core0은 `PROC0_INTS`, core1은 `PROC1_INTS`를 본다(§2.19.3). */
+  /**
+   * 핀의 INTR 비트 `changed`가 바뀌었다. 두 코어 중 하나라도 켠(INTE) 비트일 때만 IRQ 13 라인을 다시 계산한다.
+   * INTF·IRQOVER는 상태와 무관하므로 볼 필요가 없다. 토글마다 30핀을 훑으면 GPIO가 많은 펌웨어가 느려진다.
+   */
+  gpioIrqStatusChanged(pin: GPIOPin, changed: number) {
+    if (changed & (pin.irqEnableMask | this.ioBank0.proc1EnableOf(pin.index))) {
+      this.updateIOInterrupt();
+    }
   }
 
   updateIOInterrupt() {
@@ -459,10 +534,27 @@ export class RP2040 {
         interruptValue = true;
       }
     }
-    this.setInterrupt(IRQ.IO_BANK0, interruptValue);
+    this.cores[0].nvic.setLine(IRQ.IO_BANK0, interruptValue);
+    this.cores[1].nvic.setLine(IRQ.IO_BANK0, this.ioBank0.proc1Interrupt);
   }
 
-  step() {
-    this.core.executeInstruction();
+  /**
+   * `core`가 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 다른 코어의 차례가 오면 그 코어도 실행한다.
+   * 시계는 진행하지 않는다. GDB 단일 단계 실행이 한 번에 고른 코어의 PC가 한 명령 진행한다고 가정한다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
+   */
+  step(core: CortexM0Core = this.core) {
+    this.scheduler.step(core);
+  }
+
+  /**
+   * `core`만 명령 하나를 실행한다. 다른 코어는 멈춰 있다. 시계는 진행하지 않는다.
+   * GDB가 한 스레드만 단계 실행할 때(`vCont;s:N`) 쓴다. 실행한 코어는 그만큼 다른 코어보다 앞선다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
+   */
+  stepAlone(core: CortexM0Core) {
+    this.scheduler.stepAlone(core);
   }
 }

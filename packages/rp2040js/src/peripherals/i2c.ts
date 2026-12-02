@@ -1,6 +1,9 @@
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
+import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { RegisterTable } from './register-table.js';
 
 const IC_CON = 0x00; // I2C Control Register
 const IC_TAR = 0x04; // I2C Target Address Register
@@ -35,7 +38,7 @@ const IC_TX_ABRT_SOURCE = 0x80; // I2C Transmit Abort Source Register
 const IC_SLV_DATA_NACK_ONLY = 0x84; // Generate Slave Data NACK Register
 const IC_DMA_CR = 0x88; // DMA Control Register
 const IC_DMA_TDLR = 0x8c; // DMA Transmit Data Level Register
-const IC_DMA_RDLR = 0x90; // DMA Transmit Data Level Register
+const IC_DMA_RDLR = 0x90; // DMA Receive Data Level Register
 const IC_SDA_SETUP = 0x94; // I2C SDA Setup Register
 const IC_ACK_GENERAL_CALL = 0x98; // I2C ACK General Call Register
 const IC_ENABLE_STATUS = 0x9c; // I2C Enable Status Register
@@ -46,24 +49,24 @@ const IC_COMP_VERSION = 0xf8; // I2C Component Version Register
 const IC_COMP_TYPE = 0xfc; // I2C Component Type Register
 
 // IC_CON bits:
-const STOP_DET_IF_MASTER_ACTIVE = 1 << 10;
-const RX_FIFO_FULL_HLD_CTRL = 1 << 9;
 const TX_EMPTY_CTRL = 1 << 8;
-const STOP_DET_IFADDRESSED = 1 << 7;
 const IC_SLAVE_DISABLE = 1 << 6;
 const IC_RESTART_EN = 1 << 5;
 const IC_10BITADDR_MASTER = 1 << 4;
-const IC_10BITADDR_SLAVE = 1 << 3;
 const SPEED_SHIFT = 1;
 const SPEED_MASK = 0x3;
 const MASTER_MODE = 1 << 0;
+
+// IC_DMA_CR bits:
+const TDMAE = 1 << 1;
+const RDMAE = 1 << 0;
+const DMA_LEVEL_MASK = 0xf; // IC_DMA_TDLR.DMATDL, IC_DMA_RDLR.DMARDL
 
 // IC_TAR bits:
 const SPECIAL = 1 << 11;
 const GC_OR_START = 1 << 10;
 
 // IC_STATUS bits:
-const SLV_ACTIVITY = 1 << 6;
 const MST_ACTIVITY = 1 << 5;
 const RFF = 1 << 4;
 const RFNE = 1 << 3;
@@ -75,21 +78,15 @@ const ACTIVITY = 1 << 0;
 const TX_CMD_BLOCK = 1 << 2;
 const ABORT = 1 << 1;
 const ENABLE = 1 << 0;
+// IC_ENABLE에서 쓸 수 있는 비트(표 498): TX_CMD_BLOCK[2], ABORT[1], ENABLE[0]
+const IC_ENABLE_WRITE_BITS = 0x7;
 
 // IC_TX_ABRT_SOURCE bits:
 const TX_FLUSH_CNT_MASK = 0x1ff;
 const TX_FLUSH_CNT_SHIFT = 23;
 const ABRT_USER_ABRT = 1 << 16;
-const ABRT_SLVRD_INT = 1 << 15;
-const ABRT_SLV_ARBLOST = 1 << 14;
-const ABRT_SLVFLUSH_TXFIFO = 1 << 13;
 const ARB_LOST = 1 << 12;
-const ABRT_MASTER_DIS = 1 << 11;
-const ABRT_10B_RD_NORSTRT = 1 << 10;
 const ABRT_SBYTE_NORSTRT = 1 << 9;
-const ABRT_HS_NORSTRT = 1 << 8;
-const ABRT_SBYTE_ACKDET = 1 << 7;
-const ABRT_HS_ACKDET = 1 << 6;
 const ABRT_GCALL_READ = 1 << 5;
 const ABRT_GCALL_NOACK = 1 << 4;
 const ABRT_TXDATA_NOACK = 1 << 3;
@@ -135,12 +132,50 @@ const R_TX_OVER = 1 << 3;
 const R_RX_FULL = 1 << 2;
 const R_RX_OVER = 1 << 1;
 const R_RX_UNDER = 1 << 0;
+// IC_ENABLE=0이 지우는 상태 비트(표 484). 비활성 중 남은 전송 활동은 모델링하지 않아 바로 지운다.
+const DISABLE_CLEARED_INTERRUPTS = R_TX_OVER | R_RX_OVER | R_RX_UNDER | R_ACTIVITY | R_GEN_CALL;
+
+// IC_CON에서 쓸 수 있는 비트(표 474). bit 10은 RO, bit 31:11은 Reserved다.
+const IC_CON_WRITE_MASK = 0x3ff;
+
+// IC_ENABLE[0]=0일 때만 쓸 수 있는 설정 레지스터(표 474·475·476·478~481·502·504·508·511).
+// IC_TAR는 표 475 설명과 §4.3.6.3 Note를 따른다. 켜진 동안 쓰기를 무시하는 것은 가정이다.
+// IC_SLV_DATA_NACK_ONLY는 slave 비활성 조건(IC_STATUS[6]=0)도 있다. slave 활동을 모델링하지 않아 IC_ENABLE[0]만 본다.
+const DISABLED_ONLY_REGISTERS = new Set([
+  IC_CON,
+  IC_TAR,
+  IC_SAR,
+  IC_SS_SCL_HCNT,
+  IC_SS_SCL_LCNT,
+  IC_FS_SCL_HCNT,
+  IC_FS_SCL_LCNT,
+  IC_SDA_HOLD,
+  IC_SLV_DATA_NACK_ONLY,
+  IC_SDA_SETUP,
+  IC_FS_SPKLEN,
+]);
+// 쓰기 비트와 리셋값(표 475·502·504·508)
+const IC_TAR_MASK = 0xfff;
+const IC_TAR_ADDRESS_MASK = 0x3ff;
+const IC_SDA_HOLD_MASK = 0xffffff;
+const IC_SDA_HOLD_RESET = 0x0001;
+const IC_SDA_SETUP_MASK = 0xff;
+const IC_SDA_SETUP_RESET = 0x64;
+const IC_SLV_DATA_NACK_ONLY_MASK = 0x1;
+// 하드웨어가 보정하는 최솟값(표 478~481, 511)
+const SCL_HCNT_MIN = 6;
+const SCL_LCNT_MIN = 8;
+const FS_SPKLEN_MIN = 1;
 
 // FIFO entry bits
 const FIRST_DATA_BYTE = 1 << 10;
 const RESTART = 1 << 10;
 const STOP = 1 << 9;
 const CMD = 1 << 8; // 0 for write, 1 for read
+
+// IC_INTR_MASK 리셋값(0x8ff)과 쓰기 비트 bit 12:0(데이터시트 표 483)
+const INTR_MASK_RESET = 0x8ff;
+const INTR_MASK_BITS = 0x1fff;
 
 export class RPI2C extends BasePeripheral implements Peripheral {
   private state = I2CState.Idle;
@@ -159,8 +194,17 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   onStop: () => void = () => this.completeStop();
 
   enable = 0;
+  // IC_ACK_GENERAL_CALL(표 497)은 slave 일반 호출 응답 설정이다. slave 모드를 모델링하지 않아 저장만 한다.
+  // IC_CLR_RESTART_DET(표 511)는 읽으면 RESTART_DET를 지우는 RO다. 쓰기는 무시한다.
+  private readonly registers = new RegisterTable([
+    { offset: IC_ACK_GENERAL_CALL, reset: 1, writeMask: 1 },
+    { offset: IC_CLR_RESTART_DET, access: 'ro', get: () => this.clearInterrupts(R_RESTART_DET) },
+  ]);
   rxThreshold = 0;
   txThreshold = 0;
+  dmaControl = 0;
+  dmaTxLevel = 0;
+  dmaRxLevel = 0;
   control = IC_SLAVE_DISABLE | IC_RESTART_EN | (I2CSpeed.FastMode << SPEED_SHIFT) | MASTER_MODE;
   ssClockHighPeriod = 0x0028;
   ssClockLowPeriod = 0x002f;
@@ -169,12 +213,35 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   targetAddress = 0x55;
   slaveAddress = 0x55;
   abortSource = 0;
-  intRaw = 0;
-  intEnable = 0;
+  /**
+   * IC_RAW_INTR_STAT·IC_INTR_MASK·IC_INTR_STAT. 사건 비트는 래치하고 TX_EMPTY·RX_FULL은 FIFO 수준으로 계산한다.
+   * 지우기는 `IC_CLR_*` 읽기이고 이 클래스가 처리한다.
+   */
+  readonly interrupts: InterruptRegisters;
   private spikelen = 0x07;
+  private sdaHold = IC_SDA_HOLD_RESET;
+  private sdaSetup = IC_SDA_SETUP_RESET;
+  private slaveDataNackOnly = 0;
 
-  get intStatus() {
-    return this.intRaw & this.intEnable;
+  /**
+   * 표 484의 레벨 비트. 사건 비트와 달리 래치하지 않고 읽을 때마다 FIFO 수준으로 계산한다.
+   * - TX_EMPTY: I2C가 켜져 있고 TX FIFO 수준이 IC_TX_TL 이하이다.
+   *   IC_CON.TX_EMPTY_CTRL이 켜져 있으면 마지막으로 꺼낸 명령의 전송(busy)도 끝나야 한다.
+   * - RX_FULL: I2C가 켜져 있고 RX FIFO 수준이 IC_RX_TL보다 크다.
+   * - 한계: 꺼진 동안의 상태 머신 활동은 보지 않는다. 꺼지면 TX_EMPTY는 바로 0이다.
+   */
+  private get levelInterrupts() {
+    let status = 0;
+    if (this.enable & ENABLE) {
+      const shiftDone = !(this.control & TX_EMPTY_CTRL) || !this.busy;
+      if (this.txFIFO.itemCount <= this.txThreshold && shiftDone) {
+        status |= R_TX_EMPTY;
+      }
+      if (this.rxFIFO.itemCount > this.rxThreshold) {
+        status |= R_RX_FULL;
+      }
+    }
+    return status;
   }
 
   get speed() {
@@ -197,18 +264,94 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     rp2040: RP2040,
     name: string,
     readonly irq: number,
+    private readonly dreq: { tx: DREQChannel; rx: DREQChannel },
   ) {
     super(rp2040, name);
+    this.interrupts = new InterruptRegisters(
+      (line, level) => this.rp2040.setInterrupt(line, level),
+      {
+        bits: INTR_MASK_BITS,
+        intr: IC_RAW_INTR_STAT,
+        groups: [{ irq, enable: IC_INTR_MASK, status: IC_INTR_STAT }],
+        clear: [],
+        computed: () => this.levelInterrupts,
+      },
+    );
+  }
+
+  /** 레지스터·FIFO·인터럽트와 버스 상태를 리셋값으로 돌린다. 진행 중이던 전송은 버린다. */
+  reset() {
+    this.state = I2CState.Idle;
+    this.busy = false;
+    this.stop = false;
+    this.pendingRestart = false;
+    this.firstByte = false;
+    this.rxFIFO.reset();
+    this.txFIFO.reset();
+    this.enable = 0;
+    this.registers.reset();
+    this.rxThreshold = 0;
+    this.txThreshold = 0;
+    this.dmaControl = 0;
+    this.dmaTxLevel = 0;
+    this.dmaRxLevel = 0;
+    this.control =
+      IC_SLAVE_DISABLE | IC_RESTART_EN | (I2CSpeed.FastMode << SPEED_SHIFT) | MASTER_MODE;
+    this.ssClockHighPeriod = 0x0028;
+    this.ssClockLowPeriod = 0x002f;
+    this.fsClockHighPeriod = 0x0006;
+    this.fsClockLowPeriod = 0x000d;
+    this.targetAddress = 0x55;
+    this.slaveAddress = 0x55;
+    this.abortSource = 0;
+    this.spikelen = 0x07;
+    this.sdaHold = IC_SDA_HOLD_RESET;
+    this.sdaSetup = IC_SDA_SETUP_RESET;
+    this.slaveDataNackOnly = 0;
+    this.updateDMA();
+    this.interrupts.reset();
+    this.interrupts.write(IC_INTR_MASK, INTR_MASK_RESET, 0);
+  }
+
+  /** 마스터가 START부터 STOP까지 버스를 쓰는 중이다. IC_STATUS.ACTIVITY와 같은 조건이다. */
+  private get busActive() {
+    return this.state !== I2CState.Idle;
+  }
+
+  /**
+   * ACTIVITY를 지운다(표 494). 버스가 아직 활동 중이면 지우지 않는다.
+   * @returns 읽기 전 ACTIVITY 상태(0 또는 1)
+   */
+  private clearActivity() {
+    const value = this.interrupts.raw & R_ACTIVITY ? 1 : 0;
+    if (!this.busActive) {
+      this.clearInterrupts(R_ACTIVITY);
+    }
+    return value;
+  }
+
+  /**
+   * 데이터시트 §4.3.17 IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR의 DMA 요청 조건이다.
+   * - TX: TDMAE가 켜져 있고 TX FIFO 수준이 DMATDL 이하이다.
+   * - RX: RDMAE가 켜져 있고 RX FIFO 수준이 DMARDL+1 이상이다.
+   * IC_ENABLE은 보지 않는다. FIFO 수준이 바뀌는 곳은 모두 checkInterrupts()를 부른다.
+   */
+  private updateDMA() {
+    const { dreq } = this.rp2040;
+    dreq.set(this.dreq.tx, !!(this.dmaControl & TDMAE) && this.txFIFO.itemCount <= this.dmaTxLevel);
+    dreq.set(this.dreq.rx, !!(this.dmaControl & RDMAE) && this.rxFIFO.itemCount > this.dmaRxLevel);
   }
 
   checkInterrupts() {
-    this.rp2040.setInterrupt(this.irq, !!this.intStatus);
+    this.updateDMA();
+    this.interrupts.refresh();
   }
 
   protected clearInterrupts(mask: number) {
-    if (this.intRaw & mask) {
-      this.intRaw &= ~mask;
-      this.checkInterrupts();
+    // 지울 비트가 없으면 라인을 다시 보내지 않는다. 같은 레벨의 high를 다시 보내면 NVIC가 pending을 새로 세운다.
+    if (this.interrupts.raw & mask) {
+      this.updateDMA();
+      this.interrupts.clear(mask);
       return 1;
     } else {
       return 0;
@@ -216,17 +359,29 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   }
 
   protected setInterrupts(mask: number) {
-    if (!(this.intRaw & mask)) {
-      this.intRaw |= mask;
-      this.checkInterrupts();
+    if (!(this.interrupts.raw & mask)) {
+      this.updateDMA();
+      this.interrupts.set(mask);
     }
   }
 
   protected abort(reason: number) {
-    this.abortSource &= ~TX_FLUSH_CNT_MASK;
-    this.abortSource |= reason | (this.txFIFO.itemCount << TX_FLUSH_CNT_SHIFT);
+    const flushed = this.txFIFO.itemCount;
+    // TX_FLUSH_CNT는 bit 31:23이다. 원인 비트(bit 16:0)는 남긴다.
+    // TX_ABRT가 서 있는 동안 다시 abort가 나도 비운 항목이 없으면 앞의 수를 덮지 않는다.
+    // TX_ABRT 중에는 IC_DATA_CMD 쓰기를 막아 TX FIFO가 비어 있으므로 flushed는 0이다. 방어용으로 남긴다.
+    if (flushed || !(this.interrupts.raw & R_TX_ABRT)) {
+      this.abortSource &= ~(TX_FLUSH_CNT_MASK << TX_FLUSH_CNT_SHIFT);
+      this.abortSource |= flushed << TX_FLUSH_CNT_SHIFT;
+    }
+    this.abortSource |= reason;
+    // 표 484 TX_ABRT Note: TX·RX FIFO를 비운다. IC_CLR_TX_ABRT를 읽기 전까지 TX FIFO는
+    // IC_DATA_CMD 쓰기를 막아 비운 상태를 유지한다. RX FIFO는 새 읽기 명령이 없어 비어 있다.
     this.txFIFO.reset();
+    this.rxFIFO.reset();
     this.setInterrupts(R_TX_ABRT);
+    // FIFO를 비웠다. setInterrupts는 TX_ABRT가 이미 서 있으면 다시 계산하지 않는다.
+    this.checkInterrupts();
   }
 
   protected nextCommand() {
@@ -236,11 +391,23 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       return;
     }
     this.busy = true;
+    this.checkInterrupts();
+    if (this.generalCall && this.state !== I2CState.Idle && this.txFIFO.peek() & CMD) {
+      // 표 503 ABRT_GCALL_READ: General Call을 보낸 뒤 이어지는 바이트를 읽기로 프로그램하면 abort하고 STOP을 낸다.
+      // RESTART가 붙어도 General Call 주소를 다시 보내지 않고 여기서 멈춘다(가정).
+      // 읽기 명령은 버스에서 실행하지 않았으므로 꺼내지 않고 비운다. 주소 NACK처럼 TX_FLUSH_CNT에 센다(해석).
+      this.abort(ABRT_GCALL_READ);
+      this.state = I2CState.Stop;
+      this.onStop();
+      return;
+    }
     const restart = !!(this.txFIFO.peek() & RESTART) && !this.pendingRestart && !this.stop;
     if (this.state === I2CState.Idle || restart) {
       this.pendingRestart = restart;
       this.stop = false;
       this.state = I2CState.Start;
+      // 표 484: ACTIVITY는 버스 활동을 잡아 지울 때까지 유지한다
+      this.setInterrupts(R_ACTIVITY);
       this.onStart(restart);
       return;
     }
@@ -253,9 +420,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     } else {
       this.onWriteByte(cmd & 0xff);
     }
-    if (this.txFIFO.itemCount <= this.txThreshold) {
-      this.setInterrupts(R_TX_EMPTY);
-    }
+    // TX FIFO 수준이 바뀌었다. TX_EMPTY는 levelInterrupts가 계산한다.
+    this.checkInterrupts();
   }
 
   protected pushRX(value: number) {
@@ -264,9 +430,16 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       return;
     }
     this.rxFIFO.push(value);
-    if (this.rxFIFO.itemCount > this.rxThreshold) {
-      this.setInterrupts(R_RX_FULL);
-    }
+    // RX_FULL은 levelInterrupts가 FIFO 수준으로 계산한다
+    this.checkInterrupts();
+  }
+
+  /**
+   * IC_TAR가 General Call 모드다(표 475: SPECIAL=1, GC_OR_START=0).
+   * SPECIAL을 지울 때까지 이 모드에 남고, 쓰기만 할 수 있다.
+   */
+  private get generalCall() {
+    return (this.targetAddress & (SPECIAL | GC_OR_START)) === SPECIAL;
   }
 
   completeStart() {
@@ -274,17 +447,25 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       this.onStop();
       return;
     }
-    const mode = this.txFIFO.peek() & CMD ? I2CMode.Read : I2CMode.Write;
     this.state = I2CState.Connect;
     this.setInterrupts(R_START_DET);
-    const addressMask = this.masterBits === 10 ? 0x3ff : 0xff;
+    if (this.generalCall) {
+      // 표 475: General Call은 bit 9:0을 무시하고 General Call 주소(0x00, 쓰기)를 보낸다
+      this.onConnect(0x00, I2CMode.Write);
+      return;
+    }
+    // START BYTE(SPECIAL=1, GC_OR_START=1)는 START BYTE와 반복 START를 모델링하지 않는다.
+    // §4.3.6.4와 표 484 RESTART_DET Note: START BYTE 뒤 RESTART에 이어 주소 필드가 온다. 그래서 IC_TAR 주소 연결로 근사한다.
+    const mode = this.txFIFO.peek() & CMD ? I2CMode.Read : I2CMode.Write;
+    const addressMask = this.masterBits === 10 ? IC_TAR_ADDRESS_MASK : 0x7f;
     this.onConnect(this.targetAddress & addressMask, mode);
   }
 
   completeConnect(ack: boolean, nackByte = 0) {
     if (!ack || this.stop) {
       if (!ack) {
-        if (!this.targetAddress) {
+        // 표 503 ABRT_GCALL_NOACK: General Call 모드(SPECIAL=1)에서 보낸 General Call에만 해당한다
+        if (this.generalCall) {
           this.abort(ABRT_GCALL_NOACK);
         } else if (this.control & IC_10BITADDR_MASTER) {
           this.abort(nackByte === 0 ? ABRT_10ADDR1_NOACK : ABRT_10ADDR2_NOACK);
@@ -299,6 +480,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
 
     this.state = I2CState.Connected;
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.firstByte = true;
     this.nextCommand();
   }
@@ -314,6 +497,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
 
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.nextCommand();
   }
 
@@ -326,6 +511,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
     this.firstByte = false;
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.nextCommand();
   }
 
@@ -333,8 +520,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.state = I2CState.Idle;
     this.setInterrupts(R_STOP_DET);
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.pendingRestart = false;
     if (this.enable & ABORT) {
+      // 표 498 ABORT: STOP 뒤에 TX FIFO를 비우고 TX_ABRT를 세운 다음 ABORT를 0으로 돌린다
+      this.abort(ABRT_USER_ABRT);
       this.enable &= ~ABORT;
     } else {
       this.nextCommand();
@@ -344,10 +535,22 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   arbitrationLost() {
     this.state = I2CState.Idle;
     this.busy = false;
+    if (this.enable & ABORT) {
+      // 버스를 잃어 abort할 전송이 없다. ABORT를 끝내고 원인을 함께 남긴다(가정).
+      this.enable &= ~ABORT;
+      this.stop = false;
+      this.abortSource |= ABRT_USER_ABRT;
+    }
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.abort(ARB_LOST);
   }
 
   readUint32(offset: number) {
+    const tableValue = this.registers.read(offset);
+    if (tableValue !== undefined) {
+      return tableValue;
+    }
     switch (offset) {
       case IC_CON:
         return this.control;
@@ -360,8 +563,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
           this.setInterrupts(R_RX_UNDER);
           return 0;
         }
-        this.clearInterrupts(R_RX_FULL);
-        return this.rxFIFO.pull();
+        {
+          const value = this.rxFIFO.pull();
+          // RX_FULL은 levelInterrupts가 FIFO 수준으로 계산한다
+          this.checkInterrupts();
+          return value;
+        }
       case IC_SS_SCL_HCNT:
         return this.ssClockHighPeriod;
       case IC_SS_SCL_LCNT:
@@ -370,29 +577,27 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.fsClockHighPeriod;
       case IC_FS_SCL_LCNT:
         return this.fsClockLowPeriod;
-      case IC_INTR_STAT:
-        return this.intStatus;
-      case IC_INTR_MASK:
-        return this.intEnable;
-      case IC_RAW_INTR_STAT:
-        return this.intRaw;
       case IC_RX_TL:
         return this.rxThreshold;
       case IC_TX_TL:
         return this.txThreshold;
       case IC_CLR_INTR:
         this.abortSource &= ABRT_SBYTE_NORSTRT; // Clear IC_TX_ABRT_SOURCE, expect for bit 9
-        return this.clearInterrupts(
-          R_RX_UNDER |
-            R_RX_OVER |
-            R_TX_OVER |
-            R_RD_REQ |
-            R_TX_ABRT |
-            R_RX_DONE |
-            R_ACTIVITY |
-            R_STOP_DET |
-            R_START_DET |
-            R_GEN_CALL,
+        // ACTIVITY는 IC_CLR_ACTIVITY와 같이 버스가 유휴일 때만 지운다(가정).
+        // 활동 중에 지워도 하드웨어는 진행 중인 활동으로 바로 다시 세운다고 본다.
+        return (
+          this.clearActivity() |
+          this.clearInterrupts(
+            R_RX_UNDER |
+              R_RX_OVER |
+              R_TX_OVER |
+              R_RD_REQ |
+              R_TX_ABRT |
+              R_RX_DONE |
+              R_STOP_DET |
+              R_START_DET |
+              R_GEN_CALL,
+          )
         );
       case IC_CLR_RX_UNDER:
         return this.clearInterrupts(R_RX_UNDER);
@@ -408,7 +613,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       case IC_CLR_RX_DONE:
         return this.clearInterrupts(R_RX_DONE);
       case IC_CLR_ACTIVITY:
-        return this.clearInterrupts(R_ACTIVITY);
+        return this.clearActivity();
       case IC_CLR_STOP_DET:
         return this.clearInterrupts(R_STOP_DET);
       case IC_CLR_START_DET:
@@ -419,7 +624,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.enable;
       case IC_STATUS:
         return (
-          (this.state !== I2CState.Idle ? MST_ACTIVITY | ACTIVITY : 0) |
+          (this.busActive ? MST_ACTIVITY | ACTIVITY : 0) |
           (this.rxFIFO.full ? RFF : 0) |
           (!this.rxFIFO.empty ? RFNE : 0) |
           (this.txFIFO.empty ? TFE : 0) |
@@ -429,13 +634,21 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.txFIFO.itemCount;
       case IC_RXFLR:
         return this.rxFIFO.itemCount;
+      case IC_DMA_CR:
+        return this.dmaControl;
+      case IC_DMA_TDLR:
+        return this.dmaTxLevel;
+      case IC_DMA_RDLR:
+        return this.dmaRxLevel;
       case IC_SDA_HOLD:
-        return 0x01;
-      case IC_TX_ABRT_SOURCE: {
-        const value = this.abortSource;
-        this.abortSource &= ABRT_SBYTE_NORSTRT; // Clear IC_TX_ABRT_SOURCE, expect for bit 9
-        return value;
-      }
+        return this.sdaHold;
+      case IC_SDA_SETUP:
+        return this.sdaSetup;
+      case IC_SLV_DATA_NACK_ONLY:
+        return this.slaveDataNackOnly;
+      case IC_TX_ABRT_SOURCE:
+        // 표 503: IC_CLR_TX_ABRT·IC_CLR_INTR 읽기만 지운다. 직접 읽기는 값을 바꾸지 않는다.
+        return this.abortSource;
       case IC_ENABLE_STATUS:
         // I2C status - read only. bit 0 reflects IC_ENABLE, bit 1,2 relate to i2c slave mode.
         return this.enable & 0x1;
@@ -455,16 +668,30 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    // 켜져 있을 때 쓰기는 효과가 없다(IC_TAR는 가정)
+    if (DISABLED_ONLY_REGISTERS.has(offset) && this.enable & ENABLE) {
+      return;
+    }
+    if (this.registers.write(offset, value)) {
+      return;
+    }
     switch (offset) {
       case IC_CON:
-        if (((value >> SPEED_SHIFT) & SPEED_MASK) === I2CSpeed.Invalid) {
-          value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.HighSpeedMode << SPEED_SHIFT);
+        value &= IC_CON_WRITE_MASK;
+        {
+          // 표 474·513: 1~IC_MAX_SPEED_MODE(FAST) 밖의 값은 FAST가 된다
+          const speed = (value >> SPEED_SHIFT) & SPEED_MASK;
+          if (speed === I2CSpeed.Invalid || speed > I2CSpeed.FastMode) {
+            value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.FastMode << SPEED_SHIFT);
+          }
         }
         this.control = value;
+        // TX_EMPTY_CTRL이 바뀌면 TX_EMPTY가 바뀔 수 있다
+        this.checkInterrupts();
         return;
 
       case IC_TAR:
-        this.targetAddress = value & 0x3ff;
+        this.targetAddress = value & IC_TAR_MASK;
         return;
 
       case IC_SAR:
@@ -472,37 +699,52 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_DATA_CMD:
+        if (!(this.enable & ENABLE)) {
+          // §4.3.10.2.1: 꺼진 동안 버퍼를 비운 채 유지한다. 이때 쓴 데이터와 명령은 잃는다.
+          // 표 484: 꺼지면 TX FIFO는 리셋 상태로 묶여 가득 차지 않는다. 그래서 TX_OVER도 서지 않는다.
+          return;
+        }
+        if (this.interrupts.raw & R_TX_ABRT) {
+          // 표 484: TX_ABRT를 지우기 전에는 TX FIFO가 flushed 상태라 쓰기를 받지 않는다.
+          // IC_CLR_INTR도 TX_ABRT를 지우므로 같이 푼다(표 487, 가정).
+          return;
+        }
         if (this.txFIFO.full) {
           this.setInterrupts(R_TX_OVER);
         } else {
           this.txFIFO.push(value);
-          this.clearInterrupts(R_TX_EMPTY);
+          this.checkInterrupts();
           this.nextCommand();
         }
         return;
 
       case IC_SS_SCL_HCNT:
-        this.ssClockHighPeriod = value & 0xffff;
+        this.ssClockHighPeriod = Math.max(value & 0xffff, SCL_HCNT_MIN);
         return;
 
       case IC_SS_SCL_LCNT:
-        this.ssClockLowPeriod = value & 0xffff;
+        this.ssClockLowPeriod = Math.max(value & 0xffff, SCL_LCNT_MIN);
         return;
 
       case IC_FS_SCL_HCNT:
-        this.fsClockHighPeriod = value & 0xffff;
+        this.fsClockHighPeriod = Math.max(value & 0xffff, SCL_HCNT_MIN);
         return;
 
       case IC_FS_SCL_LCNT:
-        this.fsClockLowPeriod = value & 0xffff;
+        this.fsClockLowPeriod = Math.max(value & 0xffff, SCL_LCNT_MIN);
         return;
 
+      // 표 502·504·508: 값만 저장한다. hold·setup 타이밍과 slave NACK는 모델링하지 않는다.
       case IC_SDA_HOLD:
-        if (!(value & ENABLE)) {
-          if (value != 0x1) {
-            this.warn('Unimplemented write to IC_SDA_HOLD');
-          }
-        }
+        this.sdaHold = value & IC_SDA_HOLD_MASK;
+        return;
+
+      case IC_SDA_SETUP:
+        this.sdaSetup = value & IC_SDA_SETUP_MASK;
+        return;
+
+      case IC_SLV_DATA_NACK_ONLY:
+        this.slaveDataNackOnly = value & IC_SLV_DATA_NACK_ONLY_MASK;
         return;
 
       case IC_RX_TL:
@@ -510,6 +752,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (this.rxThreshold > this.rxFIFO.size) {
           this.rxThreshold = this.rxFIFO.size;
         }
+        this.checkInterrupts();
         return;
 
       case IC_TX_TL:
@@ -517,31 +760,66 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (this.txThreshold > this.txFIFO.size) {
           this.txThreshold = this.txFIFO.size;
         }
+        this.checkInterrupts();
         return;
 
-      case IC_ENABLE:
+      case IC_DMA_CR:
+        this.dmaControl = value & (TDMAE | RDMAE);
+        this.checkInterrupts();
+        return;
+
+      case IC_DMA_TDLR:
+        this.dmaTxLevel = value & DMA_LEVEL_MASK;
+        this.checkInterrupts();
+        return;
+
+      case IC_DMA_RDLR:
+        this.dmaRxLevel = value & DMA_LEVEL_MASK;
+        this.checkInterrupts();
+        return;
+
+      case IC_ENABLE: {
         // ABORT bit can only be set by software, not cleared.
-        value |= this.enable & ABORT;
-        if (value & ABORT) {
-          if (this.state === I2CState.Idle) {
-            value &= ~ABORT;
-          } else {
-            this.abort(ABRT_USER_ABRT);
-            this.stop = true;
-          }
-        }
+        // 표 498: ENABLE이 이미 1일 때만 ABORT를 받는다.
+        // 진행 중인 전송이 없으면(Idle) STOP 없이 바로 abort를 끝낸다(가정).
+        value &= IC_ENABLE_WRITE_BITS;
+        const aborting = this.enable & ABORT;
+        const abortRequested = !aborting && !!(value & ABORT) && !!(this.enable & ENABLE);
+        const startAbort = abortRequested && this.state !== I2CState.Idle;
+        // 같은 쓰기로 ENABLE을 끄면 Idle ABORT는 무시한다(가정)
+        const idleAbort = abortRequested && this.state === I2CState.Idle && !!(value & ENABLE);
+        value = (value & ~ABORT) | aborting | (startAbort ? ABORT : 0);
+        // 지우기가 켜진 enable로 TX_EMPTY를 계산해 라인을 잠시 올리지 않도록 먼저 반영한다.
+        this.enable = value;
         if (!(value & ENABLE)) {
           this.txFIFO.reset();
           this.rxFIFO.reset();
+          // 표 484: 꺼지면 FIFO가 비워지고 상태 비트가 지워진다
+          this.interrupts.clear(DISABLE_CLEARED_INTERRUPTS);
+          // 표 503: TX_FLUSH_CNT는 비활성화 때 0이 된다
+          this.abortSource &= ~(TX_FLUSH_CNT_MASK << TX_FLUSH_CNT_SHIFT);
         }
-        this.enable = value;
+        if (idleAbort) {
+          // §4.3.10.4.1 4단계의 M_TX_ABRT 대기가 끝나도록 TX_ABRT를 세운다
+          this.abort(ABRT_USER_ABRT);
+        }
+        if (startAbort) {
+          // 현재 전송을 마치면 STOP을 낸다. 전송 중인 바이트가 없으면(버스만 잡은 상태) 바로 STOP을 낸다.
+          this.stop = true;
+          if (!this.busy) {
+            this.busy = true;
+            this.state = I2CState.Stop;
+            this.onStop();
+          }
+        }
+        // TX_EMPTY·RX_FULL은 enable과 FIFO 수준을 따른다
+        this.checkInterrupts();
         this.nextCommand(); // TX_CMD_BLOCK may have changed
         return;
+      }
 
       case IC_FS_SPKLEN:
-        if (!(value & ENABLE) && value > 0) {
-          this.spikelen = value;
-        }
+        this.spikelen = Math.max(value & 0xff, FS_SPKLEN_MIN);
         return;
 
       default:
