@@ -308,6 +308,27 @@ export class GPIOPin {
     this.irqStatus = level ? IRQ_LEVEL_HIGH : IRQ_LEVEL_LOW;
   }
 
+  /**
+   * IO_BANK0 CTRL·인터럽트 설정과 pad를 리셋값으로 돌린다.
+   * - 외부 구동(setInputValue)은 그대로다.
+   * - 에지 인터럽트는 남기지 않고 레벨 인터럽트만 현재 입력으로 맞춘다.
+   * - 값이 바뀌면 리스너를 한 번 부른다. 함께 리셋되는 다른 주변장치에는 알리지 않는다.
+   */
+  reset(padValue: number) {
+    this.ctrl = 0x1f;
+    this.padValue = padValue;
+    this.irqEnableMask = 0;
+    this.irqForceMask = 0;
+    this.settlePad();
+    const { lastValue, value } = this;
+    if (value !== lastValue) {
+      this.lastValue = value;
+      for (const listener of this.listeners) {
+        listener(value, lastValue);
+      }
+    }
+  }
+
   updateIRQValue(value: number) {
     if (value & IRQ_EDGE_LOW && this.irqStatus & IRQ_EDGE_LOW) {
       this.irqStatus &= ~IRQ_EDGE_LOW;

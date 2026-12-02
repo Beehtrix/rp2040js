@@ -201,6 +201,33 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     super(rp2040, name);
   }
 
+  /** 레지스터·FIFO·인터럽트와 버스 상태를 리셋값으로 돌린다. 진행 중이던 전송은 버린다. */
+  reset() {
+    this.state = I2CState.Idle;
+    this.busy = false;
+    this.stop = false;
+    this.pendingRestart = false;
+    this.firstByte = false;
+    this.rxFIFO.reset();
+    this.txFIFO.reset();
+    this.enable = 0;
+    this.rxThreshold = 0;
+    this.txThreshold = 0;
+    this.control =
+      IC_SLAVE_DISABLE | IC_RESTART_EN | (I2CSpeed.FastMode << SPEED_SHIFT) | MASTER_MODE;
+    this.ssClockHighPeriod = 0x0028;
+    this.ssClockLowPeriod = 0x002f;
+    this.fsClockHighPeriod = 0x0006;
+    this.fsClockLowPeriod = 0x000d;
+    this.targetAddress = 0x55;
+    this.slaveAddress = 0x55;
+    this.abortSource = 0;
+    this.intRaw = 0;
+    this.intEnable = 0;
+    this.spikelen = 0x07;
+    this.checkInterrupts();
+  }
+
   checkInterrupts() {
     this.rp2040.setInterrupt(this.irq, !!this.intStatus);
   }

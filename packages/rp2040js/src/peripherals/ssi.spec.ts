@@ -370,6 +370,14 @@ describe('IO_QSPI', () => {
 });
 
 describe('RP2040.bootFromFlash', () => {
+  it('reset() 뒤에도 LR을 0으로 두어 부트 2단계가 flash 벡터 테이블로 넘어가게 한다', () => {
+    const rp2040 = new RP2040();
+    rp2040.core.LR = 0x1000fbdf; // 이전 실행이 남긴 값
+    rp2040.reset();
+    rp2040.bootFromFlash();
+    expect(rp2040.core.LR).toBe(0);
+  });
+
   it('SS를 SSI에 연결하고 SER를 켜서 부트 2단계의 SER 구동 명령이 flash에 닿는다', () => {
     const rp2040 = new RP2040();
     rp2040.bootFromFlash();

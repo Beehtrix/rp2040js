@@ -159,7 +159,42 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     // - sys·peri 125 MHz, adc 48 MHz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 설정하는 값이다
     //   (clk_sys·clk_peri는 PLL_SYS 125 MHz, clk_adc는 PLL_USB 48 MHz). 레지스터를 쓰지 않고
     //   코드를 바로 실행하는 테스트가 SDK 설정 뒤와 같은 속도로 돌게 한다.
-    this.hz = { ref: rp2040.roscFreq, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+    this.hz = this.initialFrequencies();
+  }
+
+  // 펌웨어가 클록 레지스터를 쓰기 전 주파수. 생성자 주석을 따른다.
+  private initialFrequencies(): Record<ClockName, number> {
+    return { ref: this.rp2040.roscFreq, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+  }
+
+  /**
+   * 클록 레지스터를 리셋값으로, 주파수를 생성 직후 값으로 돌리고 바뀐 클록을 알린다.
+   * 발진기·PLL은 이 메서드보다 먼저 리셋한다. 근원 발진기가 dormant가 아니므로 칩 dormant도 푼다.
+   */
+  reset() {
+    this.gpout0Ctrl = 0;
+    this.gpout0Div = 0x100;
+    this.gpout1Ctrl = 0;
+    this.gpout1Div = 0x100;
+    this.gpout2Ctrl = 0;
+    this.gpout2Div = 0x100;
+    this.gpout3Ctrl = 0;
+    this.gpout3Div = 0x100;
+    this.refCtrl = 0;
+    this.refDiv = 0x100;
+    this.periCtrl = 0;
+    this.periDiv = 0x100;
+    this.usbCtrl = 0;
+    this.usbDiv = 0x100;
+    this.sysCtrl = 0;
+    this.sysDiv = 0x100;
+    this.adcCtrl = 0;
+    this.adcDiv = 0x100;
+    this.rtcCtrl = 0;
+    this.rtcDiv = 0x100;
+    this.updated = false;
+    this.rp2040.core.dormant = false;
+    this.applyFrequencies(this.initialFrequencies());
   }
 
   /** 클록의 현재 주파수(Hz). 마지막 `update()`가 확정한 값을 재계산 없이 돌려준다. */
@@ -185,12 +220,16 @@ export class RPClocks extends BasePeripheral implements Peripheral {
    */
   update() {
     this.updated = true;
-    const next: Record<ClockName, number> = {
+    this.applyFrequencies({
       ref: this.refFreq,
       sys: this.sysFreq,
       peri: this.periFreq,
       adc: this.adcFreq,
-    };
+    });
+  }
+
+  /** 주파수를 확정하고 바뀐 클록의 리스너를 부른다. 0 Hz는 마지막 값을 유지한다. */
+  private applyFrequencies(next: Record<ClockName, number>) {
     const changed: Array<[ClockName, number, number]> = [];
     for (const name of CLOCK_NAMES) {
       const hz = next[name];

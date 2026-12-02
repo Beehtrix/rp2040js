@@ -202,23 +202,34 @@ export class RP2040 {
   readonly vregAndChipReset = new RPVregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
   /** watchdog 타이머. 만료하거나 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `reset()`이다. */
   readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE');
+  // reset()이 부르는 주변장치. 공개 필드가 아닌 것만 여기 둔다.
+  private readonly sysCfg = new RP2040SysCfg(this, 'SYSCFG');
+  private readonly resets = new RPReset(this, 'RESETS_BASE');
+  private readonly psm = new RPPSM(this, 'PSM_BASE');
+  private readonly ioBank0 = new RPIO(this, 'IO_BANK0_BASE');
+  private readonly padsBank0 = new RPPADS(this, 'PADS_BANK0_BASE', 'bank0');
+  private readonly xosc = new RPXOSC(this, 'XOSC_BASE');
+  private readonly busCtrl = new RPBUSCTRL(this, 'BUSCTRL_BASE');
+  private readonly timer = new RPTimer(this, 'TIMER_BASE');
+  private readonly rtc = new RP2040RTC(this, 'RTC_BASE');
+  private readonly rosc = new RPROSC(this, 'ROSC_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
     0x14000: this.xipCtrl,
     0x18000: this.ssi,
     0x40000: new RP2040SysInfo(this, 'SYSINFO_BASE'),
-    0x40004: new RP2040SysCfg(this, 'SYSCFG'),
+    0x40004: this.sysCfg,
     0x40008: this.clocks,
-    0x4000c: new RPReset(this, 'RESETS_BASE'),
-    0x40010: new RPPSM(this, 'PSM_BASE'),
-    0x40014: new RPIO(this, 'IO_BANK0_BASE'),
+    0x4000c: this.resets,
+    0x40010: this.psm,
+    0x40014: this.ioBank0,
     0x40018: this.ioQspi,
-    0x4001c: new RPPADS(this, 'PADS_BANK0_BASE', 'bank0'),
+    0x4001c: this.padsBank0,
     0x40020: this.padsQspi,
-    0x40024: new RPXOSC(this, 'XOSC_BASE'),
+    0x40024: this.xosc,
     0x40028: this.pllSys,
     0x4002c: this.pllUsb,
-    0x40030: new RPBUSCTRL(this, 'BUSCTRL_BASE'),
+    0x40030: this.busCtrl,
     0x40034: this.uart[0],
     0x40038: this.uart[1],
     0x4003c: this.spi[0],
@@ -227,10 +238,10 @@ export class RP2040 {
     0x40048: this.i2c[1],
     0x4004c: this.adc,
     0x40050: this.pwm,
-    0x40054: new RPTimer(this, 'TIMER_BASE'),
+    0x40054: this.timer,
     0x40058: this.watchdog,
-    0x4005c: new RP2040RTC(this, 'RTC_BASE'),
-    0x40060: new RPROSC(this, 'ROSC_BASE'),
+    0x4005c: this.rtc,
+    0x40060: this.rosc,
     0x40064: this.vregAndChipReset,
     0x4006c: new RPTBMAN(this, 'TBMAN_BASE'),
     0x50000: this.dma,
@@ -271,27 +282,76 @@ export class RP2040 {
    *
    * 리셋 상태(FUNCSEL 0x1f, `SER` 0)에서는 SS가 high로 남아 flash가 SSI 명령을 받지 못한다.
    * 근거는 `docs/design/03-ssi-flash.md`의 "bootrom을 건너뛰는 경우"에 있다.
+   *
+   * LR은 0으로 둔다. bootrom은 LR 0으로 부트 2단계에 들어가고, 부트 2단계는 LR이 0이면 flash의 벡터 테이블로
+   * 넘어간다. 0이 아니면 그 주소로 돌아간다(pico-sdk `exit_from_boot2`).
    */
   bootFromFlash() {
     this.ioQspi.writeUint32(IO_QSPI_SS_CTRL, 0);
     this.ssi.writeUint32(SSI_SER, 1);
+    this.core.LR = 0;
     this.core.PC = FLASH_START_ADDRESS;
   }
 
+  /**
+   * 칩을 전원 인가 리셋(POR) 상태로 돌린다. 리셋 종류(RUN·watchdog)별 범위 차이는 모델링하지 않는다.
+   * - 메모리(SRAM, USB DPRAM)와 flash 데이터는 그대로다. flash 칩은 휘발성 상태만 지운다.
+   * - VREG_AND_CHIP_RESET은 바꾸지 않는다. 리셋 원인은 `vregAndChipReset.chipReset()`이 정한다.
+   * - 주변장치가 예약한 시계 알람은 취소한다. 외부 입력(GPIO 외부 구동, ADC 채널 값, 콜백)은 그대로다.
+   */
   reset() {
-    this.core.reset();
-    this.pwm.reset();
-    for (const uart of this.uart) {
-      uart.reset();
+    const steps: Array<() => void> = [
+      // 시계 알람을 쓰는 블록부터 멈춘다
+      () => this.timer.reset(),
+      () => this.watchdog.reset(),
+      () => this.rtc.reset(),
+      () => this.dma.reset(),
+      ...this.pio.map((pio) => () => pio.reset()),
+      () => this.usbCtrl.reset(),
+      () => this.adc.reset(),
+      () => this.pwm.reset(),
+      ...this.uart.map((uart) => () => uart.reset()),
+      ...this.spi.map((spi) => () => spi.reset()),
+      ...this.i2c.map((i2c) => () => i2c.reset()),
+      () => this.sio.reset(),
+      // 발진기·PLL을 먼저 돌리고 CLOCKS가 주파수를 다시 정해 리스너에 알린다. 칩 dormant도 여기서 풀린다.
+      () => this.xosc.reset(),
+      () => this.rosc.reset(),
+      () => this.pllSys.reset(),
+      () => this.pllUsb.reset(),
+      () => this.clocks.reset(),
+      () => this.resets.reset(),
+      () => this.psm.reset(),
+      () => this.busCtrl.reset(),
+      () => this.sysCfg.reset(),
+      // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
+      () => this.xipCtrl.reset(),
+      () => this.ssi.reset(),
+      () => this.ioQspi.reset(),
+      () => this.padsQspi.reset(),
+      // PADS_BANK0와 IO_BANK0는 함께 돌린다. RPIO.reset()이 GPIO pad와 CTRL·인터럽트를 맞춘다.
+      () => this.padsBank0.reset(),
+      () => this.ioBank0.reset(),
+      () => this.core.reset(),
+      // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
+      () => this.ssi.updateChipSelect(),
+    ];
+    // 클록·GPIO 리스너가 예외를 던져도 나머지를 끝까지 리셋한다. 첫 예외는 마지막에 다시 던진다.
+    let failed = false;
+    let error: unknown;
+    for (const step of steps) {
+      try {
+        step();
+      } catch (e) {
+        if (!failed) {
+          failed = true;
+          error = e;
+        }
+      }
     }
-    // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
-    // flash 칩은 휘발성 상태(WEL, 받던 명령)만 지우고 데이터는 둔다.
-    this.xipCtrl.reset();
-    this.ssi.reset();
-    this.ioQspi.reset();
-    this.padsQspi.reset();
-    // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
-    this.ssi.updateChipSelect();
+    if (failed) {
+      throw error;
+    }
   }
 
   readUint32(address: number) {

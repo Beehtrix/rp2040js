@@ -507,5 +507,9 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     for (const channel of this.channels) {
       channel.reset();
     }
+    this.intRaw = 0;
+    this.intEnable = 0;
+    this.intForce = 0;
+    this.checkInterrupts();
   }
 }

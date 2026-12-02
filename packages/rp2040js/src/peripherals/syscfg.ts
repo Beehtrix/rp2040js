@@ -5,6 +5,11 @@ const PROC0_NMI_MASK = 0;
 const PROC1_NMI_MASK = 4;
 
 export class RP2040SysCfg extends BasePeripheral implements Peripheral {
+  /** PROC0_NMI_MASK를 리셋값 0으로 돌린다. 값은 코어가 가진다. */
+  reset() {
+    this.rp2040.core.interruptNMIMask = 0;
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case PROC0_NMI_MASK:

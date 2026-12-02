@@ -14,8 +14,6 @@ const QSPI_PAD_TO_PIN = [0, 2, 3, 4, 5, 1];
 
 // 레지스터 순서와 같은 QSPI pad 리셋값. SCLK 0x56(PDE=1), SD0~3 0x52(풀 없음), SS 0x5a(PUE=1).
 const QSPI_PAD_RESET = [0x56, 0x52, 0x52, 0x52, 0x52, 0x5a];
-// GPIO0~29 pad 리셋값(표 346): IE=1, DRIVE=4 mA, PDE=1, SCHMITT=1
-const GPIO_PAD_RESET = 0x56;
 
 export type IIOBank = 'qspi' | 'bank0';
 
@@ -45,9 +43,13 @@ export class RPPADS extends BasePeripheral implements Peripheral {
   /** VOLTAGE_SELECT와 pad 레지스터를 리셋값으로 돌린다(표 345·346, 표 350~356). */
   reset() {
     this.voltageSelect = 0;
+    // GPIO pad는 IO_BANK0과 함께 RPIO.reset()이 돌린다. pad만 바꾸면 리셋 도중 에지 인터럽트가 생긴다.
+    if (this.bank === 'bank0') {
+      return;
+    }
     for (let offset = this.firstPadRegister; offset <= this.lastPadRegister; offset += 4) {
       const padIndex = (offset - this.firstPadRegister) >>> 2;
-      this.writeUint32(offset, this.bank === 'qspi' ? QSPI_PAD_RESET[padIndex] : GPIO_PAD_RESET);
+      this.writeUint32(offset, QSPI_PAD_RESET[padIndex]);
     }
   }
 

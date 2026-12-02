@@ -76,6 +76,23 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     ];
   }
 
+  /** 카운터를 0부터 다시 세고 알람을 끄고 인터럽트 레지스터를 지운다. 예약한 시계 알람도 취소한다. */
+  reset() {
+    for (const alarm of this.alarms) {
+      this.disarmAlarm(alarm);
+      alarm.targetMicros = 0;
+    }
+    this.latchedTimeHigh = 0;
+    this.intRaw = 0;
+    this.intEnable = 0;
+    this.intForce = 0;
+    this.paused = false;
+    this.pendingTimeLow = 0;
+    this.timeBaseMicros = 0;
+    this.clockBaseMicros = this.clockMicros;
+    this.checkInterrupts();
+  }
+
   get intStatus() {
     return (this.intRaw & this.intEnable) | this.intForce;
   }

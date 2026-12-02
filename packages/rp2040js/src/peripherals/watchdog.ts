@@ -56,13 +56,19 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
 
   /**
    * watchdog이 만료하거나 `CTRL.TRIGGER`가 쓰일 때 부른다. `REASON`은 부르기 전에 정해진다.
-   * 기본 처리기는 `RP2040.reset()`으로 칩을 리셋한다(데이터시트 §4.7.1). PSM·RESETS의 WDSEL 선택은 따르지 않는다.
-   * watchdog 자신의 레지스터는 리셋하지 않는다. §4.7.4에 따라 SCRATCH는 soft reset 뒤에도 남고,
-   * CTRL·LOAD·REASON의 처리는 데이터시트에 적혀 있지 않아 그대로 둔다.
+   * - 기본 처리기는 `RP2040.reset()`으로 칩을 리셋한다(데이터시트 §4.7.1). PSM·RESETS의 WDSEL 선택은 따르지 않는다.
+   * - `RP2040.reset()`은 전원 인가 리셋이라 watchdog 레지스터도 지운다. 기본 처리기는 SCRATCH와 REASON을 되살린다.
+   * - SCRATCH는 watchdog 리셋 뒤에도 남는다(§4.7.4). REASON은 하드웨어 리셋에서만 0이다(REASON 표 설명).
+   * - 가정: CTRL·LOAD·TICK은 지운다. §4.7.1은 watchdog이 rst_n_run으로만 리셋된다고 쓰지만,
+   *   만료한 카운터로 ENABLE을 남기면 리셋 직후 다시 만료한다.
    */
   onWatchdogTrigger = () => {
     this.rp2040.logger.info(this.name, 'Watchdog reset');
+    const scratch = this.scratchData.slice();
+    const reason = this.reason;
     this.rp2040.reset();
+    this.scratchData.set(scratch);
+    this.reason = reason;
   };
 
   // User provided
@@ -77,6 +83,20 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     });
     this.alarm.target = 0;
     this.alarm.enable = false;
+  }
+
+  /** 전원 인가 상태로 돌린다. 카운터와 알람을 멈추고 SCRATCH·REASON도 지운다. */
+  reset() {
+    this.enable = false;
+    this.tickEnable = true;
+    this.reason = 0;
+    this.pauseDbg0 = true;
+    this.pauseDbg1 = true;
+    this.pauseJtag = true;
+    this.scratchData.fill(0);
+    this.timer.enable = false;
+    this.alarm.enable = false;
+    this.timer.set(0);
   }
 
   readUint32(offset: number) {
@@ -113,16 +133,17 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
   writeUint32(offset: number, value: number) {
     switch (offset) {
       case CTRL:
-        if (value & TRIGGER) {
-          this.reason = FORCE;
-          this.onWatchdogTrigger?.();
-        }
         this.enable = !!(value & ENABLE);
         this.timer.enable = this.enable && this.tickEnable;
         this.alarm.enable = this.enable && this.tickEnable;
         this.pauseDbg0 = !!(value & PAUSE_DBG0);
         this.pauseDbg1 = !!(value & PAUSE_DBG1);
         this.pauseJtag = !!(value & PAUSE_JTAG);
+        // TRIGGER는 마지막에 처리한다. 처리기가 칩을 리셋하면 이 쓰기의 다른 필드가 리셋 뒤 상태를 덮지 않는다.
+        if (value & TRIGGER) {
+          this.reason = FORCE;
+          this.onWatchdogTrigger?.();
+        }
         break;
 
       case LOAD:

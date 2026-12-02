@@ -121,6 +121,24 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
     this.alarm = rp2040.clock.createAlarm(() => this.updateAlarm());
   }
 
+  /** 레지스터와 알람을 리셋값으로 돌리고 예약한 알람을 취소한다. 시각 기준점은 생성 직후 값으로 돌린다. */
+  reset() {
+    this.alarm.cancel();
+    this.setup0 = 0;
+    this.setup1 = 0;
+    this.ctrl = 0;
+    this.clkdivM1 = 0;
+    this.baseline = new Date(utcMillis(2021, 1, 1));
+    this.baselineNanos = Math.floor(this.rp2040.clock.nanos);
+    this.dotwOffset = 0;
+    this.irqSetup0 = 0;
+    this.irqSetup1 = 0;
+    this.intRaw = false;
+    this.intEnable = false;
+    this.intForce = false;
+    this.updateInterrupt();
+  }
+
   /** RTC가 센 경과 초 수. 하위 초는 버린다. */
   private get elapsedSeconds() {
     return Math.floor((this.rp2040.clock.nanos - this.baselineNanos) / 1e9);

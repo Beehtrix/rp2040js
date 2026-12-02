@@ -37,7 +37,9 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
 - `rp2040.loadBootrom()`과 `rp2040.reset()`은 `rp2040.flash`를 지우지 않는다. flash는 생성할 때 지운 상태(0xff)다.
 - 같은 인스턴스에 다른 이미지를 넣을 때는 먼저 `rp2040.flash.fill(0xff)`로 지운다. 지우지 않으면 새 이미지가 덮지 않은 영역에 이전 이미지와 파일시스템 내용이 남는다.
-- `rp2040.reset()`은 코어, PWM, UART, XIP_CTRL, SSI, IO_QSPI, PADS_QSPI를 리셋한다. PWM의 INTR·INTE·INTF는 리셋하지 않는다. 다른 주변장치도 리셋하지 않는다.
+- `rp2040.reset()`은 칩을 전원 인가 리셋(POR) 상태로 돌린다. 코어와 주변장치를 생성 직후 상태로 돌리고 주변장치가 예약한 시계 알람을 취소한다. 리셋 종류(RUN·watchdog)별 범위 차이는 모델링하지 않는다.
+- 생성 직후 상태는 데이터시트 리셋값과 몇 군데 다르다. RESETS는 모든 블록이 리셋에서 풀린 상태이고, 클록 주파수는 pico-sdk 기본 설정 뒤 값(clk_sys 125 MHz 등)이다. TIMER와 RTC는 리셋 시점부터 다시 센다.
+- 리셋은 SRAM, USB DPRAM, flash 데이터, VREG_AND_CHIP_RESET, 외부 입력(`setInputValue()`로 준 GPIO 구동, ADC 채널 값, 콜백)을 바꾸지 않는다.
 - `rp2040.reset()`은 flash 칩의 WEL을 끈다. CS가 내려간 구간에서 받던 명령은 확정하지 않고 버린다.
 - 부트 ROM을 리셋부터 실행하면 flash 앞 256바이트를 표준 SPI 읽기(`0x03`)로 SRAM5 끝 256바이트(`0x20041f00`)에 복사한다. CRC32가 맞으면 부트 2단계로 들어간다. 맞지 않으면 약 0.5초 동안 다시 시도한 뒤 USB 부팅으로 넘어간다(§2.8.1.3.1).
 - QSPI SS를 외부에서 low로 구동하면(`rp2040.qspi[1].setInputValue(false)`) 부트 ROM은 BOOTSEL 버튼으로 보고 flash 부팅 없이 USB 부팅으로 넘어간다.
@@ -58,6 +60,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
   - WFE는 이벤트 레지스터나 지금 선점할 수 있는 pending 예외로 풀린다. SCR.SEVONPEND가 켜져 있으면 비활성 IRQ를 포함해 새로 pending된 예외가 이벤트를 세운다. SCR의 SLEEPDEEP·SLEEPONEXIT는 저장만 한다.
   - `rp2040.core.reset()`은 대기와 lockup을 푼다. VTOR을 0으로 돌려 0번지 벡터 테이블에서 SP·PC를 읽는다. NVIC enable·우선순위, SHPR2·SHPR3, ICSR·`ISPR`로 세운 pending을 지우고 SysTick을 멈춘다. 주변장치가 high로 유지하는 IRQ 라인은 다시 pending이 된다.
   - 부트 ROM 없이 시작했다면 `core.reset()` 뒤 `bootFromFlash()`와 SP를 다시 설정한다. 빈 0번지 벡터 테이블에서는 SP·PC가 0이다.
+  - `core.reset()`은 LR을 0xffffffff로 둔다. `bootFromFlash()`는 bootrom처럼 LR을 0으로 두어 부트 2단계가 flash 벡터 테이블로 넘어가게 한다.
 - 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
 
 ## 주변장치 연결
@@ -76,7 +79,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
-- watchdog이 만료하거나 펌웨어가 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `rp2040.reset()`이다. 리셋 범위는 `reset()`과 같고 PSM·RESETS의 WDSEL 선택은 따르지 않는다. watchdog의 SCRATCH·REASON·CTRL·LOAD는 리셋하지 않는다.
+- watchdog이 만료하거나 펌웨어가 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `rp2040.reset()`이다. 리셋 범위는 `reset()`과 같고 PSM·RESETS의 WDSEL 선택은 따르지 않는다. 기본 처리기는 watchdog의 SCRATCH·REASON을 리셋 뒤에 되살린다. `reset()`을 직접 부르면 둘도 지운다.
 - 생성 직후 CHIP_RESET은 전원 인가 리셋(`HAD_POR`)을 읽는다. `chipReset()`은 원인에 맞는 `HAD_*` 필드 하나를 세우고 VREG·BOD를 리셋값으로 되돌린다. 코어와 다른 주변장치는 리셋하지 않는다. `debug-port`는 `PSM_RESTART_FLAG`도 세우고 `power-on`·`run`은 지운다. 이 비트가 서 있으면 부트 ROM은 flash 부팅 대신 safe mode에 머문다.
 - `setInputValue(true | false)`는 외부 회로가 핀을 구동하는 값이다. `setInputValue(null)`은 구동을 풀어서 핀이 외부에서 구동되지 않는 상태가 된다. 핀이 읽는 값은 외부 구동, 핀 자신의 출력(OE가 켜졌고 pad OD가 꺼진 경우), pad의 pull-up·pull-down 순서로 정한다. PUE와 PDE가 모두 켜졌거나 pull이 없으면 직전 값을 유지한다.
 
@@ -112,6 +115,8 @@ import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 부트 ROM 없이 `rp2040.core.PC = 0x10000000`으로 부트 2단계가 있는 펌웨어를 시작하던 코드는 `rp2040.bootFromFlash()`로 바꾼다. 리셋 상태에서는 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.
 
 watchdog 만료의 기본 처리기가 경고 로그 대신 `rp2040.reset()`을 부른다. 만료 뒤에도 칩을 그대로 두려면 `rp2040.watchdog.onWatchdogTrigger`를 바꾼다.
+
+`reset()`과 `loadBootrom()`은 모든 주변장치를 리셋한다. 이전에는 코어·PWM·UART 밖의 주변장치 상태가 남았다.
 
 `loadBootrom()`이나 `reset()`이 flash를 지운다고 보고 같은 인스턴스에 이미지를 다시 넣던 코드는 이미지를 넣기 전에 `rp2040.flash.fill(0xff)`를 부른다.
 

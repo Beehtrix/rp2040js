@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RPUSBController } from '../peripherals/usb.js';
 import { extractEndpointNumbers, USBCDC } from './cdc.js';
 
@@ -189,5 +189,31 @@ describe('USBCDC host', () => {
     usb.onEndpointRead!(1, 64);
     cdc.sendSerialByte(0x41);
     expect(reads).toEqual([]);
+  });
+});
+
+// 장치가 USB를 다시 켜면(칩 리셋 뒤 펌웨어 재시작) 호스트 모델이 처음부터 다시 열거해야 한다.
+describe('USBCDC 재열거', () => {
+  it('장치가 USB를 다시 켜면 설정 디스크립터를 다시 요청하고 연결 콜백을 다시 부른다', () => {
+    const setups: number[][] = [];
+    const { cdc, usb } = createEnumeratedCDC();
+    usb.sendSetupPacket = (packet: Uint8Array) => {
+      setups.push(Array.from(packet));
+    };
+    const connected = vi.fn();
+    cdc.onDeviceConnected = connected;
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // 첫 열거의 SET_CONFIGURATION 응답
+    expect(connected).toHaveBeenCalledTimes(1);
+
+    usb.onUSBEnabled!();
+    setups.length = 0;
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_ADDRESS 응답
+    // 설정 디스크립터 9바이트를 다시 요청한다(GET_DESCRIPTOR, wLength 9)
+    expect(setups[0].slice(0, 2)).toEqual([0x80, 6]);
+    expect(setups[0][6]).toBe(9);
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors));
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
+    expect(connected).toHaveBeenCalledTimes(2);
   });
 });

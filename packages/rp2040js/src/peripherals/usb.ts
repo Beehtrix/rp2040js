@@ -253,6 +253,44 @@ export class RPUSBController extends BasePeripheral {
     return (this.intRaw & this.intEnable) | this.intForce;
   }
 
+  /**
+   * 컨트롤러 레지스터와 호스트 모드 상태를 리셋값으로 돌리고 예약한 엔드포인트·버스 알람을 취소한다.
+   * DPRAM 내용과 호스트 모드에 붙인 장치(connectedDevice)는 그대로다. DPRAM은 SRAM처럼 리셋으로 지워지지 않는다.
+   */
+  reset() {
+    for (const endpointAlarm of [...this.endpointReadAlarms, ...this.endpointWriteAlarms]) {
+      endpointAlarm.alarm.cancel();
+      endpointAlarm.buffers = [];
+    }
+    this.resetAlarm.cancel();
+    this.sofAlarm.cancel();
+    this.hostTransactionAlarm.cancel();
+    this.addrEndp = 0;
+    this.mainCtrl = 0;
+    this.intRaw = 0;
+    this.intEnable = 0;
+    this.intForce = 0;
+    this.sieStatus = 0;
+    this.buffStatus = 0;
+    this.sieCtrl = 0;
+    this.sofFrameNumber = 0;
+    this.devAddrCtrl = 0;
+    this.intEpAddrCtrl.fill(0);
+    this.intEpCtrl = 0;
+    this.usbPwr = 0;
+    this.nakPoll = 0;
+    this.epAbort = 0;
+    this.epAbortDone = 0;
+    this.epStallArm = 0;
+    this.epStatusStallNak = 0;
+    this.hostMode = false;
+    this.sofEnabled = false;
+    this.pendingSetupResponse = null;
+    this.controlDataPid = 1;
+    this.expectingStatusPhase = false;
+    this.checkInterrupts();
+  }
+
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
     const clock = rp2040.clock;

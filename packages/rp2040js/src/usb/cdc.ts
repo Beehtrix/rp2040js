@@ -72,6 +72,13 @@ export class USBCDC {
 
   constructor(readonly usb: RPUSBController) {
     this.usb.onUSBEnabled = () => {
+      // 장치가 USB를 다시 켜면(칩 리셋 뒤 펌웨어 재시작 등) 처음부터 다시 열거한다.
+      this.initialized = false;
+      this.descriptorsSize = null;
+      this.descriptors = [];
+      this.outEndpoint = -1;
+      this.inEndpoint = -1;
+      this.pendingReadSize = null;
       this.usb.resetDevice();
     };
     this.usb.onResetReceived = () => {

@@ -426,7 +426,15 @@ export class RPDMAChannel {
     }
   }
 
+  /** 채널을 리셋값으로 돌린다. 예약한 전송도 취소한다. CTRL의 CHAIN_TO 리셋값은 자기 채널 번호다. */
   reset() {
+    this.transferAlarm.cancel();
+    this.ctrl = 0;
+    this.readAddr = 0;
+    this.writeAddr = 0;
+    this.transCount = 0;
+    this.dreqCounter = 0;
+    this.transCountReload = 0;
     this.writeUint32(CHn_CTRL_TRIG, this.index << CHAIN_TO_SHIFT);
   }
 }
@@ -460,6 +468,29 @@ export class RPDMA extends BasePeripheral implements Peripheral {
   private sniffData = 0;
 
   readonly dreq: boolean[] = Array(DREQChannel.DREQ_MAX);
+
+  /**
+   * 모든 채널과 인터럽트·페이싱 타이머·sniffer 레지스터를 리셋값으로 돌린다.
+   * DREQ는 모두 내린다. RP2040.reset()은 DMA를 먼저 리셋하고, 뒤이어 리셋되는 주변장치가 자기 DREQ를 다시 정한다.
+   */
+  reset() {
+    this.dreq.fill(false);
+    for (const channel of this.channels) {
+      channel.reset();
+    }
+    this.intRaw = 0;
+    this.intEnable0 = 0;
+    this.intForce0 = 0;
+    this.intEnable1 = 0;
+    this.intForce1 = 0;
+    this.timer0 = 0;
+    this.timer1 = 0;
+    this.timer2 = 0;
+    this.timer3 = 0;
+    this.sniffCtrl = 0;
+    this.sniffData = 0;
+    this.checkInterrupts();
+  }
 
   get intStatus0() {
     return (this.intRaw & this.intEnable0) | this.intForce0;

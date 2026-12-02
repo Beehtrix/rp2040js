@@ -64,6 +64,19 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
     rp2040.clocks.registerOscillator(this);
   }
 
+  /** 전원 인가 상태로 돌린다. ROSC는 켜져 있고 안정적이다. */
+  reset() {
+    this.ctrl = (CTRL_ENABLE_ENABLE << CTRL_ENABLE_LSB) | CTRL_FREQ_RANGE_RESET;
+    this.status = 0;
+    this.dormant = WAKE_VALUE;
+    this.freqa = 0;
+    this.freqb = 0;
+    this.div = DIV_RESET;
+    this.enabled = true;
+    this.stable = true;
+    this.isDormant = false;
+  }
+
   get dormantActive() {
     return this.isDormant;
   }

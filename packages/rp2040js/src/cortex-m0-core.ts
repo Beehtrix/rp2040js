@@ -150,6 +150,9 @@ export class CortexM0Core {
     // SysTick도 코어(PPB) 레지스터라 함께 리셋한다. 켜 둔 채로 두면 리셋 직후 SysTick 예외가 들어온다.
     this.rp2040.ppb.reset();
     this.SP = this.rp2040.readUint32(this.VTOR);
+    // ARMv6-M TakeReset에서 LR은 UNKNOWN이다. ARMv7-M처럼 잘못된 예외 반환 값 0xffffffff로 둔다(가정).
+    // 다른 범용 레지스터도 UNKNOWN이라 그대로 둔다.
+    this.LR = 0xffffffff;
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
     this.lockedUp = false;

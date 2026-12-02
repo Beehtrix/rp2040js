@@ -138,6 +138,25 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     this.updateDMARx();
   }
 
+  /**
+   * 레지스터·FIFO·인터럽트를 리셋값으로 돌린다. 진행 중이던 전송은 버린다.
+   * 리셋 뒤 외부 장치가 completeTransmit()을 불러도 그 응답은 리셋 뒤 상태에 들어간다.
+   */
+  reset() {
+    this.rxFIFO.reset();
+    this.txFIFO.reset();
+    this.busy = false;
+    this.control0 = 0;
+    this.control1 = 0;
+    this.dmaControl = 0;
+    this.clockDivisor = 0;
+    this.intRaw = 0;
+    this.intEnable = 0;
+    this.updateDMATx();
+    this.updateDMARx();
+    this.checkInterrupts();
+  }
+
   private doTX() {
     if (!this.busy && !this.txFIFO.empty) {
       const value = this.txFIFO.pull();

@@ -204,6 +204,25 @@ export class RPADC extends BasePeripheral implements Peripheral {
     }
   }
 
+  /** 레지스터·FIFO를 리셋값으로 돌리고 진행 중인 변환과 예약한 알람을 취소한다. 채널 입력값은 그대로다. */
+  reset() {
+    this.sampleAlarm.cancel();
+    this.multiShotAlarm.cancel();
+    this.fifo.reset();
+    this.cs = 0;
+    this.fcs = 0;
+    this.clockDiv = 0;
+    this.intEnable = 0;
+    this.intForce = 0;
+    this.result = 0;
+    this.busy = false;
+    this.err = false;
+    this.currentChannel = 0;
+    this.inOnADCRead = false;
+    this.rp2040.dma.clearDREQ(this.dreq);
+    this.checkInterrupts();
+  }
+
   private updateDMA() {
     if (this.fcs & FCS_DREQ_EN) {
       const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;

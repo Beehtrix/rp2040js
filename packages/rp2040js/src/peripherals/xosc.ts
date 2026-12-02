@@ -54,6 +54,18 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
     rp2040.clocks.registerOscillator(this);
   }
 
+  /** 전원 인가 상태로 돌린다. XOSC는 꺼져 있다. */
+  reset() {
+    this.ctrl = 0;
+    this.status = 0;
+    this.dormant = WAKE_VALUE;
+    this.startup = 0;
+    this.count = 0;
+    this.enabled = false;
+    this.stable = false;
+    this.isDormant = false;
+  }
+
   get dormantActive() {
     return this.isDormant;
   }

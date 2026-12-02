@@ -89,6 +89,22 @@ export class RPSIO {
 
   constructor(private readonly rp2040: RP2040) {}
 
+  /** GPIO 출력, 나눗셈기, spinlock, interpolator를 리셋값으로 돌린다. */
+  reset() {
+    this.gpioValue = 0;
+    this.gpioOutputEnable = 0;
+    this.qspiGpioValue = 0;
+    this.qspiGpioOutputEnable = 0;
+    this.divDividend = 0;
+    this.divDivisor = 1;
+    this.divQuotient = 0;
+    this.divRemainder = 0;
+    this.divCSR = 0;
+    this.spinLock = 0;
+    this.interp0 = new Interpolator(0);
+    this.interp1 = new Interpolator(1);
+  }
+
   updateHardwareDivider(signed: boolean) {
     if (this.divDivisor == 0) {
       this.divQuotient = this.divDividend > 0 ? -1 : 1;

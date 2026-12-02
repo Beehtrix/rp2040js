@@ -179,6 +179,42 @@ export class StateMachine {
     this.updateDMATx();
   }
 
+  /** 상태 머신을 끄고 레지스터·FIFO·멈춤 상태를 생성 직후 값으로 돌린다. */
+  reset() {
+    this.enabled = false;
+    this.x = 0;
+    this.y = 0;
+    this.pc = 0;
+    this.inputShiftReg = 0;
+    this.inputShiftCount = 0;
+    this.outputShiftReg = 0;
+    this.outputShiftCount = 0;
+    this.delayCounter = 0;
+    this.execOpcode = 0;
+    this.execValid = false;
+    this.updatePC = true;
+    this.clockDivInt = 1;
+    this.clockDivFrac = 0;
+    this.dividerAcc = 0;
+    this.execCtrl = 0x1f << 12;
+    this.shiftCtrl = 0b11 << 18;
+    this.pinCtrl = 0x5 << 26;
+    this.txFIFO.capacity = FIFO_DEPTH;
+    this.rxFIFO.capacity = FIFO_DEPTH;
+    this.outPinValues = 0;
+    this.outPinDirection = 0;
+    this.waiting = false;
+    this.waitType = WaitType.None;
+    this.waitIndex = 0;
+    this.waitPolarity = false;
+    this.waitDelay = -1;
+    this.advanceOnRelease = false;
+    this.injecting = false;
+    this.stepping = false;
+    this.updateDMARx();
+    this.updateDMATx();
+  }
+
   private updateDMATx() {
     if (this.txFIFO.full) {
       this.rp2040.dma.clearDREQ(this.dreqTx);
@@ -1138,6 +1174,36 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   irq0IntForce = 0;
   irq1IntEnable = 0;
   irq1IntForce = 0;
+
+  /**
+   * 명령 메모리, 상태 머신, IRQ 플래그, FDEBUG, 인터럽트 레지스터를 리셋값으로 돌리고 예약한 알람을 취소한다.
+   * 핀 출력은 0으로 둔다. GPIO에는 알리지 않는다. IO_BANK0 리셋이 핀을 다시 맞춘다.
+   */
+  reset() {
+    this.alarm.cancel();
+    this.instructions.fill(0);
+    for (const machine of this.machines) {
+      machine.reset();
+    }
+    this.fdebug = 0;
+    this.txStall = 0;
+    this.rxStall = 0;
+    this.inputSyncBypass = 0;
+    this.irq = 0;
+    this.pinValues = 0;
+    this.pinDirections = 0;
+    this.oldPinValues = 0;
+    this.oldPinDirections = 0;
+    this.irq0IntEnable = 0;
+    this.irq0IntForce = 0;
+    this.irq1IntEnable = 0;
+    this.irq1IntForce = 0;
+    this.baseNanos = this.rp2040.clock.nanos;
+    this.syncedCycles = 0;
+    this.alarmCycle = 0;
+    this.sysFreq = this.rp2040.clocks.frequency('sys');
+    this.checkInterrupts();
+  }
 
   constructor(
     rp2040: RP2040,

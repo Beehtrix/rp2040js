@@ -55,6 +55,13 @@ function startSysTick(rp2040: RP2040) {
 }
 
 describe('core.reset()', () => {
+  it('LR을 0xffffffff로 둔다(ARMv6-M은 UNKNOWN, ARMv7-M 값을 따른다)', () => {
+    const rp2040 = createRP2040();
+    rp2040.core.LR = 0x1000fbdf;
+    rp2040.core.reset();
+    expect(rp2040.core.LR).toBe(0xffffffff);
+  });
+
   it('VTOR을 0으로 돌리고 0번지 벡터 테이블에서 SP·PC를 읽는다', () => {
     const rp2040 = createRP2040();
     const { core } = rp2040;

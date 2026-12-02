@@ -15,6 +15,9 @@ const DORMANT_WAKE_INTF0 = 0x170;
 const DORMANT_WAKE_INTS0 = 0x180;
 const DORMANT_WAKE_INTS3 = 0x18c;
 
+// GPIO0~29 pad 리셋값(표 346): IE=1, DRIVE=4 mA, PDE=1, SCHMITT=1
+const GPIO_PAD_RESET = 0x56;
+
 export class RPIO extends BasePeripheral implements Peripheral {
   // dormant_wake의 핀별 4비트 INTE·INTF. GPIOPin의 공개 필드를 늘리지 않으려고 여기에 둔다.
   private readonly dormantWakeEnable: Uint8Array;
@@ -33,6 +36,19 @@ export class RPIO extends BasePeripheral implements Peripheral {
       gpio: this.rp2040.gpio[gpioIndex],
       isCtrl: !!(offset & 0x4),
     };
+  }
+
+  /**
+   * IO_BANK0 레지스터와 PADS_BANK0 pad를 리셋값으로 돌린다. pad 리셋값은 0x56이다(표 346).
+   * 두 블록을 함께 돌려야 리셋 도중 에지 인터럽트가 생기지 않는다.
+   */
+  reset() {
+    this.dormantWakeEnable.fill(0);
+    this.dormantWakeForce.fill(0);
+    for (const pin of this.rp2040.gpio) {
+      pin.reset(GPIO_PAD_RESET);
+    }
+    this.rp2040.updateIOInterrupt();
   }
 
   /** dormant_wake INTS가 하나라도 켜져 있으면 true다. 어느 핀·비트든 깨우기 조건이다. */

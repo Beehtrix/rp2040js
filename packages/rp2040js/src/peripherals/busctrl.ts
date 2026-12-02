@@ -33,6 +33,13 @@ export class RPBUSCTRL extends BasePeripheral implements Peripheral {
     super(rp2040, name);
   }
 
+  /** 성능 카운터와 선택 레지스터를 리셋값으로 돌린다. */
+  reset() {
+    this.voltageSelect = 0;
+    this.perfCtr.fill(0);
+    this.perfSel.fill(0x1f);
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case BUS_PRIORITY_ACK:

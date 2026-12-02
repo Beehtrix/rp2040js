@@ -12,6 +12,13 @@ export class RPPSM extends BasePeripheral implements Peripheral {
   private frceOff = 0;
   private wdsel = 0;
 
+  /** FRCE_ON·FRCE_OFF·WDSEL을 리셋값 0으로 돌린다. */
+  reset() {
+    this.frceOn = 0;
+    this.frceOff = 0;
+    this.wdsel = 0;
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case FRCE_ON:

@@ -35,6 +35,14 @@ export class RPPLL extends BasePeripheral implements Peripheral {
   private fbdivInt = 0;
   private prim = 0x77000; // POSTDIV1 = 7, POSTDIV2 = 7
 
+  /** 레지스터를 리셋값으로 돌린다. 주파수 재계산은 RPClocks.reset()이 한다. */
+  reset() {
+    this.cs = 0x1;
+    this.pwr = 0x2d;
+    this.fbdivInt = 0;
+    this.prim = 0x77000;
+  }
+
   get refdiv() {
     return this.cs & PLL_CS_REFDIV_MASK;
   }
