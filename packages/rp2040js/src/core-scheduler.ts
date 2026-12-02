@@ -111,10 +111,12 @@ export class CoreScheduler {
    * 실행 한 걸음: 실행할 코어가 명령 하나를 실행하고 시계를 진행한다. `Simulator`의 실행 루프가 부른다.
    * 실행 대상이 없으면 다음 시계 알람까지 시계를 진행한다. chip dormant 중에는 명령도 시계도 진행하지 않는다(§2.11.3).
    * @param clock 진행할 시계. `IClock`에는 시계를 진행하는 메서드가 없어 `Simulator`가 가진 `SimulationClock`을 받는다.
-   * @returns 소비한 예산. 명령 하나는 1이고, 알람까지 건너뛴 시간은 그 시간 동안 실행했을 명령 수만큼 더한다.
+   * @param untilNanos 실행 대상이 없을 때 시계를 진행할 상한(시계 시각, ns). 다음 알람이 더 뒤거나 알람이 없으면 여기까지 진행한다.
+   *   명령을 실행할 때는 쓰지 않는다. 실제 시간 맞춤(`Simulator.realtime`)이 잠든 동안 실제 시각을 앞지르지 않게 한다.
+   * @returns 소비한 예산. 명령 하나는 1이고, 건너뛴 시간은 그 시간 동안 실행했을 명령 수만큼 더한다.
    *   0이면 더 진행할 것이 없다는 뜻이다. 부르는 쪽은 루프를 끝내고 호스트에 양보한다.
    */
-  executeNext(clock: SimulationClock) {
+  executeNext(clock: SimulationClock, untilNanos = Infinity) {
     const { core0, core1, aheadNanos, halted, rp2040 } = this;
     // dormant 동안은 명령을 실행하지 않고 시계도 진행하지 않는다. GPIO 입력 같은 외부 쓰기가 dormant를 풀면
     // 다음 호출이 이어서 달린다.
@@ -146,14 +148,20 @@ export class CoreScheduler {
       clock.tick(lead);
     } else if (!ran) {
       // 두 코어 모두 WFI·WFE 대기, lockup, 리셋 유지 중이다.
-      // 알람이 없으면 시계를 진행할 시점이 없다. 양보한다.
       // pending 예외(IRQ 라인, ICSR·ISPR 쓰기)가 대기를 풀거나 core.reset()이 lockup·대기를 풀면 다음 호출이 이어서 달린다.
-      if (!clock.hasAlarm) {
+      // untilNanos에 이미 닿았으면 진행하지 않는다. 다음 호출이 상한을 올리면 이어서 달린다.
+      const room = untilNanos - clock.nanos;
+      if (room <= 0) {
         return 0;
       }
-      const { nanosToNextAlarm } = clock;
-      clock.tick(nanosToNextAlarm);
-      return 1 + nanosToNextAlarm / cycleNanos;
+      // 알람이 없으면 상한이 없는 한 시계를 진행할 시점이 없다. 양보한다.
+      // 상한이 있으면 실제 시간이 흐른 것이므로 상한까지 진행한다.
+      if (!clock.hasAlarm && room === Infinity) {
+        return 0;
+      }
+      const skipped = clock.hasAlarm ? Math.min(clock.nanosToNextAlarm, room) : room;
+      clock.tick(skipped);
+      return 1 + skipped / cycleNanos;
     }
     return 1;
   }

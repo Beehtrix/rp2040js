@@ -81,6 +81,11 @@ export function runSimulator() {
   // @ts-expect-error 리셋 원인은 power-on, run, debug-port뿐이다.
   mcu.vregAndChipReset.chipReset('watchdog');
 
+  simulator.realtime = true;
+  simulator.realtimeMaxLagNanos = 50_000_000;
+  simulator.wallClock = () => 0;
+  const realtime: boolean = simulator.realtime;
+  void realtime;
   simulator.execute();
   simulator.stop();
   const executing: boolean = simulator.executing;

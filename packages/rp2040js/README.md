@@ -56,7 +56,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 코어가 정의되지 않은 명령이나 UDF를 실행하거나 버스 에러 접근(미매핑 주소, 비정렬 32·16비트, XIP_CTRL `CTRL.ERR_BADWRITE`가 1(리셋값)일 때의 XIP 미러 쓰기)을 하면 HardFault 예외로 진입한다. HardFault·NMI 처리 중 다시 fault가 나면 코어가 lockup으로 멈추고 `Lockup:` 오류 로그를 남긴다. 시계와 주변장치는 다음 알람까지 계속 진행한다. 리셋만 lockup을 푼다. 자세한 규칙은 [HardFault와 lockup](https://github.com/cp949/rp2040js/blob/main/docs/design/05-hardfault.md)에 있다.
 - NVIC pending은 래치다. 주변장치가 IRQ 라인을 올리면 pending이 되고, 라인이 내려가도 남는다. 예외 진입이나 `ICPR` 쓰기만 지우고, 처리 중이 아니고 라인이 아직 high인 IRQ는 `ICPR`로 지워지지 않는다. 처리기에서 돌아올 때 라인이 여전히 high이면 다시 pending이 된다.
 - 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
-- 코어가 WFI·WFE로 대기 중이거나 lockup이면 `execute()`는 다음 가상 시계 알람까지 시계를 건너뛴다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로만 기다린다. 다음 입력이 코어를 풀면 이어서 실행한다.
+- `simulator.realtime`이 꺼져 있고(기본) 코어가 WFI·WFE로 대기 중이거나 lockup이면 `execute()`는 다음 가상 시계 알람까지 시계를 건너뛴다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로만 기다린다. 다음 입력이 코어를 풀면 이어서 실행한다.
   - WFI는 PRIMASK를 무시했을 때 활성 예외를 선점할 우선순위의 pending 예외가 있으면 풀린다. 진입할 때 이미 있으면 잠들지 않는다. IRQ 라인(GPIO 입력, `uart.feedByte()` 등), SysTick, ICSR·NVIC `ISPR` 쓰기와 pending IRQ를 enable하는 `ISER`, 우선순위 레지스터 쓰기가 해당한다. 비활성 IRQ는 대기를 풀지 않는다.
   - 대기를 푼 예외는 다음 명령 경계에서 받는다. PRIMASK=1이면 깨어나기만 하고 예외는 받지 않는다.
   - WFE는 이벤트 레지스터나 지금 선점할 수 있는 pending 예외로 풀린다. SCR.SEVONPEND가 켜져 있으면 비활성 IRQ를 포함해 새로 pending된 예외가 이벤트를 세운다. SCR의 SLEEPDEEP·SLEEPONEXIT는 저장만 한다.
@@ -70,6 +70,11 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
   - `rp2040.step(core)`는 `core`(기본값 core0)가 명령 하나를 실행할 때까지 돌고, 그 사이 다른 코어의 차례가 오면 그 코어도 실행한다. `rp2040.stepAlone(core)`는 `core`만 명령 하나를 실행한다. 둘 다 시계는 진행하지 않고, 리셋으로 잡혀 있는 core1은 실행하지 않는다.
   - 어느 코어가 `BKPT`를 실행해도 `onBreak`를 부른다.
 - 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
+- `simulator.realtime = true`이면 가상 시계가 실제 경과 시간(`simulator.wallClock()`, 기본 `performance.now()`)을 앞서지 않는다. 사람이 보는 화면에서 펌웨어의 `sleep`과 깜박임을 실물 빠르기로 보일 때 쓴다.
+  - 코어가 잠든 동안에는 다음 알람이 더 뒤이거나 알람이 없어도 실제 경과 시각까지만 시계를 진행한다. 명령을 실행할 때는 실제 시각을 한 명령 넘게 앞서지 않는다.
+  - 실제 시각보다 `simulator.realtimeMaxLagNanos`(기본 50 ms) 넘게 뒤처지면 넘은 시간을 버린다. 실행 타이머가 늦게 돌거나 계산이 실제보다 느려도 뒤의 `sleep`이 짧아지지 않는다. 상한 안의 밀림은 따라잡는다.
+  - 실제보다 느리게 도는 계산은 빨라지지 않는다.
+  - 기준점은 `realtime`을 켜는 순간과, `stop()` 뒤 다시 `execute()`하는 순간이다. 멈춘 동안의 실제 시간은 따라잡지 않는다.
 
 ## 주변장치 연결
 

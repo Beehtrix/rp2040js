@@ -461,6 +461,40 @@ describe('CoreScheduler 실행 한 걸음(executeNext)', () => {
     expect(fired).toBe(1);
   });
 
+  // 실제 시간 맞춤(Simulator.realtime)이 잠든 동안 실제 시각을 앞지르지 않게 하는 경계다.
+  it('두 코어 모두 실행 대상이 아니고 다음 알람이 untilNanos보다 뒤면 시계를 untilNanos까지만 진행한다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].waiting = true;
+    let fired = 0;
+    clock.createAlarm(() => fired++).schedule(800);
+    // 400 ns는 8 ns 명령 50개 분량이다. 걸음 자체 1을 더한다
+    expect(rp2040.scheduler.executeNext(clock, 400)).toBe(51);
+    expect(clock.nanos).toBe(400);
+    expect(fired).toBe(0);
+    // 알람보다 뒤의 untilNanos는 알람까지만 진행한다
+    expect(rp2040.scheduler.executeNext(clock, 2000)).toBe(51);
+    expect(clock.nanos).toBe(800);
+    expect(fired).toBe(1);
+  });
+
+  it('두 코어 모두 실행 대상이 아니고 알람이 없어도 untilNanos가 있으면 그 시각까지 진행한다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].waiting = true;
+    expect(rp2040.scheduler.executeNext(clock, 400)).toBe(51);
+    expect(clock.nanos).toBe(400);
+  });
+
+  it('시계가 이미 untilNanos에 닿았으면 잠든 동안 0을 돌려주고 시계를 진행하지 않는다', () => {
+    const { clock, rp2040 } = create();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].waiting = true;
+    clock.createAlarm(() => {}).schedule(800);
+    expect(rp2040.scheduler.executeNext(clock, 0)).toBe(0);
+    expect(clock.nanos).toBe(0);
+  });
+
   it.each(['step', 'stepAlone'] as const)(
     '%s는 코어 시각만 늘리고 시계는 진행하지 않는다',
     (method) => {

@@ -276,3 +276,117 @@ describe('Simulator 실행 중 예외', () => {
     sim.stop();
   });
 });
+
+// 실제 시간 맞춤(realtime). 가상 시계가 실제 경과 시간을 앞서지 않는지 본다.
+// 실제 시각은 wallClock을 바꿔 넣고, 실행 타이머는 가짜 타이머로 돌려 결과가 결정적이다.
+describe('Simulator 실제 시간 맞춤(realtime)', () => {
+  const MS = 1e6;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** core0을 WFI로 재운 시뮬레이터. 실제 시각은 `wall.ms`다. bootrom이 없어 core1은 실행하지 않는다. */
+  function createRealtimeSimulator() {
+    vi.useFakeTimers();
+    const created = createSimulator();
+    const wall = { ms: 0 };
+    created.sim.wallClock = () => wall.ms;
+    created.sim.realtime = true;
+    created.rp2040.core.waiting = true;
+    return { ...created, wall };
+  }
+
+  /**
+   * 실제 시각을 ms만큼 옮기며 실행 타이머를 돌린다.
+   * 실제 실행 타이머는 수 ms마다 돈다. 한 번에 상한(50 ms)보다 크게 옮기면 넘은 시간을 버리므로 10 ms씩 나눈다.
+   */
+  function elapse(wall: { ms: number }, ms: number) {
+    for (let left = ms; left > 0; left -= 10) {
+      wall.ms += Math.min(10, left);
+      vi.advanceTimersByTime(1);
+    }
+  }
+
+  it('코어가 잠든 동안 시계를 다음 알람이 아니라 실제 경과 시간까지만 진행한다', () => {
+    const { sim, clock, wall } = createRealtimeSimulator();
+    const fired = vi.fn();
+    clock.createAlarm(fired).schedule(1000 * MS);
+    sim.execute();
+    expect(clock.nanos).toEqual(0);
+    elapse(wall, 100);
+    expect(clock.nanos).toEqual(100 * MS);
+    expect(fired).not.toHaveBeenCalled();
+    elapse(wall, 900);
+    expect(fired).toHaveBeenCalledTimes(1);
+    expect(clock.nanos).toEqual(1000 * MS);
+    sim.stop();
+  });
+
+  it('명령을 실행하는 동안에도 시계는 실제 경과 시간을 한 명령 넘게 앞서지 않는다', () => {
+    const { sim, rp2040, clock, wall } = createRealtimeSimulator();
+    rp2040.core.waiting = false;
+    rp2040.writeUint16(0x20000000, 0xe7fe); // b .
+    sim.execute();
+    expect(clock.nanos).toEqual(0);
+    elapse(wall, 0.001);
+    // b는 125 MHz에서 2사이클(16 ns)이다
+    expect(clock.nanos).toBeGreaterThanOrEqual(1000);
+    expect(clock.nanos).toBeLessThan(1000 + 16);
+    sim.stop();
+  });
+
+  it('실제 시각보다 realtimeMaxLagNanos 넘게 뒤처지면 넘은 시간을 버린다', () => {
+    const { sim, clock, wall } = createRealtimeSimulator();
+    expect(sim.realtimeMaxLagNanos).toEqual(50 * MS);
+    clock.createAlarm(() => {}).schedule(30 * MS);
+    sim.execute();
+    // 실행 타이머가 1초 동안 돌지 못한 경우다(탭이 가려진 브라우저 등)
+    wall.ms += 1000;
+    vi.advanceTimersByTime(1);
+    expect(clock.nanos).toEqual(50 * MS);
+    elapse(wall, 10);
+    expect(clock.nanos).toEqual(60 * MS);
+    sim.stop();
+  });
+
+  it('멈췄다가 다시 실행하면 멈춘 동안의 실제 시간을 따라잡지 않는다', () => {
+    const { sim, clock, wall } = createRealtimeSimulator();
+    sim.execute();
+    elapse(wall, 10);
+    expect(clock.nanos).toEqual(10 * MS);
+    sim.stop();
+    wall.ms += 5000;
+    sim.execute();
+    expect(clock.nanos).toEqual(10 * MS);
+    elapse(wall, 5);
+    expect(clock.nanos).toEqual(15 * MS);
+    sim.stop();
+  });
+
+  it('실행 중에 realtime을 켜면 켠 시점부터 실제 시간에 맞춘다', () => {
+    const { sim, clock, wall } = createRealtimeSimulator();
+    sim.realtime = false;
+    sim.execute();
+    wall.ms = 1000;
+    sim.realtime = true;
+    const fired = vi.fn();
+    clock.createAlarm(fired).schedule(1000 * MS);
+    elapse(wall, 100);
+    expect(clock.nanos).toEqual(100 * MS);
+    expect(fired).not.toHaveBeenCalled();
+    sim.stop();
+  });
+
+  it('realtime이 꺼져 있으면 wallClock을 읽지 않고 잠든 동안 다음 알람으로 건너뛴다', () => {
+    const { sim, clock } = createRealtimeSimulator();
+    sim.realtime = false;
+    const wallClock = vi.fn(() => 0);
+    sim.wallClock = wallClock;
+    clock.createAlarm(() => {}).schedule(1000 * MS);
+    sim.execute();
+    expect(clock.nanos).toEqual(1000 * MS);
+    expect(wallClock).not.toHaveBeenCalled();
+    sim.stop();
+  });
+});

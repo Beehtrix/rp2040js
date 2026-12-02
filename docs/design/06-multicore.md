@@ -39,6 +39,7 @@
    - 코어 시각은 명령의 사이클 수 × 그 명령 시작 시점의 clk_sys 주기만큼 늘어난다.
 3. 시계를 실행 대상 코어 시각의 최솟값까지 진행한다. 시계 알람은 이 진행 안에서 처리된다.
 4. 실행 대상이 없으면 다음 알람까지 시계를 진행한다. 알람이 없으면 실행 루프를 끝내고 `setTimeout`으로 양보한다. `CoreScheduler.executeNext()`가 이 처리를 한다.
+   - 실제 시간 맞춤(`Simulator.realtime`)은 `executeNext(clock, untilNanos)`로 상한을 준다. 다음 알람이 상한보다 뒤거나 알람이 없으면 상한까지만 진행한다. 상한에 이미 닿았으면 진행하지 않고 0을 돌려준다.
 5. chip dormant면 시계도 진행하지 않고 루프를 끝낸다. 지금과 같다.
 
 - 단일 코어와 같은 결과: core1이 실행 대상이 아닌 동안 시계 진행은 지금과 같다. 명령마다 `cycles × clk_sys 주기`만큼 진행한다. 기존 타이밍 테스트의 기대값은 바뀌지 않는다.
@@ -52,7 +53,7 @@
   - `executeNext(clock)`이 1~3번 단계와 4·5번 단계를 한 걸음으로 묶는다. `Simulator.execute()`가 이 걸음을 되풀이한다. 시계를 진행하는 것은 `executeNext`뿐이다.
   - `rp2040.step()`·`stepAlone()`은 같은 클래스의 `step()`·`stepAlone()`에 위임한다. 2번 단계만 실행하고 시계는 진행하지 않는다.
   - 코어 시각은 `CoreScheduler.aheadNanos[core.index]`다. 코어 리셋(PSM의 core1 리셋 포함)이 `resetCoreTime()`으로 0으로 돌린다. 코어 리셋은 `scheduler.debugHalted`를 바꾸지 않는다.
-  - `executeNext`는 소비한 예산을 돌려준다. 명령 하나는 1이고, 알람까지 건너뛴 시간은 그 시간에 실행했을 명령 수를 더한다. 0이면 chip dormant이거나 실행 대상도 알람도 없다는 뜻이고, `Simulator`는 루프를 끝내고 호스트에 양보한다. `Simulator.execute()`의 상한(1,000,000)은 이 예산에 적용한다.
+  - `executeNext`는 소비한 예산을 돌려준다. 명령 하나는 1이고, 알람까지 건너뛴 시간은 그 시간에 실행했을 명령 수를 더한다. 0이면 chip dormant이거나, 실행 대상도 알람도 없거나, 실행 대상 없이 `untilNanos`에 닿았다는 뜻이고, `Simulator`는 루프를 끝내고 호스트에 양보한다. `Simulator.execute()`의 상한(1,000,000)은 이 예산에 적용한다.
   - 실행 순서 코드는 현재 코어(`rp2040.currentCore`)를 바꾸지 않는다.
 
 ## SIO FIFO
