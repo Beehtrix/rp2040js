@@ -189,6 +189,28 @@ describe('Simulator 알람 없는 대기', () => {
       expect(sim.executing).toEqual(true);
       expect(vi.getTimerCount()).toEqual(1);
       sim.stop();
+      expect(vi.getTimerCount()).toEqual(0);
+    },
+  );
+
+  // 0ns 알람은 nanosToNextAlarm이 0이라 알람 없음과 구분되지 않는다. hasAlarm으로 판정해야 울린다.
+  it.each([0, 1000])(
+    'WFI 대기로 양보하던 중 %dns 뒤 알람이 새로 생기면 다음 타이머 실행에서 그 시점까지 시계를 진행한다',
+    (delayNanos) => {
+      vi.useFakeTimers();
+      const { sim, rp2040, clock, tick } = createIdleSimulator();
+      rp2040.core.waiting = true;
+      sim.execute();
+      vi.advanceTimersByTime(10);
+      const fired = vi.fn();
+      clock.createAlarm(fired).schedule(delayNanos);
+      vi.advanceTimersByTime(10);
+      expect(fired).toHaveBeenCalledTimes(1);
+      expect(clock.nanos).toEqual(delayNanos);
+      // 알람까지 한 번만 건너뛰고, 알람이 다시 없으면 양보로 돌아간다.
+      expect(tick).toHaveBeenCalledTimes(1);
+      expect(sim.executing).toEqual(true);
+      sim.stop();
     },
   );
 

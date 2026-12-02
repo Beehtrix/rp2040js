@@ -48,7 +48,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 코어가 정의되지 않은 명령이나 UDF를 실행하거나 버스 에러 접근(미매핑 주소, 비정렬 32·16비트, XIP 미러 쓰기)을 하면 HardFault 예외로 진입한다. HardFault·NMI 처리 중 다시 fault가 나면 코어가 lockup으로 멈추고 `Lockup:` 오류 로그를 남긴다. 시계와 주변장치는 다음 알람까지 계속 진행한다. 리셋만 lockup을 푼다. 자세한 규칙은 [HardFault와 lockup](https://github.com/cp949/rp2040js/blob/main/docs/design/05-hardfault.md)에 있다.
 - 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
 - 코어가 WFI·WFE로 대기 중이거나 lockup이면 `execute()`는 다음 가상 시계 알람까지 시계를 건너뛴다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로만 기다린다. 다음 입력이 코어를 풀면 이어서 실행한다.
-  - 새로 올라온 NVIC 외부 IRQ 라인(GPIO 입력, `uart.feedByte()` 등)은 대기를 푼다.
+  - NVIC에서 활성화된 외부 IRQ 라인(GPIO 입력, `uart.feedByte()` 등)이 새로 올라오면 대기를 푼다. 비활성 IRQ는 대기를 풀지 않는다.
   - `rp2040.core.reset()`은 대기와 lockup을 푼다.
 - 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
 
