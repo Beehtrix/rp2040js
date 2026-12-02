@@ -873,6 +873,18 @@ describe('RPI2C: IC_SDA_HOLD·IC_SDA_SETUP·IC_SLV_DATA_NACK_ONLY', () => {
       expect(rp2040.readUint32(address)).toBe(reset);
     },
   );
+
+  // 표 508은 SDA_SETUP 최솟값 2를, 표 502 설명은 TX_HOLD 최소 hold time을 "must be"로만 쓴다.
+  // HCNT·LCNT·SPKLEN(표 478~481, 511)과 달리 하드웨어 보정 문구가 없어 쓴 값을 그대로 돌려준다고 해석한다.
+  it('IC_SDA_SETUP 최솟값 2 미만과 IC_SDA_TX_HOLD 0은 보정하지 않고 쓴 값 그대로 저장한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    for (const value of [0, 1, 2]) {
+      rp2040.writeUint32(IC_SDA_SETUP, value);
+      expect(rp2040.readUint32(IC_SDA_SETUP)).toBe(value);
+    }
+    rp2040.writeUint32(IC_SDA_HOLD, 0x00050000);
+    expect(rp2040.readUint32(IC_SDA_HOLD)).toBe(0x00050000);
+  });
 });
 
 // 표 475: IC_TAR는 bit 11:0이다. bit 11 SPECIAL, bit 10 GC_OR_START, bit 9:0 주소.
