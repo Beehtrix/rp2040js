@@ -44,8 +44,9 @@ const STAT_FIFO_EMPTY = 1 << 1;
  */
 export class RPXIPCtrl extends BasePeripheral implements Peripheral {
   private ctrl = CTRL_RESET;
-  // 캐시 SRAM 내용. 처음은 0이다(데이터시트에 없는 가정). 표 157은 flush나 reset의 영향이 없다고 쓰므로
-  // reset()이 지우지 않고, 칩 리셋도 메인 SRAM처럼 지우지 않는다(가정).
+  // 캐시 SRAM 내용. 처음은 0이다(데이터시트에 없는 가정). 표 157은 flush나 reset의 영향이 없다고 쓰고,
+  // 에라타 RP2040-E9는 watchdog 리셋 뒤에도 내용이 남는다고 쓴다. 그래서 reset()과 칩 리셋은 지우지 않는다.
+  // 캐시가 없으므로 EN=1 동안 캐시 채우기로 내용이 바뀌는 하드웨어 동작은 일어나지 않는다.
   private readonly sramView = new DataView(new ArrayBuffer(XIP_SRAM_SIZE));
   private readonly registers = new RegisterTable([
     // 표 161: [31:2]

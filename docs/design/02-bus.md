@@ -97,12 +97,14 @@
 폴트 접근은 `RP2040.busFaults`를 올린다. 코어 명령이 낸 폴트는 HardFault가 된다. GDB의 폴트 접근은 값만 돌려주고 폴트를 내지 않는다. DMA는 접근 전후로 `busFaults`를 비교해 채널의 `READ_ERROR`·`WRITE_ERROR`로 보고 코어에는 폴트를 내지 않는다([DMA 페이싱](18-dma-pacing.md)). DMA는 32비트 비정렬 접근의 폴트 1을 오류로 세지 않는다.
 
 - XIP 미러 쓰기를 flash 배열에 반영하지 않는 점은 하드웨어와 같다. 하드웨어도 `0x10` 이외 별칭 쓰기를 flash에 반영하지 않는다(§2.6.3.6 표 156). 미러의 읽기·쓰기 차이는 결함이 아니다.
-- XIP 캐시 SRAM 창(`0x15000000`)의 처음 내용은 0이다. 데이터시트는 처음 내용을 쓰지 않으므로 가정이다.
-- 칩 리셋(`RP2040.reset()`)은 XIP 캐시 SRAM 내용을 지우지 않는다. 메인 SRAM도 리셋이 지우지 않으므로(`reset()`의 주석, 코드에 SRAM을 채우는 곳이 없다) 같게 맞춘 가정이다. `FLUSH`·`EN` 전환·XIP_CTRL 레지스터 리셋이 내용을 지우지 않는 것은 표 157 "flush나 reset의 영향을 받지 않음"을 따른다.
+- XIP 캐시 SRAM 창(`0x15000000`)의 처음 내용은 0이다. 데이터시트는 전원을 켠 직후 내용을 쓰지 않으므로 가정이다.
+- `FLUSH`와 리셋은 내용을 지우지 않는다. 표 157은 "cache-as-SRAM contents is not affected by flush or reset"이라고 쓰지만 어느 리셋인지 정하지 않는다. 에라타 RP2040-E9는 watchdog 리셋이 캐시를 다시 켜고 내용은 남는다고 쓴다. 그래서 XIP_CTRL 레지스터 리셋과 칩 리셋(`RP2040.reset()`, watchdog 리셋의 기본 처리)은 내용을 지우지 않고 `CTRL.EN`만 1로 돌린다.
+- `POWER_DOWN`은 내용을 지우지 않는다(표 156 "They retain state").
+- `EN` 전환은 내용을 지우지 않는다. 캐시를 모델링하지 않아서다. 하드웨어는 `EN`이 1인 동안 캐시가 flash 읽기를 같은 데이터 메모리에 채우므로 내용이 바뀔 수 있다. 표 156(EN이 1이면 cache-as-SRAM 접근이 cache data RAM에 영향이 없다)과 표 157(flush는 data memory를 지우지 않는다)에서 끌어낸 해석이다.
 - XIP 캐시 SRAM은 캐시를 모델링하지 않는다. `CTR_ACC`·`CTR_HIT`은 0을 읽는다. 일부만 세면 틀린 값이 되기 때문이다.
 - XIP 스트리밍(`STREAM_ADDR`·`STREAM_CTR`·`STREAM_FIFO`, DREQ), XIP_AUX(`0x50400000`), 에라타 RP2040-E8은 모델링하지 않는다. XIP_AUX는 모델 없는 슬레이브로 남는다.
 - SSI 직렬 모드 중 XIP 읽기는 flash 값을 돌려준다. 데이터시트는 결과를 정하지 않고, 그 구간의 코드가 SRAM에 있어야 한다고만 쓴다(§2.8.3.1.3).
-- `bootFromFlash()`는 bootrom을 건너뛰고 부트 2단계를 flash에서 바로 실행한다. 실제 부팅과 다른 단축 경로다. 부트 2단계가 XIP 캐시 SRAM을 쓰는 순서는 거치지 않는다.
+- `bootFromFlash()`는 bootrom을 건너뛰고 부트 2단계를 flash에서 바로 실행한다. 실제 부팅과 다른 단축 경로다. 실제 flash 부팅도 XIP 캐시 SRAM을 쓰지 않는다. bootrom은 부트 2단계를 메인 SRAM(SRAM5)에 복사해 실행한다(§2.8.1).
 - XIP flash `0x10` 쓰기는 flash 배열을 바꾼다. 하드웨어는 태그가 맞는 캐시 라인만 해제한다(§2.6.3.6 표 156). 테스트와 데모가 이 쓰기로 벡터 테이블과 코드를 준비한다.
 - 원자적 별칭 주소 읽기는 별칭 비트를 포함한 offset(`address & 0x3fff`)을 주변장치에 넘긴다. §2.1.2에는 별칭 읽기의 반환값 근거가 없다. SIO와 USB DPRAM에는 버스 수준 원자적 별칭이 없다(§2.1.2, §4.1.2.7).
 - 별칭 쓰기가 합칠 현재 값은 `BasePeripheral.peekUint32`가 정한다. 기본은 `readUint32`와 같다. I2C·UART·SPI·SSI는 칩의 bus interposer가 별칭 쓰기를 읽기-수정-쓰기로 바꾸므로(§2.1.2) 읽기 부작용이 그대로 일어난다. 예: `UARTDR` SET 별칭 쓰기는 RX FIFO의 문자를 하나 꺼낸다. 칩이 별칭을 직접 처리하는 주변장치는 읽기 없이 적용한다. 그래서 ADC `FIFO`와 PIO `RXFn`은 `peekUint32`가 0을 돌려주고, 별칭 쓰기가 FIFO를 꺼내지 않는다. USB는 interposer 목록에 없으므로 칩이 별칭을 직접 처리한다(§2.1.2). 그런데 호스트 모드 `SIE_STATUS`의 읽기 확인(ack)은 별칭 쓰기에서도 일어난다. 이 차이가 관찰되는 시나리오를 찾지 못해 고치지 않았다.
