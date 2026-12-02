@@ -222,7 +222,7 @@ describe('RP2040', () => {
       expect(rp2040.core.IPSR).toEqual(0);
     });
 
-    it('should clear the pending interrupt flag in exceptionEntry() for user IRQs (> 25)', () => {
+    it('ISPR로 세운 소프트웨어 IRQ 31은 진입할 때 pending이 지워진다', () => {
       const INT31 = 1 << 31;
       const INT31_HANDLER = 0x10003100;
       const EXC_INT31 = 16 + 31;
@@ -251,12 +251,12 @@ describe('RP2040', () => {
       expect(rp2040.core.pendingInterrupts).toBe(0x11);
     });
 
-    it('writing to NVIC_ICPR should clear corresponding pending interrupt bits', () => {
+    it('NVIC_ICPR 쓰기는 쓴 비트의 pending을 지운다', () => {
       const rp2040 = new RP2040();
       rp2040.core.pendingInterrupts = 0xff00000f;
       rp2040.writeUint32(NVIC_ICPR, 0x1000000f);
-      // Only the high 6 bits are actually cleared (see commit 5bc96994 for details)
-      expect(rp2040.readUint32(NVIC_ISPR)).toBe(0xef00000f);
+      // 하드웨어 IRQ 0~3도 라인이 low라 지워진다. 라인이 high인 경우는 nvic.spec.ts가 확인한다.
+      expect(rp2040.readUint32(NVIC_ISPR)).toBe(0xef000000);
     });
 
     it('writing to NVIC_ISER should set the corresponding enabled interrupt bits', () => {

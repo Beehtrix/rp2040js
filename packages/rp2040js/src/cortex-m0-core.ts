@@ -1,4 +1,3 @@
-import { MAX_HARDWARE_IRQ } from './irq.js';
 import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
 /* oxlint-disable eslint/no-unused-vars */
@@ -97,7 +96,8 @@ export class CortexM0Core {
   public interruptNMIMask = 0;
   pendingInterrupts: number = 0;
   enabledInterrupts: number = 0;
-  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤 high인 라인은 다시 pending이 된다.
+  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋, ICPR 쓰기, IRQ 예외 진입이 pending을 지운 뒤
+  // high인 라인은 다시 pending이 된다.
   private irqLineLevels = 0;
   interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
   pendingNMI: boolean = false;
@@ -532,7 +532,9 @@ export class CortexM0Core {
     if (this.pendingNMI) {
       return EXC_NMI;
     }
-    const { svCallPriority, systickPriority, pendSVPriority, pendingInterrupts } = this;
+    const { svCallPriority, systickPriority, pendSVPriority } = this;
+    // VECTPENDING은 enable 레지스터를 반영한다(표 106). PRIMASK는 반영하지 않는다.
+    const pendingInterrupts = this.pendingInterrupts & this.enabledInterrupts;
     for (let priority = 0; priority < LOWEST_PRIORITY; priority++) {
       const levelInterrupts = pendingInterrupts & this.interruptPriorities[priority];
       if (this.pendingSVCall && priority === svCallPriority) {
@@ -553,6 +555,14 @@ export class CortexM0Core {
       }
     }
     return 0;
+  }
+
+  /**
+   * IRQ pending을 지운다. NVIC ICPR 쓰기와 IRQ 예외 진입이 부른다.
+   * 라인이 high인 레벨 IRQ는 다시 pending이 된다.
+   */
+  clearPendingInterrupts(mask: number) {
+    this.pendingInterrupts = (this.pendingInterrupts & ~mask) | (this.irqLineLevels & mask);
   }
 
   setInterrupt(irq: number, value: boolean) {
@@ -673,9 +683,9 @@ export class CortexM0Core {
       if (levelInterrupts) {
         for (let interruptNumber = 0; interruptNumber < 32; interruptNumber++) {
           if (levelInterrupts & (1 << interruptNumber)) {
-            if (interruptNumber > MAX_HARDWARE_IRQ) {
-              this.pendingInterrupts &= ~(1 << interruptNumber);
-            }
+            // 진입은 pending을 지운다. 라인이 high인 레벨 IRQ는 다시 pending이 된다.
+            // ARMv6-M은 처리기에서 돌아올 때 라인을 다시 읽는다. 이 모델은 진입할 때 다시 pending으로 둔다(근사).
+            this.clearPendingInterrupts(1 << interruptNumber);
             this.exceptionEntry(16 + interruptNumber);
             return true;
           }

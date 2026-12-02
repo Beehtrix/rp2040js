@@ -1,4 +1,3 @@
-import { MAX_HARDWARE_IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -94,14 +93,14 @@ export class RPPPB extends BasePeripheral implements Peripheral {
         return 0x410cc601; /* Verified against actual hardware */
 
       case ICSR: {
-        const pendingInterrupts =
-          core.pendingInterrupts || core.pendingPendSV || core.pendingSystick || core.pendingSVCall;
+        // ISRPENDING은 enable된 외부 IRQ의 pending만 센다(가정: VECTPENDING과 같이 enable을 반영한다).
+        const isrPending = (core.pendingInterrupts & core.enabledInterrupts) !== 0;
         const vectPending = core.vectPending;
         return (
           (core.pendingNMI ? NMIPENDSET : 0) |
           (core.pendingPendSV ? PENDSVSET : 0) |
           (core.pendingSystick ? PENDSTSET : 0) |
-          (pendingInterrupts ? ISRPENDING : 0) |
+          (isrPending ? ISRPENDING : 0) |
           (vectPending << VECTPENDING_SHIFT) |
           ((core.IPSR & VECTACTIVE_MASK) << VECTACTIVE_SHIFT)
         );
@@ -172,8 +171,6 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     const { rp2040 } = this;
     const { core } = rp2040;
 
-    const hardwareInterruptMask = (1 << MAX_HARDWARE_IRQ) - 1;
-
     switch (offset) {
       case ICSR: {
         // 새로 pending이 된 예외가 있는지 모아 대기 해제·SEVONPEND 판단에 넘긴다
@@ -218,7 +215,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
         return;
       }
       case NVIC_ICPR:
-        core.pendingInterrupts &= ~value | hardwareInterruptMask;
+        core.clearPendingInterrupts(value);
         return;
       case NVIC_ISER:
         core.enabledInterrupts |= value;

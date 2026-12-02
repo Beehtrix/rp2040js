@@ -26,5 +26,3 @@ export enum IRQ {
   I2C1 = 24,
   RTC = 25,
 }
-
-export const MAX_HARDWARE_IRQ = IRQ.RTC;
