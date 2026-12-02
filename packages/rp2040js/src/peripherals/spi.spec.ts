@@ -1,7 +1,9 @@
 // SSPICR(WC) 쓰기를 RP2040 버스로 확인한다. 공개 API만 쓰고 SPI0의 레지스터 주소는 데이터시트 표 526을 따른다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { DREQChannel } from './dma.js';
 
 const SPI0_BASE = 0x4003c000;
 const SSPDR = SPI0_BASE + 0x008;
@@ -58,5 +60,35 @@ describe('RPSPI: SSPICR', () => {
     expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toEqual(SSPRORINTR);
     rp2040.writeUint32(SSPICR, RORIC);
     expect(rp2040.readUint32(SSPRIS) & SSPRORINTR).toEqual(0);
+  });
+});
+
+// 리셋 직후 TX FIFO는 비어 있어 반 이하다. 그래서 TXRIS가 1이다(표 524 리셋값 0x8).
+describe('RPSPI: 리셋 직후 SSPRIS', () => {
+  const SSPIMSC = SPI0_BASE + 0x014;
+  const SSPMIS = SPI0_BASE + 0x01c;
+  const TXRIS = 1 << 3;
+  const NVIC_ISPR = 0xe000e200;
+  const SPI0_IRQ = IRQ.SPI0;
+
+  it('생성 직후와 reset() 뒤 SSPRIS는 TXRIS만 켜진 0x8이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(SSPRIS)).toBe(TXRIS);
+    // 전송을 멈춰 TX FIFO를 반 넘게 채우면 TXRIS가 내려간다
+    rp2040.spi[0].onTransmit = () => {};
+    for (let i = 0; i < 6; i++) {
+      rp2040.writeUint32(SSPDR, i);
+    }
+    expect(rp2040.readUint32(SSPRIS) & TXRIS).toBe(0);
+    rp2040.reset();
+    expect(rp2040.readUint32(SSPRIS)).toBe(TXRIS);
+    expect(rp2040.dma.dreq[DREQChannel.DREQ_SPI0_TX]).toBe(true);
+  });
+
+  it('TXIM을 켜면 SSPMIS에 TXMIS가 서고 SPI0_IRQ가 pending이 된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPIMSC, TXRIS);
+    expect(rp2040.readUint32(SSPMIS)).toBe(TXRIS);
+    expect(rp2040.readUint32(NVIC_ISPR) & (1 << SPI0_IRQ)).toBe(1 << SPI0_IRQ);
   });
 });

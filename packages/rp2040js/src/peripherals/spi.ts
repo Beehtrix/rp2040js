@@ -152,8 +152,9 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     this.clockDivisor = 0;
     this.intRaw = 0;
     this.intEnable = 0;
-    this.updateDMATx();
-    this.updateDMARx();
+    // 빈 TX FIFO는 반 이하다. 그래서 TXRIS가 1이다(표 524 리셋값).
+    // fifosUpdated()가 TXRIS·RXRIS와 DMA 요청을 다시 정한다.
+    this.fifosUpdated();
     this.checkInterrupts();
   }
 

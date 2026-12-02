@@ -142,6 +142,10 @@ const RESTART = 1 << 10;
 const STOP = 1 << 9;
 const CMD = 1 << 8; // 0 for write, 1 for read
 
+// IC_INTR_MASK 리셋값과 쓰기 비트(데이터시트 표 483)
+const INTR_MASK_RESET = 0x8ff;
+const INTR_MASK_BITS = 0x1fff;
+
 export class RPI2C extends BasePeripheral implements Peripheral {
   private state = I2CState.Idle;
   private busy = false;
@@ -170,7 +174,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   slaveAddress = 0x55;
   abortSource = 0;
   intRaw = 0;
-  intEnable = 0;
+  intEnable = INTR_MASK_RESET;
   private spikelen = 0x07;
 
   get intStatus() {
@@ -223,7 +227,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.slaveAddress = 0x55;
     this.abortSource = 0;
     this.intRaw = 0;
-    this.intEnable = 0;
+    this.intEnable = INTR_MASK_RESET;
     this.spikelen = 0x07;
     this.checkInterrupts();
   }
@@ -530,6 +534,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
             this.warn('Unimplemented write to IC_SDA_HOLD');
           }
         }
+        return;
+
+      case IC_INTR_MASK:
+        // 표 483: bit 12:0이 RW다
+        this.intEnable = value & INTR_MASK_BITS;
+        this.checkInterrupts();
         return;
 
       case IC_RX_TL:
