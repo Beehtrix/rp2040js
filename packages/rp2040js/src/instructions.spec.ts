@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { RP2040TestDriver } from '../test-utils/test-driver-rp2040.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
-import { RAM_START_ADDRESS, RP2040 } from './rp2040.js';
+import { RAM_START_ADDRESS } from './rp2040.js';
 import {
   opcodeADCS,
   opcodeADDS1,
@@ -77,8 +77,6 @@ import {
   opcodeSXTB,
   opcodeSXTH,
   opcodeTST,
-  opcodeUDF,
-  opcodeUDF2,
   opcodeUXTB,
   opcodeUXTH,
   opcodeWFI,
@@ -872,6 +870,32 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.pc).toEqual(0x20000004);
   });
 
+  // 해석: ARMv6-M MSR은 SYSm 0~3(APSR·IAPSR·EAPSR·XPSR)에서 APSR 플래그만 쓰고 IPSR·EPSR 쓰기는 무시한다.
+  it.each([
+    ['iapsr', 1],
+    ['eapsr', 2],
+    ['xpsr', 3],
+  ])('`msr %s, r0`는 APSR 플래그만 쓰고 IPSR은 바꾸지 않는다', async (_name, sysm) => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMSR(sysm, r0));
+    await cpu.setRegisters({ r0: 0xf0000015 >>> 0, N: false, Z: false, C: false, V: false });
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect([registers.N, registers.Z, registers.C, registers.V]).toEqual([true, true, true, true]);
+    expect(registers.xPSR & 0x3f).toEqual(0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
+  it('`msr ipsr, r0`는 IPSR을 바꾸지 않는다', async () => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMSR(5, r0)); // 5 == ipsr
+    await cpu.setRegisters({ r0: 0x15 });
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect(registers.xPSR & 0x3f).toEqual(0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
   it('should execute a `movs r5, #128` instruction', async () => {
     await cpu.setPC(0x20000000);
     await cpu.writeUint16(0x20000000, opcodeMOVS(r5, 128));
@@ -1002,7 +1026,8 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.setPC(0x20000000);
     await cpu.writeUint16(0x20000000, opcodeLDRSB(r5, r3, r5));
     await cpu.setRegisters({ r3: 0x20000000, r5: 6 });
-    await cpu.writeUint32(0x20000006, 0x85);
+    // 0x20000006은 워드 정렬이 아니어서 32비트 쓰기는 0x20000004로 내림 정렬된다
+    await cpu.writeUint16(0x20000006, 0x85);
     await cpu.singleStep();
     const registers = await cpu.readRegisters();
     expect(registers.r5).toEqual(0xffffff85);
@@ -1017,28 +1042,6 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.singleStep();
     const registers = await cpu.readRegisters();
     expect(registers.r5).toEqual(0xfffff055);
-  });
-
-  it('should execute a `udf 1` instruction', () => {
-    const breakMock = vi.fn();
-    const rp2040 = new RP2040();
-    rp2040.core.PC = 0x20000000;
-    rp2040.writeUint16(0x20000000, opcodeUDF(0x1));
-    rp2040.onBreak = breakMock;
-    rp2040.step();
-    expect(rp2040.core.PC).toEqual(0x20000002);
-    expect(breakMock).toHaveBeenCalledWith(1);
-  });
-
-  it('should execute a `udf.w #0` (T2 encoding) instruction', () => {
-    const breakMock = vi.fn();
-    const rp2040 = new RP2040();
-    rp2040.core.PC = 0x20000000;
-    rp2040.writeUint32(0x20000000, opcodeUDF2(0));
-    rp2040.onBreak = breakMock;
-    rp2040.step();
-    expect(rp2040.core.PC).toEqual(0x20000004);
-    expect(breakMock).toHaveBeenCalledWith(0);
   });
 
   it('should execute a `lsls r5, r5, #18` instruction', async () => {
@@ -1517,13 +1520,13 @@ describe('Cortex-M0+ Instruction Set', () => {
 
     await cpu.singleStep();
     if (cpu instanceof RP2040TestDriver) {
-      expect(cpu.rp2040.core.pendingSVCall).toEqual(true);
+      expect(cpu.rp2040.core.nvic.isSystemPending(EXC_SVCALL)).toEqual(true);
     }
 
     await cpu.singleStep(); // SVCall handler should run here
     const registers2 = await cpu.readRegisters();
     if (cpu instanceof RP2040TestDriver) {
-      expect(cpu.rp2040.core.pendingSVCall).toEqual(false);
+      expect(cpu.rp2040.core.nvic.isSystemPending(EXC_SVCALL)).toEqual(false);
     }
     expect(registers2.pc).toEqual(SVCALL_HANDLER + 2);
     expect(registers2.r0).toEqual(0x55);

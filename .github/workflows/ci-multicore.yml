@@ -1,0 +1,76 @@
+name: Test Multicore
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+jobs:
+  test-multicore:
+    name: pico_multicore 검사 펌웨어
+    runs-on: ubuntu-26.04
+    # 정상 작업은 캐시가 없을 때 5분 안팎이다. 다운로드가 멈추면 기본 360분까지 기다리므로 20분에서 끊는다.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache Pico SDK
+        id: cache-pico-sdk
+        uses: actions/cache@v6
+        with:
+          path: ~/pico
+          key: ${{ runner.os }}-pico-sdk-2.2.0-arm-14.2.rel1-cmake-4.2.3-multicore
+      # 툴체인 설치는 ci-pico-sdk.yml의 같은 단계와 같다. apt를 쓰지 않는 이유도 그 파일에 있다.
+      # 캐시가 맞아도 펌웨어를 빌드해야 하므로 이 단계는 항상 실행한다.
+      - name: Set up the toolchain
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl_opts=(-fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180)
+          cd "$RUNNER_TEMP"
+          curl "${curl_opts[@]}" -o arm-toolchain.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+          echo "62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823  arm-toolchain.tar.xz" | sha256sum -c -
+          curl "${curl_opts[@]}" -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-linux-x86_64.tar.gz
+          echo "5bb505d5e0cca0480a330f7f27ccf52c2b8b5214c5bba97df08899f5ef650c23  cmake.tar.gz" | sha256sum -c -
+          tar -xJf arm-toolchain.tar.xz
+          tar -xzf cmake.tar.gz
+          arm_bin="$RUNNER_TEMP/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin"
+          cmake_bin="$RUNNER_TEMP/cmake-4.2.3-linux-x86_64/bin"
+          echo "$arm_bin" >> "$GITHUB_PATH"
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+          export PATH="$arm_bin:$cmake_bin:$PATH"
+          arm-none-eabi-gcc --version
+          cmake --version
+      - name: Set up the Pi Pico SDK
+        if: steps.cache-pico-sdk.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: |
+          mkdir ~/pico
+          cd ~/pico
+          git clone https://github.com/raspberrypi/pico-sdk.git --depth 1 --branch 2.2.0
+          cd pico-sdk && git submodule update --init
+      - name: Build multicore check firmware
+        working-directory: apps/demo/test/multicore
+        env:
+          # CMake 4가 SDK 번들 라이브러리의 오래된 cmake_minimum_required를 거부하지 않게 한다
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: |
+          # env의 ~는 펼쳐지지 않으므로 셸에서 정한다
+          export PICO_SDK_PATH="$HOME/pico/pico-sdk"
+          cmake -S . -B build
+          make -C build -j4
+          cp build/multicore_check.uf2 ../../multicore_check.uf2
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Build library
+        run: pnpm build
+      - name: Test multicore
+        working-directory: apps/demo
+        run: timeout 120 pnpm test:multicore

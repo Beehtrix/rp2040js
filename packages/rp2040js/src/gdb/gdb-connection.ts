@@ -1,4 +1,4 @@
-import { GDBServer, STOP_REPLY_SIGINT, STOP_REPLY_TRAP } from './gdb-server.js';
+import { GDBServer } from './gdb-server.js';
 import { gdbChecksum, gdbMessage } from './gdb-utils.js';
 
 export type GDBResponseHandler = (value: string) => void;
@@ -20,7 +20,7 @@ export class GDBConnection {
     if (data.charCodeAt(0) === 3) {
       this.server.info('BREAK');
       this.target.stop();
-      onResponse(gdbMessage(STOP_REPLY_SIGINT));
+      onResponse(gdbMessage(this.server.interruptStopReply()));
       data = data.slice(1);
     }
 
@@ -49,10 +49,11 @@ export class GDBConnection {
     }
   }
 
-  onBreakpoint() {
+  /** BKPT 정지를 알린다. `threadId`는 BKPT를 실행한 코어의 GDB 스레드 번호다(core0이 1). */
+  onBreakpoint(threadId = 1) {
     try {
-      this.onResponse(gdbMessage(STOP_REPLY_TRAP));
-    } catch (e) {
+      this.onResponse(gdbMessage(`T05thread:${threadId.toString(16)};`));
+    } catch {
       this.server.removeConnection(this);
     }
   }

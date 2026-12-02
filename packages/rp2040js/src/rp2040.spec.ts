@@ -13,6 +13,17 @@ const NVIC_ICER = 0xe000e180;
 const NVIC_ISPR = 0xe000e200;
 const NVIC_ICPR = 0xe000e280;
 
+/**
+ * 0x10 창 버스 쓰기는 flash를 바꾸지 않으므로(`docs/design/02-bus.md`) 벡터 테이블과 처리기 코드는 flash 배열에 직접 쓴다.
+ */
+function writeFlash32(rp2040: RP2040, address: number, value: number) {
+  rp2040.flashView.setUint32(address - 0x10000000, value, true);
+}
+
+function writeFlash16(rp2040: RP2040, address: number, value: number) {
+  rp2040.flashView.setUint16(address - 0x10000000, value, true);
+}
+
 describe('RP2040', () => {
   it(`should initialize PC and SP according to bootrom's vector table`, () => {
     const rp2040 = new RP2040();
@@ -64,18 +75,30 @@ describe('RP2040', () => {
       return rp2040;
     }
 
-    it('should split an unaligned halfword write across two words', () => {
+    it('비정렬 하프워드 쓰기를 두 워드로 나눠도 0x10 창은 flash를 바꾸지 않는다', () => {
       const rp2040 = createRP2040();
       rp2040.writeUint16(0x10000003, 0xbeef);
-      expect(rp2040.flash[3]).toEqual(0xef);
-      expect(rp2040.flash[4]).toEqual(0xbe);
+      expect(rp2040.flash[3]).toEqual(0xff);
+      expect(rp2040.flash[4]).toEqual(0xff);
+      expect(rp2040.busFaults).toBe(0);
     });
 
-    it.each(regions)('should access the last word of $name', ({ end }) => {
+    it.each(regions.filter(({ name }) => name !== 'flash'))(
+      'should access the last word of $name',
+      ({ end }) => {
+        const rp2040 = createRP2040();
+        rp2040.writeUint32(end - 4, 0x12345678);
+        expect(rp2040.readUint32(end - 4)).toEqual(0x12345678);
+        expect(rp2040.readUint16(end - 2)).toEqual(0x1234);
+      },
+    );
+
+    it('flash 마지막 워드는 읽을 수 있고 0x10 창 쓰기는 바꾸지 않는다', () => {
       const rp2040 = createRP2040();
-      rp2040.writeUint32(end - 4, 0x12345678);
-      expect(rp2040.readUint32(end - 4)).toEqual(0x12345678);
-      expect(rp2040.readUint16(end - 2)).toEqual(0x1234);
+      rp2040.flashView.setUint32(0xfffffc, 0x12345678, true);
+      rp2040.writeUint32(0x10fffffc, 0xdeadbeef);
+      expect(rp2040.readUint32(0x10fffffc)).toEqual(0x12345678);
+      expect(rp2040.readUint16(0x10fffffe)).toEqual(0x1234);
     });
 
     it.each(regions)('should not throw on accesses running past the end of $name', ({ end }) => {
@@ -174,13 +197,13 @@ describe('RP2040', () => {
       rp2040.core.SP = 0x20004000;
       rp2040.core.PC = 0x10004001;
       rp2040.core.registers[r0] = 0x44;
-      rp2040.core.pendingInterrupts = INT1;
-      rp2040.core.enabledInterrupts = INT1;
+      rp2040.core.nvic.setPending(INT1);
+      rp2040.core.nvic.enable(INT1);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
-      rp2040.writeUint16(INT1_HANDLER, opcodeMOVS(r0, 0x55));
-      rp2040.writeUint16(INT1_HANDLER + 2, opcodeBX(lr));
+      writeFlash32(rp2040, 0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
+      writeFlash16(rp2040, INT1_HANDLER, opcodeMOVS(r0, 0x55));
+      writeFlash16(rp2040, INT1_HANDLER + 2, opcodeBX(lr));
       // Exception handler should start at this point.
       rp2040.step(); // MOVS r0, 0x55
       expect(rp2040.core.IPSR).toEqual(EXC_INT1);
@@ -201,14 +224,14 @@ describe('RP2040', () => {
       rp2040.core.SP = 0x20004000;
       rp2040.core.PC = 0x10004001;
       rp2040.core.registers[r4] = 105;
-      rp2040.core.pendingInterrupts = INT1;
-      rp2040.core.enabledInterrupts = INT1;
+      rp2040.core.nvic.setPending(INT1);
+      rp2040.core.nvic.enable(INT1);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
-      rp2040.writeUint16(INT1_HANDLER, opcodePUSH(true, 0b01110000));
-      rp2040.writeUint16(INT1_HANDLER + 2, opcodeMOVS(r4, 42));
-      rp2040.writeUint16(INT1_HANDLER + 4, opcodePOP(true, 0b01110000));
+      writeFlash32(rp2040, 0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
+      writeFlash16(rp2040, INT1_HANDLER, opcodePUSH(true, 0b01110000));
+      writeFlash16(rp2040, INT1_HANDLER + 2, opcodeMOVS(r4, 42));
+      writeFlash16(rp2040, INT1_HANDLER + 4, opcodePOP(true, 0b01110000));
       // Exception handler should start at this point.
       rp2040.step(); // push {r4, r5, r6, lr}
       expect(rp2040.core.IPSR).toEqual(EXC_INT1);
@@ -222,7 +245,7 @@ describe('RP2040', () => {
       expect(rp2040.core.IPSR).toEqual(0);
     });
 
-    it('should clear the pending interrupt flag in exceptionEntry() for user IRQs (> 25)', () => {
+    it('ISPR로 세운 소프트웨어 IRQ 31은 진입할 때 pending이 지워진다', () => {
       const INT31 = 1 << 31;
       const INT31_HANDLER = 0x10003100;
       const EXC_INT31 = 16 + 31;
@@ -230,15 +253,15 @@ describe('RP2040', () => {
       rp2040.core.SP = 0x20004000;
       rp2040.core.PC = 0x10004001;
       rp2040.writeUint32(NVIC_ISPR, INT31); // Set IRQ31 to pending
-      rp2040.core.enabledInterrupts = INT31;
+      rp2040.core.nvic.enable(INT31);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT31 * 4, INT31_HANDLER);
-      rp2040.writeUint16(INT31_HANDLER, opcodeNOP());
-      expect(rp2040.core.pendingInterrupts).toEqual(INT31);
+      writeFlash32(rp2040, 0x10000000 + EXC_INT31 * 4, INT31_HANDLER);
+      writeFlash16(rp2040, INT31_HANDLER, opcodeNOP());
+      expect(rp2040.core.nvic.pending).toEqual(INT31);
       // Exception handler should start at this point.
       rp2040.step(); // nop
-      expect(rp2040.core.pendingInterrupts).toEqual(0); // interrupt flag has been cleared
+      expect(rp2040.core.nvic.pending).toEqual(0); // interrupt flag has been cleared
       expect(rp2040.readUint32(NVIC_ISPR)).toEqual(0);
     });
   });
@@ -246,43 +269,43 @@ describe('RP2040', () => {
   describe('NVIC registers', () => {
     it('writing to NVIC_ISPR should set the corresponding pending interrupt bits', () => {
       const rp2040 = new RP2040();
-      rp2040.core.pendingInterrupts = 0x1;
+      rp2040.core.nvic.setPending(0x1);
       rp2040.writeUint32(NVIC_ISPR, 0x10);
-      expect(rp2040.core.pendingInterrupts).toBe(0x11);
+      expect(rp2040.core.nvic.pending).toBe(0x11);
     });
 
-    it('writing to NVIC_ICPR should clear corresponding pending interrupt bits', () => {
+    it('NVIC_ICPR 쓰기는 쓴 비트의 pending을 지운다', () => {
       const rp2040 = new RP2040();
-      rp2040.core.pendingInterrupts = 0xff00000f;
+      rp2040.core.nvic.setPending(0xff00000f);
       rp2040.writeUint32(NVIC_ICPR, 0x1000000f);
-      // Only the high 6 bits are actually cleared (see commit 5bc96994 for details)
-      expect(rp2040.readUint32(NVIC_ISPR)).toBe(0xef00000f);
+      // 하드웨어 IRQ 0~3도 라인이 low라 지워진다. 라인이 high인 경우는 nvic.spec.ts가 확인한다.
+      expect(rp2040.readUint32(NVIC_ISPR)).toBe(0xef000000);
     });
 
     it('writing to NVIC_ISER should set the corresponding enabled interrupt bits', () => {
       const rp2040 = new RP2040();
-      rp2040.core.enabledInterrupts = 0x1;
+      rp2040.core.nvic.enable(0x1);
       rp2040.writeUint32(NVIC_ISER, 0x10);
-      expect(rp2040.core.enabledInterrupts).toBe(0x11);
+      expect(rp2040.core.nvic.enabled).toBe(0x11);
     });
 
     it('writing to NVIC_ICER should clear corresponding enabled interrupt bits', () => {
       const rp2040 = new RP2040();
-      rp2040.core.enabledInterrupts = 0xff;
+      rp2040.core.nvic.enable(0xff);
       rp2040.writeUint32(NVIC_ICER, 0x10);
-      expect(rp2040.core.enabledInterrupts).toBe(0xef);
+      expect(rp2040.core.nvic.enabled).toBe(0xef);
     });
 
     it('reading from NVIC_ISER/NVIC_ICER should return the current enabled interrupt bits', () => {
       const rp2040 = new RP2040();
-      rp2040.core.enabledInterrupts = 0x1;
+      rp2040.core.nvic.enable(0x1);
       expect(rp2040.readUint32(NVIC_ISER)).toEqual(0x1);
       expect(rp2040.readUint32(NVIC_ICER)).toEqual(0x1);
     });
 
     it('reading from NVIC_ISPR/NVIC_ICPR should return the current enabled interrupt bits', () => {
       const rp2040 = new RP2040();
-      rp2040.core.pendingInterrupts = 0x2;
+      rp2040.core.nvic.setPending(0x2);
       expect(rp2040.readUint32(NVIC_ISPR)).toEqual(0x2);
       expect(rp2040.readUint32(NVIC_ICPR)).toEqual(0x2);
     });
@@ -291,21 +314,24 @@ describe('RP2040', () => {
       const rp2040 = new RP2040();
       // Set the priority of interrupt number 14 to 2
       rp2040.writeUint32(0xe000e40c, 0x00800000);
-      const { interruptPriorities } = rp2040.core;
-      expect(interruptPriorities[0] | 0).toEqual(~(1 << 14));
-      expect(interruptPriorities[1]).toEqual(0);
-      expect(interruptPriorities[2]).toEqual(1 << 14);
-      expect(interruptPriorities[3]).toEqual(0);
+      const { nvic } = rp2040.core;
+      expect(nvic.exceptionPriority(16 + 14)).toBe(2);
+      // 이웃 IRQ는 리셋값 0을 유지한다
+      expect(nvic.exceptionPriority(16 + 13)).toBe(0);
+      expect(nvic.exceptionPriority(16 + 15)).toBe(0);
       expect(rp2040.readUint32(0xe000e40c)).toEqual(0x00800000);
     });
 
     it('should return the correct interrupt priorities when reading from NVIC_IPR5', () => {
       const rp2040 = new RP2040();
-      rp2040.core.interruptPriorities[0] = 0;
-      rp2040.core.interruptPriorities[1] = 0x001fffff; // interrupts 0 ... 20
-      rp2040.core.interruptPriorities[2] = 0x00200000; // interrupt 21
-      rp2040.core.interruptPriorities[3] = 0xffc00000; // interrupt 22 ... 31
-      // Set the priority of interrupt number 14 to 2
+      // IRQ 0~20은 우선순위 1, IRQ 21은 2, IRQ 22~31은 3으로 쓴다
+      for (let reg = 0; reg < 5; reg++) {
+        rp2040.writeUint32(0xe000e400 + reg * 4, 0x40404040);
+      }
+      rp2040.writeUint32(0xe000e414, 0xc0c08040 | 0);
+      rp2040.writeUint32(0xe000e418, 0xc0c0c0c0 | 0);
+      rp2040.writeUint32(0xe000e41c, 0xc0c0c0c0 | 0);
+      // IPR5는 IRQ 20(우선순위 1), 21(2), 22·23(3)이다
       expect(rp2040.readUint32(0xe000e414)).toEqual(0xc0c08040 | 0);
     });
   });

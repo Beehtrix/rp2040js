@@ -1,0 +1,41 @@
+name: Test PicoRuby Release
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+jobs:
+  test-picoruby:
+    name: PicoRuby
+    runs-on: ubuntu-26.04
+    env:
+      # 버전을 바꾸면 SHA-256도 바꾼다. 값은 GitHub 릴리스 자산의 digest와 같다.
+      # 자산 이름의 빌드 날짜·커밋도 버전마다 바뀐다.
+      PICORUBY_VERSION: 4.0.5
+      PICORUBY_ASSET: R2P2-FEMTORUBY-4.0.5-PICO-20260929-604666ec.uf2.gz
+      PICORUBY_SHA256: b9bdf0c88ba5905741fadd3c5a05e2dd45aa41a167724eb9d63261728cc1d9df
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Build library
+        run: pnpm build
+      # 데모는 apps/demo에서 실행되므로 펌웨어도 그 디렉터리에 둔다.
+      - name: Download PicoRuby
+        working-directory: apps/demo
+        run: |
+          curl -fsSL -o picoruby.uf2.gz "https://github.com/picoruby/picoruby/releases/download/${PICORUBY_VERSION}/${PICORUBY_ASSET}"
+          echo "${PICORUBY_SHA256}  picoruby.uf2.gz" | sha256sum -c -
+          gunzip -f picoruby.uf2.gz
+      - name: Test PicoRuby
+        working-directory: apps/demo
+        run: timeout 60 pnpm test:picoruby

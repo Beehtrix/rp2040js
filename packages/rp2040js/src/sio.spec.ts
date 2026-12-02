@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
-import { SIO_START_ADDRESS } from './rp2040.js';
+import { RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
 //Hardware Divider registers absolute address
 const SIO_DIV_UDIVIDEND = SIO_START_ADDRESS + 0x060; //  Divider unsigned dividend
@@ -128,5 +128,52 @@ describe('RPSIO', () => {
     expect(await cpu.readUint32(SIO_SPINLOCKST)).toEqual(1024);
     await cpu.writeUint32(SIO_SPINLOCK10, 0x00000001); //release the spinlock
     expect(await cpu.readUint32(SIO_SPINLOCKST)).toEqual(0);
+  });
+});
+
+// bootrom은 GPIO_HI_IN의 QSPI SS 비트로 BOOTSEL 버튼을 판정한다(§2.8.1).
+// SS pad는 리셋 때 pull-up이라 외부 구동이 없으면 1로 읽혀야 flash 부팅을 한다(표 356 PUE 리셋값 1).
+describe('SIO GPIO_HI_IN', () => {
+  const GPIO_HI_IN = SIO_START_ADDRESS + 0x008;
+  const QSPI_SS = 1 << 1;
+
+  it('QSPI SS는 외부 구동이 없으면 pad pull-up으로 1을 읽고 외부에서 low로 구동하면 0을 읽는다', () => {
+    const rp2040 = new RP2040();
+    expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(QSPI_SS);
+    rp2040.qspi[1].setInputValue(false);
+    expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(0);
+  });
+});
+
+// 경고를 console로 바로 쓰면 rp2040.logger 설정으로 끌 수 없어 출력이 쌓인다.
+describe('구현하지 않은 SIO 주소', () => {
+  // SPINLOCK31(0x17c) 다음 주소. SIO 레지스터 목록(§2.3.1.12)에 없다.
+  const UNMAPPED = SIO_START_ADDRESS + 0x180;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('읽기·쓰기 경고를 console 대신 rp2040.logger로 보낸다', () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const rp2040 = new RP2040();
+    const warnings: string[] = [];
+    rp2040.logger = {
+      debug() {},
+      info() {},
+      error() {},
+      warn(component, message) {
+        warnings.push(`${component}: ${message}`);
+      },
+    };
+
+    expect(rp2040.readUint32(UNMAPPED)).toBe(0xffffffff);
+    rp2040.writeUint32(UNMAPPED, 0x1234);
+
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(warnings).toEqual([
+      'SIO: Read from invalid SIO address: 180',
+      'SIO: Write to invalid SIO address: 180, value=1234',
+    ]);
   });
 });

@@ -1,7 +1,10 @@
 import { IClock } from '../clock/clock.js';
+import { FUNCTION_PWM } from '../gpio-output-sources.js';
 import { IRQ } from '../irq.js';
+import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
 import { DREQChannel } from './dma.js';
+import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 /** Control and status register */
@@ -27,18 +30,16 @@ const CHn_TOP = 0x10;
  * which can be accessed through here or CHx_CSR.
  */
 const EN = 0xa0;
-/** Raw Interrupts */
+/** Raw Interrupts. INTE·INTF·INTS는 InterruptRegisters가 표준 배치(INTR + 4, + 8, + 12)로 맡는다. */
 const INTR = 0xa4;
-/** Interrupt Enable */
-const INTE = 0xa8;
-/** Interrupt Force */
-const INTF = 0xac;
-/** Interrupt status after masking & forcing */
-const INTS = 0xb0;
 
 const INT_MASK = 0xff;
 
 /* CHn_CSR bits */
+// CSR에서 저장하는 비트(표 538): DIVMODE[5:4], B_INV, A_INV, PH_CORRECT, EN. PH_ADV·PH_RET은 SC라 저장하지 않는다.
+const CSR_STORED_BITS = 0x3f;
+// DIV: INT[11:4], FRAC[3:0](표 539)
+const DIV_STORED_BITS = 0xfff;
 const CSR_PH_ADV = 1 << 7;
 const CSR_PH_RET = 1 << 6;
 const CSR_DIVMODE_SHIFT = 4;
@@ -63,6 +64,22 @@ class PWMChannel {
   readonly alarmB = new Timer32PeriodicAlarm(this.timer, () => {
     this.setB(false);
   });
+  // phase-correct 모드에서 카운터가 내려가다 CC보다 작아지면 출력이 다시 high가 된다.
+  // 데이터시트 §4.5.2.1, 그림 107: 출력은 일반 모드와 같이 카운터 < CC이면 high다.
+  readonly alarmARise = new Timer32PeriodicAlarm(
+    this.timer,
+    () => {
+      this.setA(true);
+    },
+    true,
+  );
+  readonly alarmBRise = new Timer32PeriodicAlarm(
+    this.timer,
+    () => {
+      this.setB(true);
+    },
+    true,
+  );
   readonly alarmBottom = new Timer32PeriodicAlarm(this.timer, () => this.wrap());
 
   csr: number = 0;
@@ -75,6 +92,11 @@ class PWMChannel {
   topUpdated = false;
   tickCounter = 0;
   divMode = PWMDivMode.FreeRunning;
+  /**
+   * PH_RET이 카운터를 wrap 지점 뒤로 되돌렸는지 여부.
+   * 이때 다음에 wrap 지점을 다시 넘는 것은 하드웨어에 없는 두 번째 wrap이다.
+   */
+  private retardedPastWrap = false;
 
   // GPIO pin indices: Table 525. Mapping of PWM channels to GPIO pins on RP2040
   readonly pinA1 = this.index * 2;
@@ -89,7 +111,11 @@ class PWMChannel {
   ) {
     this.alarmA.enable = true;
     this.alarmB.enable = true;
+    this.alarmARise.enable = true;
+    this.alarmBRise.enable = true;
     this.alarmBottom.enable = true;
+    // 카운터가 바뀌면(enable, CTR 쓰기, PH_ADV·PH_RET, 모드 전환) 출력을 카운터와 CC의 비교 결과에 맞춘다.
+    this.timer.listeners.push(() => this.refreshOutputs());
   }
 
   readRegister(offset: number) {
@@ -116,31 +142,38 @@ class PWMChannel {
           this.updateDoubleBuffered();
         }
         // PH_ADV and PH_RET are self-clearing, so they never appear in the stored csr value
-        this.csr = value & ~(CSR_PH_ADV | CSR_PH_RET);
-        if (value & CSR_EN) {
-          if (value & CSR_PH_ADV) {
-            this.timer.advance(1);
-          }
-          if (value & CSR_PH_RET) {
-            this.timer.advance(-1);
-          }
-        }
+        this.csr = value & CSR_STORED_BITS;
         this.divMode = (this.csr >> CSR_DIVMODE_SHIFT) & CSR_DIVMODE_MASK;
         this.setBDirection(this.divMode === PWMDivMode.FreeRunning);
         this.updateEnable();
         this.lastBValue = this.gpioBValue;
         this.timer.mode = value & CSR_PH_CORRECT ? TimerMode.ZigZag : TimerMode.Increment;
+        // 끼워 넣거나 지운 펄스는 같은 쓰기로 바뀐 모드(PH_CORRECT, DIVMODE)에서 센다
+        if (value & CSR_EN) {
+          if (value & CSR_PH_ADV) {
+            this.advanceCounter(1);
+          }
+          if (value & CSR_PH_RET) {
+            this.advanceCounter(-1);
+          }
+        }
+        // A_INV·B_INV 변경은 다음 알람을 기다리지 않고 바로 출력에 반영한다
+        this.refreshOutputs();
         break;
       case CHn_DIV: {
-        this.div = value & 0x000f_ffff;
+        this.div = value & DIV_STORED_BITS;
         const intValue = (value >> 4) & 0xff;
         const fracValue = value & 0xf;
         this.timer.prescaler = (intValue ? intValue : 256) + fracValue / 16;
         break;
       }
-      case CHn_CTR:
-        this.timer.set(value & 0xffff);
+      case CHn_CTR: {
+        // phase-correct에서 내려가는 중이면 방향을 유지한다. TOP보다 큰 값은 올라가는 구간으로 둔다.
+        const counter = value & 0xffff;
+        this.retardedPastWrap = false;
+        this.timer.set(counter, this.timer.countingDown && counter <= this.timer.top);
         break;
+      }
       case CHn_CC:
         this.cc = value;
         this.ccUpdated = true;
@@ -165,8 +198,8 @@ class PWMChannel {
 
   private updateDoubleBuffered() {
     if (this.ccUpdated) {
-      this.alarmB.target = this.cc >>> 16;
-      this.alarmA.target = this.cc & 0xffff;
+      this.alarmB.target = this.alarmBRise.target = this.cc >>> 16;
+      this.alarmA.target = this.alarmARise.target = this.cc & 0xffff;
       this.ccUpdated = false;
     }
     if (this.topUpdated) {
@@ -175,13 +208,51 @@ class PWMChannel {
     }
   }
 
-  private wrap() {
-    this.pwm.channelInterrupt(this.index);
-    this.updateDoubleBuffered();
-    if (!(this.csr & CSR_PH_CORRECT)) {
-      this.setA(this.alarmA.target > 0);
-      this.setB(this.alarmB.target > 0);
+  /**
+   * 시간 흐름이 아니라 직접 카운터를 옮긴다(PH_ADV·PH_RET, 에지 모드의 B 핀 에지).
+   * 이 경로로 카운터가 0으로 돌아오면 알람이 오지 않으므로 여기서 wrap을 처리한다(§4.5.2.7, §4.5.2.8).
+   */
+  private advanceCounter(delta: number) {
+    // 하드웨어의 PH_RET은 다음 count enable 펄스를 지울 뿐이다(§4.5.2.8, 그림 114).
+    // raw 0(방금 wrap한 지점)에서 지우면 카운터는 0에 한 칸 더 머물고 wrap은 다시 나지 않는다.
+    // 이 구현은 카운터를 한 칸 되돌리므로, 되돌린 뒤 다시 0으로 넘어가는 wrap 한 번을 건너뛴다.
+    if (delta < 0 && this.timer.rawCounter === 0) {
+      this.retardedPastWrap = true;
     }
+    if (this.timer.advance(delta)) {
+      this.wrap();
+    }
+  }
+
+  /**
+   * 카운터가 0으로 돌아올 때 호출한다. phase-correct에서도 카운터가 TOP에서 방향을 바꿀 때는
+   * 호출하지 않는다(데이터시트 §4.5.2.7).
+   */
+  private wrap() {
+    if (this.retardedPastWrap) {
+      // PH_RET으로 되돌린 wrap 지점을 다시 넘는 경우다. 하드웨어에서는 이 wrap이 나지 않는다.
+      this.retardedPastWrap = false;
+    } else {
+      this.pwm.channelInterrupt(this.index);
+      this.updateDoubleBuffered();
+    }
+    // 카운터 0에서는 CC > 0이면 카운터 < CC이므로 high다
+    this.setA(this.alarmA.target > 0);
+    this.setB(this.alarmB.target > 0);
+  }
+
+  /**
+   * EN이 켜진 채널의 출력을 현재 카운터와 적용 중인 CC의 비교(카운터 < CC이면 high)로 맞춘다.
+   * enable 직후나 카운터를 직접 옮긴 직후에는 알람이 오기 전까지 출력이 낡은 값으로 남기 때문이다.
+   */
+  private refreshOutputs() {
+    // 에지 모드와 B 게이트 모드에서는 EN이 켜져 있어도 timer.enable이 꺼져 있다. 카운터는 계속 의미가 있다.
+    if (!(this.csr & CSR_EN)) {
+      return;
+    }
+    const { counter } = this.timer;
+    this.setA(counter < this.alarmA.target);
+    this.setB(counter < this.alarmB.target);
   }
 
   setA(value: boolean) {
@@ -206,7 +277,7 @@ class PWMChannel {
 
   get gpioBValue() {
     return (
-      this.pwm.gpioRead(this.pinB1) || (this.pinB2 > 0 ? this.pwm.gpioRead(this.pinB2) : false)
+      this.pwm.gpioRead(this.pinB1) || (this.pinB2 >= 0 ? this.pwm.gpioRead(this.pinB2) : false)
     );
   }
 
@@ -223,6 +294,10 @@ class PWMChannel {
       return;
     }
     this.lastBValue = value;
+    // EN이 꺼져 있으면 이벤트 선택 단계에서 카운트 펄스가 막힌다(§4.5.2.5, 그림 113)
+    if (!(this.csr & CSR_EN)) {
+      return;
+    }
     switch (this.divMode) {
       case PWMDivMode.BGated:
         this.updateEnable();
@@ -242,7 +317,7 @@ class PWMChannel {
     }
 
     if (this.tickCounter >= this.timer.prescaler) {
-      this.timer.advance(1);
+      this.advanceCounter(1);
       this.tickCounter -= this.timer.prescaler;
     }
   }
@@ -255,6 +330,11 @@ class PWMChannel {
       (divMode === PWMDivMode.FreeRunning || (divMode === PWMDivMode.BGated && this.gpioBValue));
   }
 
+  /** CSR.EN과 같은 물리 비트다. EN 레지스터(0xa0)의 읽기와 원자적 SET·CLR·XOR이 이 값을 쓴다. */
+  get en() {
+    return this.csr & CSR_EN;
+  }
+
   set en(value: number) {
     if (value && !(this.csr & CSR_EN)) {
       this.updateDoubleBuffered();
@@ -265,6 +345,8 @@ class PWMChannel {
       this.csr &= ~CSR_EN;
     }
     this.updateEnable();
+    // 에지 모드처럼 timer.enable이 바뀌지 않는 경우에도 켜는 순간 출력을 맞춘다
+    this.refreshOutputs();
   }
 }
 
@@ -279,15 +361,26 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     new PWMChannel(this, this.rp2040.clock, 6),
     new PWMChannel(this, this.rp2040.clock, 7),
   ];
-  private intRaw = 0;
-  private intEnable = 0;
-  private intForce = 0;
+
+  readonly interrupts = new InterruptRegisters(
+    (irq, level) => this.rp2040.setInterrupt(irq, level),
+    { irq: IRQ.PWM_WRAP, intr: INTR, bits: INT_MASK },
+  );
 
   gpioValue = 0;
   gpioDirection = 0;
 
-  get intStatus() {
-    return (this.intRaw & this.intEnable) | this.intForce;
+  constructor(rp2040: RP2040, name: string) {
+    super(rp2040, name);
+    rp2040.gpioOutputSources.register(FUNCTION_PWM, {
+      outputEnable: () => this.gpioDirection,
+      outputValue: () => this.gpioValue,
+    });
+    rp2040.clocks.onChange('sys', (hz) => {
+      for (const channel of this.channels) {
+        channel.timer.frequency = hz;
+      }
+    });
   }
 
   readUint32(offset: number) {
@@ -307,14 +400,6 @@ export class RPPWM extends BasePeripheral implements Peripheral {
           (this.channels[1].en << 1) |
           (this.channels[0].en << 0)
         );
-      case INTR:
-        return this.intRaw;
-      case INTE:
-        return this.intEnable;
-      case INTF:
-        return this.intForce;
-      case INTS:
-        return this.intStatus;
     }
     return super.readUint32(offset);
   }
@@ -336,37 +421,21 @@ export class RPPWM extends BasePeripheral implements Peripheral {
         this.channels[1].en = value & (1 << 1);
         this.channels[0].en = value & (1 << 0);
         break;
-      case INTR:
-        this.intRaw &= ~(value & INT_MASK);
-        this.checkInterrupts();
-        break;
-      case INTE:
-        this.intEnable = value & INT_MASK;
-        this.checkInterrupts();
-        break;
-      case INTF:
-        this.intForce = value & INT_MASK;
-        this.checkInterrupts();
-        break;
       default:
         super.writeUint32(offset, value);
     }
   }
 
   get clockFreq() {
-    return this.rp2040.clkSys;
+    return this.rp2040.clocks.frequency('sys');
   }
 
   channelInterrupt(index: number) {
-    this.intRaw |= 1 << index;
-    this.checkInterrupts();
+    this.interrupts.set(1 << index);
 
-    // We also set the DMA Request (DREQ) for the channel
-    this.rp2040.dma.setDREQ(DREQChannel.DREQ_PWM_WRAP0 + index);
-  }
-
-  checkInterrupts() {
-    this.rp2040.setInterrupt(IRQ.PWM_WRAP, !!this.intStatus);
+    // 데이터시트 §4.5.2.7: wrap 펄스는 DMA에 한 사이클짜리 요청이다. DMA는 요청 한 번에 한 번 전송한다.
+    // 레벨을 남기지 않는 펄스로 내서 요청이 남아 연속 전송되지 않게 한다.
+    this.rp2040.dreq.pulse(DREQChannel.DREQ_PWM_WRAP0 + index);
   }
 
   gpioSet(index: number, value: boolean) {
@@ -374,7 +443,7 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     const newGpioValue = value ? this.gpioValue | bit : this.gpioValue & ~bit;
     if (this.gpioValue != newGpioValue) {
       this.gpioValue = newGpioValue;
-      this.rp2040.gpio[index].checkForUpdates();
+      this.rp2040.gpioOutputSources.outputChanged(bit);
     }
   }
 
@@ -383,16 +452,21 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     const newGpioDirection = output ? this.gpioDirection | bit : this.gpioDirection & ~bit;
     if (this.gpioDirection != newGpioDirection) {
       this.gpioDirection = newGpioDirection;
-      this.rp2040.gpio[index].checkForUpdates();
+      this.rp2040.gpioOutputSources.outputChanged(bit);
     }
   }
 
+  /**
+   * PWM B 입력으로 선택된(FUNCSEL이 PWM인) 핀의 입력 레벨만 돌려준다.
+   * 선택되지 않은 핀은 PWM 입력에 연결되지 않으므로 low로 본다(§2.19.1 그림 36, §2.19.2, §4.5.2 Table 536).
+   */
   gpioRead(index: number) {
-    return this.rp2040.gpio[index].inputValue;
+    const pin = this.rp2040.gpio[index];
+    return pin.functionSelect === FUNCTION_PWM && pin.inputValue;
   }
 
   gpioOnInput(index: number) {
-    if (this.gpioDirection && 1 << index) {
+    if (this.gpioDirection & (1 << index)) {
       return;
     }
     for (const channel of this.channels) {
@@ -404,8 +478,12 @@ export class RPPWM extends BasePeripheral implements Peripheral {
 
   reset() {
     this.gpioDirection = 0xffffffff;
+    // 리셋하면 출력도 low다. 핀에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 리셋 후처리로 맞춘다.
+    // 출력 enable을 먼저 켜 두는 순서가 중요하다. 채널 리셋이 enable을 다시 켜도 값이 같아 알림이 나가지 않는다.
+    this.gpioValue = 0;
     for (const channel of this.channels) {
       channel.reset();
     }
+    this.interrupts.reset();
   }
 }

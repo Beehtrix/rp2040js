@@ -1,9 +1,9 @@
 import fs from 'fs';
-import { ConsoleLogger, LogLevel, Simulator, USBCDC } from '@cp949/rp2040js';
+import { USBCDC } from '@cp949/rp2040js';
 import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 import minimist from 'minimist';
-import { bootromB1 } from './bootrom.js';
-import { loadCircuitpythonFlashImage, loadMicropythonFlashImage, loadUF2 } from './load-flash.js';
+import { loadCircuitpythonFlashImage, loadMicropythonFlashImage } from './load-flash.js';
+import { prepareChip } from './test/harness/chip.js';
 
 const args = minimist(process.argv.slice(2), {
   string: [
@@ -17,19 +17,13 @@ const args = minimist(process.argv.slice(2), {
 });
 const expectText = args['expect-text'];
 
-const simulator = new Simulator();
-const mcu = simulator.rp2040;
-mcu.loadBootrom(bootromB1);
-mcu.logger = new ConsoleLogger(LogLevel.Error);
-
 let imageName: string;
 if (!args.circuitpython) {
   imageName = args.image ?? 'RPI_PICO-20230426-v1.20.0.uf2';
 } else {
   imageName = args.image ?? 'adafruit-circuitpython-raspberry_pi_pico-en_US-8.0.2.uf2';
 }
-console.log(`Loading uf2 image ${imageName}`);
-loadUF2(imageName, mcu);
+const { simulator, mcu } = prepareChip({ image: imageName });
 
 if (fs.existsSync('littlefs.img') && !args.circuitpython) {
   console.log(`Loading uf2 image littlefs.img`);
@@ -88,5 +82,5 @@ process.stdin.on('data', (chunk) => {
   }
 });
 
-simulator.rp2040.core.PC = 0x10000000;
+simulator.rp2040.bootFromFlash();
 simulator.execute();

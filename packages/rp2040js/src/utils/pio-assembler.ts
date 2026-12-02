@@ -62,17 +62,21 @@ export function pioOUT(Dest: number, bitCount: number, delay: number = 0) {
   return (3 << 13) | ((delay & 0x1f) << 8) | ((Dest & 0x7) << 5) | (bitCount & 0x1f);
 }
 
-export function pioPUSH(ifFull: boolean, noBlock: boolean, delay: number = 0) {
-  return (4 << 13) | ((delay & 0x1f) << 8) | ((ifFull ? 1 : 0) << 6) | ((noBlock ? 1 : 0) << 5);
+/**
+ * PUSH 명령 인코딩(§3.4.6.1). `block`이 true면 Blk 비트(bit 5)를 세워 RX FIFO가 가득 찼을 때 멈추는
+ * blocking PUSH가 된다. false면 `push noblock`이다.
+ */
+export function pioPUSH(ifFull: boolean, block: boolean, delay: number = 0) {
+  return (4 << 13) | ((delay & 0x1f) << 8) | ((ifFull ? 1 : 0) << 6) | ((block ? 1 : 0) << 5);
 }
 
-export function pioPULL(ifEmpty: boolean, noBlock: boolean, delay: number = 0) {
+/**
+ * PULL 명령 인코딩(§3.4.7.1). `block`이 true면 Blk 비트(bit 5)를 세워 TX FIFO가 비었을 때 멈추는
+ * blocking PULL이 된다. false면 `pull noblock`이다.
+ */
+export function pioPULL(ifEmpty: boolean, block: boolean, delay: number = 0) {
   return (
-    (4 << 13) |
-    ((delay & 0x1f) << 8) |
-    (1 << 7) |
-    ((ifEmpty ? 1 : 0) << 6) |
-    ((noBlock ? 1 : 0) << 5)
+    (4 << 13) | ((delay & 0x1f) << 8) | (1 << 7) | ((ifEmpty ? 1 : 0) << 6) | ((block ? 1 : 0) << 5)
   );
 }
 

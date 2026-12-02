@@ -25,7 +25,9 @@ import {
   SetupRecipient,
   SetupType,
   USBDescriptorType,
+  type ChipResetSource,
   type ClockListener,
+  type ClockName,
   type ISetupPacketParams,
   type Logger,
   type Peripheral,
@@ -42,8 +44,20 @@ export function runSimulator() {
   const clkSys: number = mcu.clkSys;
 
   const onClock: ClockListener = (next, previous) => void [next, previous];
-  const removeClockListener: () => boolean = mcu.addClockListener(onClock);
+  const clockName: ClockName = 'peri';
+  const clkPeri: number = mcu.clocks.frequency(clockName);
+  const removeClockListener: () => boolean = mcu.clocks.onChange(clockName, onClock);
   removeClockListener();
+  const removeSysListener: () => boolean = mcu.addClockListener(onClock);
+  removeSysListener();
+  mcu.updateClocks();
+  mcu.clocks.update();
+  // @ts-expect-error clkPeriChanged는 private이다.
+  mcu.uart[0].clkPeriChanged();
+  // @ts-expect-error clk_usb는 ClockName에 없다.
+  mcu.clocks.frequency('usb');
+  // @ts-expect-error clkSys는 읽기 전용이다.
+  mcu.clkSys = clkPeri;
 
   const logger: Logger = new ConsoleLogger(LogLevel.Warn, true);
   mcu.logger = logger;
@@ -62,6 +76,16 @@ export function runSimulator() {
   const peripheral: Peripheral = i2c;
   void [machine, peripheral];
 
+  const resetSource: ChipResetSource = 'run';
+  mcu.vregAndChipReset.chipReset(resetSource);
+  // @ts-expect-error 리셋 원인은 power-on, run, debug-port뿐이다.
+  mcu.vregAndChipReset.chipReset('watchdog');
+
+  simulator.realtime = true;
+  simulator.realtimeMaxLagNanos = 50_000_000;
+  simulator.wallClock = () => 0;
+  const realtime: boolean = simulator.realtime;
+  void realtime;
   simulator.execute();
   simulator.stop();
   const executing: boolean = simulator.executing;
@@ -74,7 +98,7 @@ export function connectUSB(simulator: Simulator) {
   cdc.onSerialData = (buffer: Uint8Array) => void buffer;
   cdc.onDeviceConnected = () => {};
   cdc.sendSerialByte(0x41);
-  const fifo: FIFO = cdc.txFIFO;
+  const fifo: FIFO = new FIFO(8);
 
   const params: ISetupPacketParams = {
     dataDirection: DataDirection.DeviceToHost,
