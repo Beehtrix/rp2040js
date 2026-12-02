@@ -99,11 +99,24 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     this.timer.set(0);
   }
 
+  /**
+   * 카운터를 돌릴지 다시 정한다. CTRL·TICK 쓰기와 코어의 디버거 정지가 바뀔 때 부른다.
+   * 데이터시트 §4.7.6 CTRL: PAUSE_DBG0·PAUSE_DBG1이 켜져 있으면 해당 코어가 디버그 모드인 동안 카운터를 멈춘다.
+   * PAUSE_JTAG는 모델링하지 않는다. 멈춘 카운터는 값을 유지하고 다시 돌면 그 값에서 이어 준다.
+   */
+  updateRunning() {
+    const [halted0, halted1] = this.rp2040.scheduler.debugHalted;
+    const paused = (this.pauseDbg0 && halted0) || (this.pauseDbg1 && halted1);
+    const running = this.enable && this.tickEnable && !paused;
+    this.timer.enable = running;
+    this.alarm.enable = running;
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case CTRL:
         return (
-          (this.timer.enable ? ENABLE : 0) |
+          (this.enable ? ENABLE : 0) |
           (this.pauseDbg0 ? PAUSE_DBG0 : 0) |
           (this.pauseDbg1 ? PAUSE_DBG1 : 0) |
           (this.pauseJtag ? PAUSE_JTAG : 0) |
@@ -134,11 +147,10 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     switch (offset) {
       case CTRL:
         this.enable = !!(value & ENABLE);
-        this.timer.enable = this.enable && this.tickEnable;
-        this.alarm.enable = this.enable && this.tickEnable;
         this.pauseDbg0 = !!(value & PAUSE_DBG0);
         this.pauseDbg1 = !!(value & PAUSE_DBG1);
         this.pauseJtag = !!(value & PAUSE_JTAG);
+        this.updateRunning();
         // TRIGGER는 마지막에 처리한다. 처리기가 칩을 리셋하면 이 쓰기의 다른 필드가 리셋 뒤 상태를 덮지 않는다.
         if (value & TRIGGER) {
           this.reason = FORCE;
@@ -163,8 +175,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
 
       case TICK:
         this.tickEnable = !!(value & TICK_ENABLE);
-        this.timer.enable = this.enable && this.tickEnable;
-        this.alarm.enable = this.enable && this.tickEnable;
+        this.updateRunning();
         // TODO - handle CYCLES (tick also affectes timer)
         break;
 

@@ -537,17 +537,18 @@ export class RP2040 {
    * `core`가 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 다른 코어의 차례가 오면 그 코어도 실행한다.
    * 시계는 진행하지 않는다. GDB 단일 단계 실행이 한 번에 고른 코어의 PC가 한 명령 진행한다고 가정한다.
    * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
-   * 리셋으로 잡혀 있는 core1은 실행하지 않는다.
+   * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
    */
   step(core: CortexM0Core = this.core) {
     // dormant 중에는 클록이 멈춰 있다. 명령을 실행하지 않는다.
     if (this.core.dormant) {
       return;
     }
-    if (core !== this.core && this.core1Held) {
+    const { scheduler } = this;
+    // 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어는 실행하지 않는다
+    if ((core !== this.core && this.core1Held) || scheduler.debugHalted[core.index]) {
       return;
     }
-    const { scheduler } = this;
     if (!scheduler.isRunnable(core)) {
       core.executeInstruction();
       return;
@@ -568,16 +569,17 @@ export class RP2040 {
    * `core`만 명령 하나를 실행한다. 다른 코어는 멈춰 있다. 시계는 진행하지 않는다.
    * GDB가 한 스레드만 단계 실행할 때(`vCont;s:N`) 쓴다. 실행한 코어는 그만큼 다른 코어보다 앞선다.
    * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
-   * 리셋으로 잡혀 있는 core1은 실행하지 않는다.
+   * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
    */
   stepAlone(core: CortexM0Core) {
     if (this.core.dormant) {
       return;
     }
-    if (core !== this.core && this.core1Held) {
+    const { scheduler } = this;
+    // 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어는 실행하지 않는다
+    if ((core !== this.core && this.core1Held) || scheduler.debugHalted[core.index]) {
       return;
     }
-    const { scheduler } = this;
     if (!scheduler.isRunnable(core)) {
       core.executeInstruction();
       return;

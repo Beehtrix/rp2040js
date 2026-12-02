@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
+import { Simulator } from '../simulator.js';
 import { GDBConnection } from './gdb-connection.js';
 import { GDBServer } from './gdb-server.js';
 import { gdbChecksum, gdbMessage } from './gdb-utils.js';
@@ -230,6 +232,83 @@ describe('GDBServer 스레드(코어)', () => {
     expect(replies).toEqual([]);
   });
 
+  it('vCont;c:2;s:1은 core0을 단계 실행하면서 core1도 함께 진행한다', () => {
+    // LLDB는 계속할 스레드를 번호로 적고 단계 실행 액션을 뒤에 붙인다
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    // core0이 앞서 있어 core1 차례가 먼저 온다
+    core0.aheadNanos = 4;
+    const reply = server.processGDBMessage('vCont;c:2;s:1');
+    expect(core1.PC).toBe(0x20001002);
+    expect(core0.PC).toBe(0x20000002);
+    expect(reply).toContain('thread:1;reason:trace;');
+  });
+
+  it('Hc2 뒤의 c는 core1만 실행하고 Hc-1 뒤의 c는 두 코어를 실행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    expect(server.processGDBMessage('Hc2')).toBe(gdbMessage('OK'));
+    server.processGDBMessage('c');
+    expect(rp2040.scheduler.debugHalted).toEqual([true, false]);
+    server.processGDBMessage('Hc-1');
+    server.processGDBMessage('c');
+    expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+  });
+
+  it('vCont;c:02;s:2처럼 단계 실행 대상만 계속하라고 하면 그 코어만 진행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.aheadNanos = 8;
+    server.processGDBMessage('vCont;c:02;s:2');
+    expect(core1.PC).toBe(0x20001002);
+    expect(core0.PC).toBe(0x20000000);
+  });
+
+  it('Hc2 뒤의 c addr는 core1의 PC를 바꾼다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    server.processGDBMessage('Hc2');
+    server.processGDBMessage('c20001010');
+    expect(rp2040.cores[1].PC).toBe(0x20001010);
+    expect(rp2040.cores[0].PC).not.toBe(0x20001010);
+  });
+
+  it('Hc2 뒤의 s는 core1만 단계 실행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.aheadNanos = 8;
+    server.processGDBMessage('Hc2');
+    const reply = server.processGDBMessage('s');
+    expect(core1.PC).toBe(0x20001002);
+    expect(core0.PC).toBe(0x20000000);
+    expect(reply).toContain('thread:2;reason:trace;');
+  });
+
+  it('Hc0 뒤의 s는 정지한 스레드를 단계 실행하고 다른 코어도 함께 진행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core0.aheadNanos = 4;
+    server.processGDBMessage('Hc0');
+    const reply = server.processGDBMessage('s');
+    expect(core0.PC).toBe(0x20000002);
+    expect(core1.PC).toBe(0x20001002);
+    expect(reply).toContain('thread:1;reason:trace;');
+  });
+
   it('vCont;S05:2;c는 신호를 무시하고 core1을 단계 실행한다', () => {
     const { rp2040, server } = createDualCoreServer();
     const [core0, core1] = rp2040.cores;
@@ -372,6 +451,41 @@ describe('GDBServer 계속 실행(c)', () => {
     expect(server.processGDBMessage('vCont;c:3')).toBe(gdbMessage('E01'));
     expect(target.executing).toBe(false);
     expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+  });
+
+  it('vCont;c:2로 core1만 실행하다 Ctrl-C로 멈추면 스레드 2의 정지로 알리고 레지스터도 core1 것이다', () => {
+    const { rp2040, server, connection, replies } = createRunServer();
+    rp2040.cores[1].registers[0] = 0x22222222;
+    server.processGDBMessage('vCont;c:2');
+    connection.feedData('\x03');
+    expect(replies).toEqual([gdbMessage('T02thread:2;')]);
+    expect(server.processGDBMessage('p0')).toBe(gdbMessage('22222222'));
+  });
+
+  it('Simulator에서 vCont;c:2는 core1만 실행해 core1의 BKPT에서 스레드 2로 정지한다', () => {
+    const sim = new Simulator(new MockClock());
+    const rom = new Uint32Array(64);
+    rom[0] = 0x20041000;
+    rom[1] = 0x101;
+    sim.rp2040.loadBootrom(rom);
+    const server = new GDBServer(sim);
+    const replies: string[] = [];
+    new GDBConnection(server, (reply) => replies.push(reply));
+    replies.length = 0;
+    const [core0, core1] = sim.rp2040.cores;
+    sim.rp2040.writeUint16(0x20000000, NOP);
+    core0.PC = 0x20000000;
+    for (let i = 0; i < 4; i++) {
+      sim.rp2040.writeUint16(0x20001000 + i * 2, NOP);
+    }
+    sim.rp2040.writeUint16(0x20001008, BKPT);
+    core1.PC = 0x20001000;
+    expect(server.processGDBMessage('vCont;c:2')).toBeUndefined();
+    sim.stop();
+    expect(replies).toEqual([gdbMessage('T05thread:2;')]);
+    expect(core1.PC).toBe(0x20001008);
+    expect(core0.PC).toBe(0x20000000);
+    expect(core0.cycles).toBe(0);
   });
 
   it('마지막 연결이 끊기면 멈춤 표시를 푼다', () => {

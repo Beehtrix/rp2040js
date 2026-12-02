@@ -88,3 +88,55 @@ describe('watchdog 만료', () => {
     expect(rp2040.core.PC).toBe(ROM_RESET);
   });
 });
+
+// 데이터시트 §4.7.6 CTRL: PAUSE_DBG0·PAUSE_DBG1은 해당 코어가 디버그 모드(디버거 정지)일 때 카운터를 멈춘다. 리셋값은 둘 다 1이다.
+describe('watchdog 디버거 정지', () => {
+  const PAUSE_DBG1 = 1 << 26;
+  const PAUSE_DBG0 = 1 << 25;
+  const TIME_MASK = 0xffffff;
+
+  it('core0이 디버거로 멈추고 PAUSE_DBG0이 켜져 있으면 카운터가 멈추고 풀리면 이어서 준다', () => {
+    const { clock, rp2040 } = createChip();
+    let triggers = 0;
+    rp2040.watchdog.onWatchdogTrigger = () => triggers++;
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE | PAUSE_DBG0 | PAUSE_DBG1);
+    clock.advance(5);
+    rp2040.scheduler.setDebugHalted(rp2040.cores[0], true);
+    clock.advance(100);
+    expect(triggers).toBe(0);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(10);
+    // 멈춰 있어도 ENABLE은 쓴 값 그대로 읽힌다
+    expect(rp2040.readUint32(CTRL) & CTRL_ENABLE).toBe(CTRL_ENABLE);
+    rp2040.scheduler.setDebugHalted(rp2040.cores[0], false);
+    clock.advance(4);
+    expect(triggers).toBe(0);
+    clock.advance(1);
+    expect(triggers).toBe(1);
+  });
+
+  it('PAUSE_DBG0을 끄면 core0이 멈춰도 카운터가 준다', () => {
+    const { clock, rp2040 } = createChip();
+    let triggers = 0;
+    rp2040.watchdog.onWatchdogTrigger = () => triggers++;
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE | PAUSE_DBG1);
+    rp2040.scheduler.setDebugHalted(rp2040.cores[0], true);
+    clock.advance(10);
+    expect(triggers).toBe(1);
+  });
+
+  it('core1이 멈추면 PAUSE_DBG1을 따른다', () => {
+    const { clock, rp2040 } = createChip();
+    let triggers = 0;
+    rp2040.watchdog.onWatchdogTrigger = () => triggers++;
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE | PAUSE_DBG1);
+    rp2040.scheduler.setDebugHalted(rp2040.cores[1], true);
+    clock.advance(100);
+    expect(triggers).toBe(0);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE | PAUSE_DBG0);
+    clock.advance(10);
+    expect(triggers).toBe(1);
+  });
+});

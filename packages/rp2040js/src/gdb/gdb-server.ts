@@ -90,6 +90,8 @@ export class GDBServer {
   private stopThread = 1;
   // Hg로 고른 스레드. 0이면 정지한 스레드다. 레지스터와 메모리 접근이 이 코어를 쓴다.
   private registerThread = 0;
+  // Hc로 고른 c·s 패킷 대상. 0이면 모든 스레드다(-1·0).
+  private continueThread = 0;
 
   constructor(readonly target: IGDBTarget) {}
 
@@ -102,13 +104,16 @@ export class GDBServer {
         return gdbMessage(this.stopReply());
 
       case 'H': {
-        // Hg는 레지스터·메모리 접근 대상, Hc는 c·s 패킷 대상을 고른다. -1(전체)과 0(아무거나)은 정지한 스레드다.
+        // Hg는 레지스터·메모리 접근 대상을 고른다. -1(전체)과 0(아무거나)은 정지한 스레드다.
+        // Hc는 c·s 패킷 대상을 고른다. -1과 0은 모든 스레드다. vCont를 쓰지 않는 GDB는 한 스레드만 실행할 때 Hc N을 보낸다.
         const threadId = this.parseThreadId(cmd.substring(2));
         if (threadId === null) {
           return gdbMessage('E01');
         }
         if (cmd[1] === 'g') {
           this.registerThread = threadId;
+        } else if (cmd[1] === 'c') {
+          this.continueThread = threadId;
         }
         return gdbMessage('OK');
       }
@@ -163,11 +168,20 @@ export class GDBServer {
           // 신호를 실은 S·C 액션은 신호를 무시하고 s·c로 처리한다.
           const actions = cmd.substring(6).split(';');
           const stepAction = actions.find((action) => action[0].toLowerCase() === 's');
-          const othersContinue = actions.some(
-            (action) => action[0].toLowerCase() === 'c' && !action.includes(':'),
-          );
           if (stepAction) {
             const target = stepAction.split(':')[1];
+            // 나머지 스레드의 계속: 스레드를 적지 않은 c, 또는 단계 실행 대상이 아닌 스레드를 적은 c:N.
+            // LLDB는 계속할 스레드를 번호로 적는다(vCont;c:2;s:1).
+            const othersContinue = actions.some((action) => {
+              if (action[0].toLowerCase() !== 'c') {
+                return false;
+              }
+              const continueTarget = action.split(':')[1];
+              return (
+                continueTarget === undefined ||
+                parseInt(continueTarget, 16) !== parseInt(target, 16)
+              );
+            });
             const threadId = this.parseThreadId(target ?? '0');
             if (threadId === null) {
               return gdbMessage('E01');
@@ -202,12 +216,20 @@ export class GDBServer {
 
       case 'c':
         // GDB 원격 프로토콜에서 c의 응답은 정지할 때 보내는 정지 응답이다. 바로 OK를 보내면 안 된다.
-        // 주소를 붙이면(c addr) 정지한 스레드를 그 주소에서 이어 실행한다.
+        // Hc로 스레드를 골랐으면 그 스레드만 실행한다. 주소를 붙이면(c addr) 그 스레드(아니면 정지한 스레드)를 그 주소에서 이어 실행한다.
         if (cmd.length > 1) {
-          this.coreOf(this.stopThread)!.PC = parseInt(cmd.substring(1), 16);
+          this.coreOf(this.continueThread || this.stopThread)!.PC = parseInt(cmd.substring(1), 16);
         }
-        this.resume(THREAD_IDS.map(() => false));
+        this.resume(
+          THREAD_IDS.map((id) => this.continueThread !== 0 && id !== this.continueThread),
+        );
         return;
+
+      case 's':
+        // Hc로 고른 스레드만 단계 실행한다. 고르지 않았으면 정지한 스레드를 단계 실행하고 다른 코어도 함께 진행한다.
+        return gdbMessage(
+          this.stepThreadOnce(this.continueThread || this.stopThread, this.continueThread !== 0),
+        );
 
       case 'g': {
         // Read registers
@@ -359,16 +381,33 @@ export class GDBServer {
 
   /** 멈춤 표시를 `halted`로 바꾸고 실행을 시작한다. 인덱스는 코어 번호다. */
   private resume(halted: boolean[]) {
-    const { debugHalted } = this.target.rp2040.scheduler;
-    halted.forEach((value, index) => (debugHalted[index] = value));
+    const { rp2040 } = this.target;
+    rp2040.cores.forEach((core, index) => rp2040.scheduler.setDebugHalted(core, halted[index]));
     if (!this.target.executing) {
       this.target.execute();
     }
   }
 
-  /** Ctrl-C로 멈췄다. 정지 응답을 돌려준다. 정지 스레드는 마지막으로 정지한 스레드 그대로다. */
+  /** 모든 코어의 디버거 정지를 푼다. */
+  private releaseCores() {
+    const { rp2040 } = this.target;
+    for (const core of rp2040.cores) {
+      rp2040.scheduler.setDebugHalted(core, false);
+    }
+  }
+
+  /**
+   * Ctrl-C로 멈췄다. 정지 응답을 돌려준다. 정지 스레드는 마지막으로 정지한 스레드다.
+   * 그 스레드를 디버거가 멈춰 두었으면(vCont;c:N) 실행 중이던 스레드로 알린다.
+   * GDB는 정지 응답의 스레드로 전환하고, scheduler-locking on이면 다음 continue가 그 스레드만 실행하기 때문이다.
+   */
   interruptStopReply() {
-    this.setStopThread(this.stopThread);
+    const { scheduler } = this.target.rp2040;
+    let threadId = this.stopThread;
+    if (scheduler.debugHalted[THREAD_IDS.indexOf(threadId as (typeof THREAD_IDS)[number])]) {
+      threadId = THREAD_IDS.find((_, index) => !scheduler.debugHalted[index]) ?? threadId;
+    }
+    this.setStopThread(threadId);
     return `T02thread:${this.stopThread.toString(16)};`;
   }
 
@@ -386,7 +425,7 @@ export class GDBServer {
     const { rp2040 } = this.target;
     const core = this.coreOf(threadId)!;
     // 앞선 vCont;c:N의 멈춤 표시를 푼다. 단계 실행에서 다른 코어를 멈출지는 `alone`이 정한다.
-    this.target.rp2040.scheduler.debugHalted.fill(false);
+    this.releaseCores();
     // 단계 실행 중의 BKPT는 이 응답이 정지를 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다.
     this.stepping = true;
     this.stepThread = threadId;
@@ -452,7 +491,8 @@ export class GDBServer {
     this.connections.delete(connection);
     // 디버거가 떠난 뒤에도 코어가 멈춰 있지 않게 한다
     if (!this.connections.size) {
-      this.target.rp2040.scheduler.debugHalted.fill(false);
+      this.continueThread = 0;
+      this.releaseCores();
     }
   }
 
