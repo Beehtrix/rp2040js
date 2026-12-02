@@ -546,29 +546,7 @@ export class RP2040 {
    * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
    */
   step(core: CortexM0Core = this.core) {
-    // dormant 중에는 클록이 멈춰 있다. 명령을 실행하지 않는다.
-    if (this.core.dormant) {
-      return;
-    }
-    const { scheduler } = this;
-    // 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어는 실행하지 않는다
-    if ((core !== this.core && this.core1Held) || scheduler.debugHalted[core.index]) {
-      return;
-    }
-    if (!scheduler.isRunnable(core)) {
-      core.executeInstruction();
-      return;
-    }
-    const cycleNanos = 1e9 / this.clocks.frequency('sys');
-    for (;;) {
-      const ran = scheduler.runNext(cycleNanos);
-      // 시계 대신 코어 시각만 줄여 두 코어의 앞선 정도를 유지한다
-      scheduler.advance(scheduler.clockLead);
-      // 다른 코어가 core를 재우거나 잡았으면(예: PSM FRCE_OFF.PROC1) 더 기다리지 않는다
-      if (ran === core || ran === null || !scheduler.isRunnable(core)) {
-        return;
-      }
-    }
+    this.scheduler.step(core);
   }
 
   /**
@@ -578,19 +556,6 @@ export class RP2040 {
    * 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어(`scheduler.debugHalted`)는 실행하지 않는다.
    */
   stepAlone(core: CortexM0Core) {
-    if (this.core.dormant) {
-      return;
-    }
-    const { scheduler } = this;
-    // 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어는 실행하지 않는다
-    if ((core !== this.core && this.core1Held) || scheduler.debugHalted[core.index]) {
-      return;
-    }
-    if (!scheduler.isRunnable(core)) {
-      core.executeInstruction();
-      return;
-    }
-    scheduler.run(core, 1e9 / this.clocks.frequency('sys'));
-    scheduler.advance(scheduler.clockLead);
+    this.scheduler.stepAlone(core);
   }
 }

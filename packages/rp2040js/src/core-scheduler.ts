@@ -76,6 +76,61 @@ export class CoreScheduler {
   }
 
   /**
+   * 단계 실행(`step`, `stepAlone`)이 `core`를 실행할 수 있는지 본다.
+   * chip dormant 중에는 클록이 멈춰 있고, 리셋으로 잡혀 있는 core1과 디버거가 멈춘 코어는 실행하지 않는다.
+   */
+  private canStep(core: CortexM0Core) {
+    if (this.rp2040.core.dormant) {
+      return false;
+    }
+    if (core.index !== 0 && this.rp2040.core1Held) {
+      return false;
+    }
+    return !this.halted[core.index];
+  }
+
+  /**
+   * `core`가 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 다른 코어의 차례가 오면 그 코어도 실행한다.
+   * 시계는 진행하지 않는다. `RP2040.step()`이 부른다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   */
+  step(core: CortexM0Core) {
+    if (!this.canStep(core)) {
+      return;
+    }
+    if (!this.isRunnable(core)) {
+      core.executeInstruction();
+      return;
+    }
+    const cycleNanos = 1e9 / this.rp2040.clocks.frequency('sys');
+    for (;;) {
+      const ran = this.runNext(cycleNanos);
+      // 시계 대신 코어 시각만 줄여 두 코어의 앞선 정도를 유지한다
+      this.advance(this.clockLead);
+      // 다른 코어가 core를 재우거나 잡았으면(예: PSM FRCE_OFF.PROC1) 더 기다리지 않는다
+      if (ran === core || ran === null || !this.isRunnable(core)) {
+        return;
+      }
+    }
+  }
+
+  /**
+   * `core`만 명령 하나를 실행한다. 다른 코어는 멈춰 있다. 시계는 진행하지 않는다. `RP2040.stepAlone()`이 부른다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   */
+  stepAlone(core: CortexM0Core) {
+    if (!this.canStep(core)) {
+      return;
+    }
+    if (!this.isRunnable(core)) {
+      core.executeInstruction();
+      return;
+    }
+    this.run(core, 1e9 / this.rp2040.clocks.frequency('sys'));
+    this.advance(this.clockLead);
+  }
+
+  /**
    * 시계를 진행할 양(ns). 실행 대상이거나 아직 시계보다 앞선 코어의 `aheadNanos` 최솟값이다. 없으면 0이다.
    * 막 잠든 코어도 자기 시각까지는 시계를 붙잡는다. WFI 명령 자체의 사이클이 단일 코어 때처럼 시계에 들어간다.
    */
