@@ -33,6 +33,8 @@
 
 - autopull 채우기는 카운트를 0으로 만든다. OUT은 시프트 직후 같은 검사를 한다. `SMx_INSTR`로 주입한 OUT도 같다.
 - OSR을 채운 PULL과 MOV OSR은 카운트를 0으로 만들어 채운 값을 덮지 않는다. no-op인 PULL(IfEmpty, autopull barrier)은 카운트를 바꾸지 않는다.
+- IfFull=1인 PUSH는 ISR 카운트가 PUSH_THRESH 미만이면 no-op이다. autopush 설정과는 관계없다(§3.4.6.2). autopush는 PUSH 동작을 바꾸지 않는다(§3.5.4.2).
+- no-op인 PULL과 PUSH도 side-set과 delay를 적용한다.
 
 ## 가정
 

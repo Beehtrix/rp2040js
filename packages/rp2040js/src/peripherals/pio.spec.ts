@@ -27,6 +27,7 @@ import {
   PIO_OP_BITREV,
   PIO_OP_INVERT,
   PIO_OP_NONE,
+  PIO_SRC_ISR,
   PIO_SRC_NULL,
   PIO_SRC_OSR,
   PIO_SRC_STATUS,
@@ -1744,6 +1745,204 @@ describe('PIO', () => {
       exec(pioPULL(true, true));
       expect(osr()).toBe(FIRST_AFTER_7);
       expect(txLevel()).toBe(1 << TX0_SHIFT);
+    });
+
+    it('autopull이 꺼져 있으면 IfEmpty 0 PULL은 카운트가 임계값 미만이어도 TX FIFO에서 꺼낸다', () => {
+      const { rp2040, exec, osr, txLevel } = createMachine();
+      rp2040.writeUint32(TXF0, 0x22);
+      exec(pioPULL(false, true));
+      expect(osr()).toBe(0x22);
+      expect(txLevel()).toBe(0);
+    });
+
+    it('PULL_THRESH 0(32)에서 카운트 31이면 pull ifempty는 no-op이고 32에 닿으면 꺼낸다', () => {
+      // 임계값 필드 0을 32가 아닌 0으로 읽으면 카운트 31에서도 꺼낸다
+      const { rp2040, exec, osr } = createMachine(SHIFT_RIGHT);
+      exec(pioOUT(PIO_DEST_NULL, 24)); // 카운트 31
+      rp2040.writeUint32(TXF0, 0x22);
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(FIRST >>> 31);
+      exec(pioOUT(PIO_DEST_NULL, 1)); // 카운트 32
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(0x22);
+    });
+
+    it('no-op인 pull ifempty도 side-set과 delay를 적용한다', () => {
+      // 주입한 명령은 delay를 무시하므로 프로그램으로 실행한다(§3.5.7)
+      const rp2040 = new RP2040();
+      const pio = rp2040.pio[0];
+      const sm = pio.machines[0];
+      const SIDE_1 = 1 << 12; // sideset_count=1이면 bit 12가 side-set 값이고 delay는 4비트다
+      const program = [
+        pioPULL(false, false), // 빈 FIFO에서 X를 복사하고 카운트를 0으로 만든다
+        pioPULL(true, true, 2) | SIDE_1,
+        pioSET(PIO_DEST_Y, 1),
+      ];
+      program.forEach((opcode, index) => rp2040.writeUint32(INSTR_MEM0 + index * 4, opcode));
+      rp2040.writeUint32(SM0_SHIFTCTRL, SHIFT_RIGHT | (8 << SHIFTCTRL_PULL_THRESH_SHIFT));
+      rp2040.writeUint32(SM0_PINCTRL, 1 << 29);
+      sm.enabled = true;
+      pio.step();
+      pio.step(); // 카운트 0 < 8이라 no-op이다. 빈 FIFO에서도 멈추지 않는다
+      expect(pio.pinValues & 1).toBe(1);
+      pio.step();
+      pio.step(); // delay 2사이클
+      expect(sm.y).toBe(0);
+      pio.step();
+      expect(sm.y).toBe(1);
+    });
+  });
+
+  // PUSH의 IfFull=1은 입력 시프트 카운트가 PUSH_THRESH에 닿기 전에는 아무것도 하지 않는다(§3.4.6.2).
+  // 원문은 autopush 조건을 두지 않는다. autopush가 켜져도 PUSH에 따로 정한 동작은 없다(§3.5.4.2).
+  // 상태 머신은 꺼 두고 SMx_INSTR 주입으로 명령을 하나씩 실행한다.
+  describe('PUSH IfFull (§3.4.6.2)', () => {
+    const SM0_RESTART = 1 << 4;
+    const SHIFT_RIGHT = OUT_SHIFTDIR | IN_SHIFTDIR;
+    const THRESH_8 = 8 << SHIFTCTRL_PUSH_THRESH_SHIFT;
+    // X의 하위 7비트를 오른쪽 시프트로 넣은 ISR 값
+    const ISR_AFTER_7 = (0x7f << 25) >>> 0;
+
+    /**
+     * 재시작으로 ISR 카운트를 0으로 두고 X=0xffffffff에서 7비트를 넣어 카운트를 7(임계값 직전)로 만든다.
+     * 기본값은 autopush를 끈 PUSH_THRESH 8이다.
+     */
+    function createMachine(shiftCtrl = SHIFT_RIGHT | THRESH_8) {
+      const rp2040 = new RP2040();
+      const sm = rp2040.pio[0].machines[0];
+      const exec = (opcode: number) => rp2040.writeUint32(SM0_INSTR, opcode);
+      rp2040.writeUint32(SM0_SHIFTCTRL, shiftCtrl);
+      rp2040.writeUint32(CTRL, SM0_RESTART);
+      const fillRx = () => {
+        // 가득 찬 RX FIFO를 만든다. 카운트 0의 IfFull 0 PUSH는 0을 넣는다
+        for (let i = 0; i < 4; i++) {
+          exec(pioPUSH(false, false));
+        }
+      };
+      const isr = () => {
+        exec(pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_ISR));
+        return sm.y >>> 0;
+      };
+      const rxLevel = () => (rp2040.readUint32(FLEVEL) >> RX0_SHIFT) & 0xf;
+      const stalled = () => rp2040.readUint32(SM0_EXECCTRL) & EXECCTRL_EXEC_STALLED;
+      const rxStall = () => rp2040.readUint32(FDEBUG) & FDEBUG_RXSTALL;
+      const in7 = () => {
+        sm.x = 0xffffffff;
+        exec(pioIN(PIO_SRC_X, 7)); // 카운트 7
+      };
+      return { rp2040, sm, exec, fillRx, isr, rxLevel, stalled, rxStall, in7 };
+    }
+
+    it('카운트가 임계값 직전(7)이면 push iffull은 ISR·RX FIFO·카운트를 바꾸지 않는다', () => {
+      const { rp2040, exec, isr, rxLevel, in7 } = createMachine();
+      in7();
+      exec(pioPUSH(true, true));
+      expect(rxLevel()).toBe(0);
+      expect(isr()).toBe(ISR_AFTER_7);
+      // 카운트가 7로 남았으면 1비트를 더 넣어 임계값에 닿고 다음 push iffull이 넣는다
+      exec(pioIN(PIO_SRC_X, 1));
+      exec(pioPUSH(true, true));
+      expect(rxLevel()).toBe(1);
+      expect(rp2040.readUint32(RXF0) >>> 0).toBe(0xff000000);
+    });
+
+    it('카운트가 임계값 미만이면 RX FIFO가 가득 차도 push iffull block은 멈추지 않고 noblock은 RXSTALL을 세우지 않는다', () => {
+      const { exec, fillRx, isr, rxLevel, stalled, rxStall, in7 } = createMachine();
+      fillRx();
+      in7();
+      exec(pioPUSH(true, true));
+      expect(stalled()).toBe(0);
+      exec(pioPUSH(true, false));
+      expect(rxStall()).toBe(0);
+      expect(rxLevel()).toBe(4);
+      expect(isr()).toBe(ISR_AFTER_7);
+    });
+
+    it('카운트가 임계값(8)에 닿으면 push iffull이 RX FIFO에 넣고 ISR과 카운트를 0으로 만든다', () => {
+      const { rp2040, exec, isr, rxLevel, in7 } = createMachine();
+      in7();
+      exec(pioIN(PIO_SRC_X, 1));
+      exec(pioPUSH(true, true));
+      expect(rp2040.readUint32(RXF0) >>> 0).toBe(0xff000000);
+      expect(isr()).toBe(0);
+      // 카운트가 0이 됐으면 7비트를 넣어도 임계값 전이라 push iffull은 넣지 않는다
+      in7();
+      exec(pioPUSH(true, true));
+      expect(rxLevel()).toBe(0);
+    });
+
+    it('카운트가 임계값에 닿고 RX FIFO가 가득 차면 push iffull block은 멈추고 RXSTALL을 세운다', () => {
+      const { exec, fillRx, stalled, rxStall, in7 } = createMachine();
+      fillRx();
+      in7();
+      exec(pioIN(PIO_SRC_X, 1));
+      exec(pioPUSH(true, true));
+      expect(stalled()).toBe(EXECCTRL_EXEC_STALLED);
+      expect(rxStall()).toBe(FDEBUG_RXSTALL);
+    });
+
+    it('카운트가 임계값에 닿고 RX FIFO가 가득 차면 push iffull noblock은 ISR을 지우고 RXSTALL을 세운다', () => {
+      const { exec, fillRx, isr, rxLevel, stalled, rxStall, in7 } = createMachine();
+      fillRx();
+      in7();
+      exec(pioIN(PIO_SRC_X, 1));
+      exec(pioPUSH(true, false));
+      expect(stalled()).toBe(0);
+      expect(rxStall()).toBe(FDEBUG_RXSTALL);
+      expect(rxLevel()).toBe(4);
+      expect(isr()).toBe(0);
+    });
+
+    it('PUSH_THRESH 0(32)에서 카운트 31이면 push iffull은 no-op이고 32에 닿으면 넣는다', () => {
+      // 임계값 필드 0을 32가 아닌 0으로 읽으면 카운트 31에서도 넣는다
+      const { rp2040, sm, exec, rxLevel } = createMachine(SHIFT_RIGHT);
+      sm.x = 0xffffffff;
+      exec(pioIN(PIO_SRC_X, 31));
+      exec(pioPUSH(true, true));
+      expect(rxLevel()).toBe(0);
+      exec(pioIN(PIO_SRC_X, 1));
+      exec(pioPUSH(true, true));
+      expect(rp2040.readUint32(RXF0) >>> 0).toBe(0xffffffff);
+    });
+
+    it('IfFull 0 PUSH는 카운트가 임계값 미만이어도 RX FIFO에 넣는다', () => {
+      const { rp2040, exec, isr, in7 } = createMachine();
+      in7();
+      exec(pioPUSH(false, true));
+      expect(rp2040.readUint32(RXF0) >>> 0).toBe(ISR_AFTER_7);
+      expect(isr()).toBe(0);
+    });
+
+    it('autopush가 켜져 있으면 카운트가 임계값 미만일 때 push iffull은 no-op이고 IfFull 0 PUSH는 넣는다', () => {
+      const { rp2040, exec, rxLevel, in7 } = createMachine(
+        SHIFT_RIGHT | SHIFTCTRL_AUTOPUSH | THRESH_8,
+      );
+      in7(); // 카운트 7은 임계값 전이라 autopush하지 않는다
+      exec(pioPUSH(true, true));
+      expect(rxLevel()).toBe(0);
+      exec(pioPUSH(false, true));
+      expect(rp2040.readUint32(RXF0) >>> 0).toBe(ISR_AFTER_7);
+    });
+
+    it('no-op인 push iffull도 side-set과 delay를 적용한다', () => {
+      // 주입한 명령은 delay를 무시하므로 프로그램으로 실행한다(§3.5.7)
+      const rp2040 = new RP2040();
+      const pio = rp2040.pio[0];
+      const sm = pio.machines[0];
+      const SIDE_1 = 1 << 12; // sideset_count=1이면 bit 12가 side-set 값이고 delay는 4비트다
+      const program = [pioPUSH(true, true, 2) | SIDE_1, pioSET(PIO_DEST_Y, 1)];
+      program.forEach((opcode, index) => rp2040.writeUint32(INSTR_MEM0 + index * 4, opcode));
+      rp2040.writeUint32(SM0_SHIFTCTRL, SHIFT_RIGHT | THRESH_8);
+      rp2040.writeUint32(SM0_PINCTRL, 1 << 29);
+      sm.enabled = true;
+      pio.step(); // 카운트 0 < 8이라 no-op이다
+      expect((rp2040.readUint32(FLEVEL) >> RX0_SHIFT) & 0xf).toBe(0);
+      expect(pio.pinValues & 1).toBe(1);
+      pio.step();
+      pio.step(); // delay 2사이클
+      expect(sm.y).toBe(0);
+      pio.step();
+      expect(sm.y).toBe(1);
     });
   });
 });

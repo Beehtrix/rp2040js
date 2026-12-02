@@ -610,11 +610,10 @@ export class StateMachine {
           this.outputShiftCount = 0;
         } else {
           // PUSH
-          if (
-            ifFullOrEmpty &&
-            this.shiftCtrl & SHIFTCTRL_AUTOPUSH &&
-            this.inputShiftCount < this.pushThreshold
-          ) {
+          // IfFull=1이고 카운트가 PUSH_THRESH 아래이면 no-op이다. ISR과 카운트도 바꾸지 않는다(§3.4.6.2).
+          // autopush 설정과는 관계없다. PULL과 달리 autopush는 PUSH 동작을 바꾸지 않는다(§3.5.4.2).
+          const ifFull = ifFullOrEmpty;
+          if (ifFull && this.inputShiftCount < this.pushThreshold) {
             break;
           }
           if (!this.rxFIFO.full) {
