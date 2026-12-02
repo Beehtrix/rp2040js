@@ -31,6 +31,19 @@ const CSR_A_INV = 1 << 2;
 const CSR_B_INV = 1 << 3;
 
 describe('RPPWM', () => {
+  describe('DIV 쓰기', () => {
+    it('EN이 꺼진 채널의 DIV를 써도 카운터가 흐르지 않는다', () => {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_CTR, 10);
+
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
+      clock.advance(1000);
+
+      expect(rp2040.readUint32(CH0_CTR)).toBe(10);
+    });
+  });
+
   describe('PH_ADV / PH_RET', () => {
     it('should advance the counter by 1 when setting the PH_ADV bit', () => {
       const rp2040 = new RP2040(new MockClock());

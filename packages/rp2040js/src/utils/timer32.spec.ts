@@ -69,3 +69,30 @@ describe('Timer32PeriodicAlarm 재예약', () => {
     expect(alarm.count).toBe(2);
   });
 });
+
+describe('Timer32 prescaler 변경', () => {
+  it('멈춘 카운터의 prescaler를 바꿔도 멈춘 채로 있다', () => {
+    const clock = new MockClock();
+    const timer = new Timer32(clock, FREQ);
+    timer.enable = false;
+    timer.set(100);
+
+    timer.prescaler = 2;
+
+    expect(timer.enable).toBe(false);
+    clock.advance(1000);
+    expect(timer.counter).toBe(100);
+  });
+
+  it('도는 카운터의 prescaler를 바꿔도 계속 돌고 새 분주비로 센다', () => {
+    const clock = new MockClock();
+    const timer = new Timer32(clock, FREQ);
+    timer.set(0);
+
+    timer.prescaler = 4;
+
+    expect(timer.enable).toBe(true);
+    clock.advance(40);
+    expect(timer.counter).toBe(10);
+  });
+});

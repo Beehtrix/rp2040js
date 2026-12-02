@@ -134,7 +134,6 @@ export class Timer32 {
   set prescaler(value: number) {
     this.baseValue = this.resumeValue;
     this.baseNanos = this.clock.nanos;
-    this.enabled = this.prescalerValue !== 0;
     this.prescalerValue = value;
     this.updated();
   }
