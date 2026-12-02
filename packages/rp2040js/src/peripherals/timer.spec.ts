@@ -26,7 +26,7 @@ function createTimerTest() {
   const clock = new MockClock();
   const rp2040 = new RP2040(clock);
   const advanceMicros = (micros: number) => clock.advance(micros);
-  return { rp2040, advanceMicros };
+  return { clock, rp2040, advanceMicros };
 }
 
 describe('RPTimer', () => {
@@ -274,5 +274,113 @@ describe('RPTimer: 알람별 IRQ 라인', () => {
     rp2040.writeUint32(INTF, 0x4);
     rp2040.reset();
     expect([INTE, INTF, INTS].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
+  });
+});
+
+// TIMER는 박자 생성기(WATCHDOG TICK)의 정수 박자를 센다. §4.6.4: watchdog tick이 돌아야 TIMER가 센다.
+describe('RPTimer 박자 생성기 연결', () => {
+  const WATCHDOG_TICK = 0x4005802c;
+  const TICK_ENABLE = 1 << 9;
+
+  it('TIMELR·TIMERAWL은 1 µs 미만을 버린 정수 박자다', () => {
+    const { clock, rp2040 } = createTimerTest();
+    clock.tick(2999);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(2);
+    expect(rp2040.readUint32(TIMELR)).toBe(2);
+    clock.tick(1);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(3);
+  });
+
+  it('1 µs 박자 중간에 알람을 써도 목표 박자 시각에 울리고 그때 TIMERAWL은 목표 값이다', () => {
+    const { clock, rp2040 } = createTimerTest();
+    clock.tick(500);
+    rp2040.writeUint32(ALARM0, 10);
+    // 목표 박자 10은 10000 ns 시각이다. 0.5 µs 오프셋 때문에 9500 ns에 울리면 안 된다
+    clock.tick(9499);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(9);
+    clock.tick(1);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(10);
+  });
+
+  it('TICK.ENABLE=0이면 TIMER가 서고 대기 중인 알람도 울리지 않는다', () => {
+    const { clock, rp2040, advanceMicros } = createTimerTest();
+    advanceMicros(5);
+    rp2040.writeUint32(ALARM0, 10);
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    advanceMicros(1000);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(5);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    expect(rp2040.readUint32(ARMED)).toBe(1);
+    expect(clock.hasAlarm).toBe(false);
+  });
+
+  it('TICK.ENABLE를 다시 켜면 선 자리에서 이어 세고 대기 중인 알람을 다시 잡는다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    advanceMicros(5);
+    rp2040.writeUint32(ALARM0, 10);
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    advanceMicros(1000);
+    rp2040.writeUint32(WATCHDOG_TICK, TICK_ENABLE);
+    advanceMicros(4);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    advanceMicros(1);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(10);
+  });
+
+  it('정지 중에 쓴 알람은 재개한 뒤 울린다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    rp2040.writeUint32(ALARM1, 3);
+    advanceMicros(100);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    rp2040.writeUint32(WATCHDOG_TICK, TICK_ENABLE);
+    advanceMicros(3);
+    expect(rp2040.readUint32(INTR)).toBe(0x2);
+  });
+
+  it('CYCLES 분주로 박자가 느려지면 TIMER도 그만큼 느리게 센다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    // 리셋 직후 clk_ref는 ROSC 6.5 MHz라 CYCLES=12는 약 541.7 kHz다
+    rp2040.writeUint32(WATCHDOG_TICK, TICK_ENABLE | 12);
+    advanceMicros(1000);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(541);
+  });
+
+  it('박자 속도가 바뀌면 대기 중인 알람을 새 속도로 다시 잡는다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    rp2040.writeUint32(ALARM0, 1000);
+    advanceMicros(100);
+    // 6.5 MHz ÷ 13 = 500 kHz. 남은 900박자는 1800 µs다
+    rp2040.writeUint32(WATCHDOG_TICK, TICK_ENABLE | 13);
+    advanceMicros(1799);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+    advanceMicros(1);
+    expect(rp2040.readUint32(INTR)).toBe(1);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(1000);
+  });
+
+  it('PAUSE 중에는 박자가 돌아도 카운터가 서고 박자가 정지했다 재개해도 PAUSE가 유지된다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    advanceMicros(5);
+    rp2040.writeUint32(PAUSE, 1);
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    rp2040.writeUint32(WATCHDOG_TICK, TICK_ENABLE);
+    advanceMicros(100);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(5);
+    rp2040.writeUint32(PAUSE, 0);
+    advanceMicros(3);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(8);
+  });
+
+  it('RP2040.reset()은 카운터를 0으로 돌리고 박자 정지도 풀어 다시 센다', () => {
+    const { rp2040, advanceMicros } = createTimerTest();
+    advanceMicros(5);
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    rp2040.reset();
+    advanceMicros(7);
+    expect(rp2040.readUint32(TIMERAWL)).toBe(7);
   });
 });

@@ -1,4 +1,4 @@
-import { IAlarm, IClock } from '../clock/clock.js';
+import { IAlarm } from '../clock/clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { InterruptRegisters } from './interrupt-registers.js';
@@ -44,7 +44,7 @@ class RPTimerAlarm {
 }
 
 export class RPTimer extends BasePeripheral implements Peripheral {
-  private readonly clock: IClock;
+  private readonly tickGenerator;
   private latchedTimeHigh = 0;
   private readonly alarms;
   /** 알람 0~3이 비트 0~3이고 각각 자기 IRQ 라인을 구동한다. */
@@ -57,35 +57,39 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   // PAUSE 레지스터에 쓴 값
   private pauseRequested = false;
   private dbgPause = DBGPAUSE_RESET;
-  // 타이머 카운터(µs)는 시계(clock)와 분리해 관리한다. PAUSE로 멈출 수 있어야 하기 때문이다.
-  // 실행 중: 카운터 = timeBaseMicros + (시계 µs - clockBaseMicros)
+  // 타이머 카운터(µs)는 박자 생성기의 정수 박자 하나가 1 µs다. PAUSE로 멈출 수 있어야 하므로 박자 수와 분리해 관리한다.
+  // 실행 중: 카운터 = timeBaseMicros + (박자 수 - tickBase)
   // 정지 중: 카운터 = timeBaseMicros
+  // 박자 생성기가 정지(TICK.ENABLE=0)하면 박자 수가 늘지 않아 카운터도 선다.
   private timeBaseMicros = 0;
-  private clockBaseMicros = 0;
+  private tickBase = 0;
   // TIMELW에 쓴 값. TIMEHW를 쓸 때 카운터에 함께 반영된다.
   private pendingTimeLow = 0;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
-    this.clock = rp2040.clock;
+    const { clock, tickGenerator } = rp2040;
+    this.tickGenerator = tickGenerator;
     this.alarms = [
       new RPTimerAlarm(
         ALARM_0,
-        this.clock.createAlarm(() => this.fireAlarm(0)),
+        clock.createAlarm(() => this.fireAlarm(0)),
       ),
       new RPTimerAlarm(
         ALARM_1,
-        this.clock.createAlarm(() => this.fireAlarm(1)),
+        clock.createAlarm(() => this.fireAlarm(1)),
       ),
       new RPTimerAlarm(
         ALARM_2,
-        this.clock.createAlarm(() => this.fireAlarm(2)),
+        clock.createAlarm(() => this.fireAlarm(2)),
       ),
       new RPTimerAlarm(
         ALARM_3,
-        this.clock.createAlarm(() => this.fireAlarm(3)),
+        clock.createAlarm(() => this.fireAlarm(3)),
       ),
     ];
+    // 박자 속도가 바뀌거나 박자가 멈추고 재개하면 대기 중인 알람 시각이 달라진다
+    tickGenerator.onChange(() => this.rescheduleAlarms());
   }
 
   /** 카운터를 0부터 다시 세고 알람을 끄고 인터럽트 레지스터를 지운다. 예약한 시계 알람도 취소한다. */
@@ -99,21 +103,17 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     this.dbgPause = DBGPAUSE_RESET;
     this.pendingTimeLow = 0;
     this.timeBaseMicros = 0;
-    this.clockBaseMicros = this.clockMicros;
+    this.tickBase = this.tickGenerator.ticks;
     // 디버거 정지는 칩 리셋으로 풀리지 않으므로 리셋 직후에도 따른다
     this.paused = this.shouldPause();
     this.interrupts.reset();
-  }
-
-  private get clockMicros() {
-    return this.clock.nanos / 1000;
   }
 
   private get timeMicros() {
     if (this.paused) {
       return this.timeBaseMicros;
     }
-    return this.timeBaseMicros + (this.clockMicros - this.clockBaseMicros);
+    return this.timeBaseMicros + (this.tickGenerator.ticks - this.tickBase);
   }
 
   readUint32(offset: number) {
@@ -202,7 +202,7 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   // 주의: number 정밀도 때문에 2^53 µs 이상(TIMEHW >= 2^21)은 정확히 표현되지 않는다.
   private setTime(micros: number) {
     this.timeBaseMicros = micros;
-    this.clockBaseMicros = this.clockMicros;
+    this.tickBase = this.tickGenerator.ticks;
     this.rescheduleAlarms();
   }
 
@@ -231,7 +231,7 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     }
     // 현재 카운터 값을 기준점으로 고정한 뒤 상태를 바꾼다.
     this.timeBaseMicros = this.timeMicros;
-    this.clockBaseMicros = this.clockMicros;
+    this.tickBase = this.tickGenerator.ticks;
     this.paused = paused;
     this.rescheduleAlarms();
   }
@@ -243,15 +243,18 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   }
 
   // 무장된 알람을 현재 카운터 기준으로 시계 알람에 다시 건다.
-  // 정지 중에는 카운터가 변하지 않으므로 시계 알람을 걸지 않는다.
+  // 정지 중(PAUSE·DBGPAUSE, 박자 정지)에는 카운터가 변하지 않으므로 시계 알람을 걸지 않는다.
   private scheduleAlarm(alarm: RPTimerAlarm) {
     alarm.clockAlarm.cancel();
     if (!alarm.armed || this.paused) {
       return;
     }
-    // 알람은 카운터 하위 32비트와 비교된다.
+    // 알람은 카운터 하위 32비트와 비교된다. 카운터는 정수 박자라 알람은 목표 박자의 시각에 울린다.
     const deltaMicros = (alarm.targetMicros - this.timeMicros) >>> 0;
-    alarm.clockAlarm.schedule(deltaMicros * 1000);
+    const nanos = this.tickGenerator.nanosUntilTick(this.tickGenerator.ticks + deltaMicros);
+    if (Number.isFinite(nanos)) {
+      alarm.clockAlarm.schedule(nanos);
+    }
   }
 
   private fireAlarm(index: number) {
