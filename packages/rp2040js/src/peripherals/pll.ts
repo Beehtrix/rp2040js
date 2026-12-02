@@ -27,8 +27,10 @@ const PLL_PRIM_POSTDIV_MASK = 0x7;
 /**
  * RP2040 PLL peripheral.
  *
- * PWR.PD 또는 PWR.VCOPD가 1이면 꺼진 것이다. 이때 CS.LOCK은 0이고 주파수는 0이다.
- * 둘 다 0이면 지연 없이 LOCK이 1이 된다(가정: 데이터시트 §2.18은 LOCK 대기를 쓰지만 지연 모델이 없다).
+ * 꺼짐: PWR.PD가 1이거나, PWR.VCOPD가 1이고 CS.BYPASS가 0이다. 꺼지면 CS.LOCK은 0이고 주파수는 0이다.
+ * BYPASS가 1이면 VCO가 꺼져도(VCOPD=1) 기준 클록을 출력한다(표 277). 이때 CS.LOCK은 0이다(가정: 표 277은
+ * 이 조합의 LOCK 값을 정하지 않는다. VCO가 꺼져 있으므로 0으로 둔다).
+ * PD와 VCOPD가 모두 0이면 지연 없이 LOCK이 1이 된다(가정: 데이터시트 §2.18은 LOCK 대기를 쓰지만 지연 모델이 없다).
  * 켜져 있으면 분주 레지스터로 출력 주파수를 계산한다.
  *
  *   f_out = (f_ref / REFDIV * FBDIV) / (POSTDIV1 * POSTDIV2)
@@ -66,8 +68,16 @@ export class RPPLL extends BasePeripheral implements Peripheral, ClockSource {
     return (this.prim >>> PLL_PRIM_POSTDIV2_SHIFT) & PLL_PRIM_POSTDIV_MASK;
   }
 
-  /** PD와 VCOPD가 모두 0이다. */
+  /** 출력이 나온다. PD=0이고 VCOPD=0이거나 BYPASS=1이다. FC0 측정과 `frequency`가 쓴다. */
   get running() {
+    if (this.pwr & PLL_PWR_PD) {
+      return false;
+    }
+    return !(this.pwr & PLL_PWR_VCOPD) || !!(this.cs & PLL_CS_BYPASS);
+  }
+
+  /** VCO가 돌고 있다. PD와 VCOPD가 모두 0이다. CS.LOCK이 이 값을 따른다. */
+  private get vcoRunning() {
     return !(this.pwr & (PLL_PWR_PD | PLL_PWR_VCOPD));
   }
 
@@ -91,7 +101,7 @@ export class RPPLL extends BasePeripheral implements Peripheral, ClockSource {
   readUint32(offset: number) {
     switch (offset) {
       case PLL_CS:
-        return (this.cs & ~PLL_CS_LOCK) | (this.running ? PLL_CS_LOCK : 0);
+        return (this.cs & ~PLL_CS_LOCK) | (this.vcoRunning ? PLL_CS_LOCK : 0);
       case PLL_PWR:
         return this.pwr;
       case PLL_FBDIV_INT:
