@@ -230,7 +230,7 @@ export class Timer32PeriodicAlarm {
   handleAlarm = () => {
     this.callback();
     if (this.enabled && this.timer.enable) {
-      this.schedule();
+      this.schedule(true);
     }
   };
 
@@ -241,7 +241,12 @@ export class Timer32PeriodicAlarm {
     }
   };
 
-  private schedule() {
+  /**
+   * @param afterAlarm 알람이 방금 울린 뒤의 재예약이면 true. 카운터가 아직 target과 같아도 지금 다시 울리지 않고
+   *   한 주기 뒤로 잡는다. false이면 지금 target과 같을 때 바로 울린다. SysTick은 CVR 0에서 켜면 바로 울려
+   *   RVR을 다시 싣는 동작을 이 경로에 기대고 있다.
+   */
+  private schedule(afterAlarm = false) {
     const { timer, targetValue } = this;
     const { top, mode, rawCounter } = timer;
     let cycleDelta = targetValue - rawCounter;
@@ -271,7 +276,11 @@ export class Timer32PeriodicAlarm {
     if (mode === TimerMode.Decrement) {
       cycleDelta = top + 1 - cycleDelta;
     }
-    const cyclesToAlarm = cycleDelta >>> 0;
+    let cyclesToAlarm = cycleDelta >>> 0;
+    if (afterAlarm && cyclesToAlarm === 0) {
+      // 콜백이 카운터를 옮기지 않았다. 0으로 두면 같은 시각에 다시 울리고 SimulationClock.tick()이 끝나지 않는다.
+      cyclesToAlarm = top + 1;
+    }
     const nanosToAlarm = timer.toNanos(cyclesToAlarm);
     this.clockAlarm.schedule(nanosToAlarm);
   }
