@@ -1,6 +1,9 @@
 import { Interpolator } from './interpolator.js';
 import { RP2040 } from './rp2040.js';
 
+/** `rp2040.logger`에 남기는 구성 요소 이름. */
+const LOG_NAME = 'SIO';
+
 const CPUID = 0x000;
 
 // GPIO
@@ -265,7 +268,7 @@ export class RPSIO {
       case INTERP1_ACCUM1_ADD:
         return this.interp1.smresult1;
     }
-    console.warn(`Read from invalid SIO address: ${offset.toString(16)}`);
+    this.rp2040.logger.warn(LOG_NAME, `Read from invalid SIO address: ${offset.toString(16)}`);
     return 0xffffffff;
   }
 
@@ -429,7 +432,8 @@ export class RPSIO {
         this.interp1.setBase01(value);
         break;
       default:
-        console.warn(
+        this.rp2040.logger.warn(
+          LOG_NAME,
           `Write to invalid SIO address: ${offset.toString(16)}, value=${value.toString(16)}`,
         );
     }

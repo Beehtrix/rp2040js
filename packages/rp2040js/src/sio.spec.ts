@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
 import { RP2040, SIO_START_ADDRESS } from './rp2040.js';
@@ -142,5 +142,39 @@ describe('SIO GPIO_HI_IN', () => {
     expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(QSPI_SS);
     rp2040.qspi[1].setInputValue(false);
     expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(0);
+  });
+});
+
+// core1을 띄우는 펌웨어는 구현하지 않은 SIO FIFO를 초당 수십만 번 읽는다.
+// 경고를 console로 바로 쓰면 rp2040.logger 설정으로 끌 수 없어 출력이 쌓인다.
+describe('구현하지 않은 SIO 주소', () => {
+  const FIFO_WR = SIO_START_ADDRESS + 0x054;
+  const FIFO_RD = SIO_START_ADDRESS + 0x058;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('읽기·쓰기 경고를 console 대신 rp2040.logger로 보낸다', () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const rp2040 = new RP2040();
+    const warnings: string[] = [];
+    rp2040.logger = {
+      debug() {},
+      info() {},
+      error() {},
+      warn(component, message) {
+        warnings.push(`${component}: ${message}`);
+      },
+    };
+
+    expect(rp2040.readUint32(FIFO_RD)).toBe(0xffffffff);
+    rp2040.writeUint32(FIFO_WR, 0x1234);
+
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(warnings).toEqual([
+      'SIO: Read from invalid SIO address: 58',
+      'SIO: Write to invalid SIO address: 54, value=1234',
+    ]);
   });
 });

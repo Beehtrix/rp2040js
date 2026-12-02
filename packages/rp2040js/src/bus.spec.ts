@@ -60,7 +60,7 @@ function injectPeripheral(rp2040: RP2040, key = 0x10) {
   return peripheral;
 }
 
-// SIO와 원자적 갱신이 console.warn으로 남기는 경고를 기록한다.
+// 원자적 갱신(peripheral.ts)이 console.warn으로 남기는 경고를 기록한다.
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -435,10 +435,8 @@ describe('주소 창 경계', () => {
     const rp2040 = createRP2040();
     rp2040.readUint32(0xdffffffc);
     rp2040.readUint32(0xe000effc);
-    expect(vi.mocked(console.warn).mock.calls).toEqual([
-      ['Read from invalid SIO address: ffffffc'],
-    ]);
     expect(vi.mocked(rp2040.logger.warn).mock.calls).toEqual([
+      ['SIO', 'Read from invalid SIO address: ffffffc'],
       ['PPB', 'Unimplemented peripheral read from 0xffc'],
     ]);
   });
