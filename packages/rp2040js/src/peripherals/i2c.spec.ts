@@ -459,6 +459,42 @@ describe('RPI2C: 설정 레지스터 쓰기 보호', () => {
       expect(rp2040.readUint32(address)).toBe(0x21);
     },
   );
+
+  // 무시한 쓰기를 보관했다가 끌 때 반영하거나, 다른 레지스터·인터럽트 상태를 건드리면 안 된다
+  it.each([
+    { name: 'IC_CON', address: IC_CON, reset: IC_CON_RESET },
+    { name: 'IC_TAR', address: IC_TAR, reset: 0x55 },
+    { name: 'IC_SAR', address: IC_SAR, reset: 0x55 },
+    { name: 'IC_SS_SCL_HCNT', address: IC_SS_SCL_HCNT, reset: 0x28 },
+    { name: 'IC_SS_SCL_LCNT', address: IC_SS_SCL_LCNT, reset: 0x2f },
+    { name: 'IC_FS_SCL_HCNT', address: IC_FS_SCL_HCNT, reset: 0x06 },
+    { name: 'IC_FS_SCL_LCNT', address: IC_FS_SCL_LCNT, reset: 0x0d },
+    { name: 'IC_FS_SPKLEN', address: IC_FS_SPKLEN, reset: 0x07 },
+  ])(
+    '$name 레지스터에 IC_ENABLE=1일 때 쓴 값은 다른 상태를 바꾸지 않고 IC_ENABLE=0으로 꺼도 반영되지 않는다',
+    ({ address, reset }) => {
+      const rp2040 = new RP2040(new MockClock());
+      const watched = [
+        IC_CON,
+        IC_TAR,
+        IC_SAR,
+        IC_SS_SCL_HCNT,
+        IC_SS_SCL_LCNT,
+        IC_FS_SCL_HCNT,
+        IC_FS_SCL_LCNT,
+        IC_FS_SPKLEN,
+        IC_RAW_INTR_STAT,
+        IC_STATUS,
+        IC_ENABLE,
+      ];
+      rp2040.writeUint32(IC_ENABLE, 1);
+      const before = watched.map((a) => rp2040.readUint32(a));
+      rp2040.writeUint32(address, 0x21);
+      expect(watched.map((a) => rp2040.readUint32(a))).toEqual(before);
+      rp2040.writeUint32(IC_ENABLE, 0);
+      expect(rp2040.readUint32(address)).toBe(reset);
+    },
+  );
 });
 
 // 표 478~481, 511: 최솟값보다 작은 값을 쓰면 하드웨어가 최솟값으로 바꾼다
@@ -479,6 +515,8 @@ describe('RPI2C: 설정 레지스터 최솟값과 비트 폭', () => {
       expect(rp2040.readUint32(address)).toBe(min);
       rp2040.writeUint32(address, min);
       expect(rp2040.readUint32(address)).toBe(min);
+      rp2040.writeUint32(address, min + 1);
+      expect(rp2040.readUint32(address)).toBe(min + 1);
       rp2040.writeUint32(address, 0xffffffff);
       expect(rp2040.readUint32(address)).toBe(bits);
       // 필드 밖 비트를 먼저 버리고 최솟값을 적용한다
