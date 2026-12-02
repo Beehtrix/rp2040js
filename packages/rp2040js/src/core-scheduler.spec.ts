@@ -526,3 +526,23 @@ describe('CoreScheduler 실행 가능 판정(isRunnable)', () => {
     expect(rp2040.scheduler.isRunnable(rp2040.cores[0])).toBe(true);
   });
 });
+
+describe('CoreScheduler 디버거 정지 판정(debugPaused)', () => {
+  it.each([
+    [false, false, false, false, false],
+    [true, true, false, false, false],
+    [true, true, true, false, true],
+    [true, true, false, true, true],
+    [true, false, false, true, false],
+    [false, true, true, false, false],
+    [false, true, false, true, true],
+  ])(
+    'PAUSE 비트 %s·%s일 때 정지 core0=%s core1=%s이면 %s다',
+    (pause0, pause1, halted0, halted1, expected) => {
+      const rp2040 = createRP2040();
+      rp2040.scheduler.setDebugHalted(rp2040.cores[0], halted0);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[1], halted1);
+      expect(rp2040.scheduler.debugPaused(pause0, pause1)).toBe(expected);
+    },
+  );
+});

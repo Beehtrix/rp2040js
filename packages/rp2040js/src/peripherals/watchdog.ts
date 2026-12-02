@@ -105,8 +105,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
    * PAUSE_JTAG는 모델링하지 않는다. 멈춘 카운터는 값을 유지하고 다시 돌면 그 값에서 이어 준다.
    */
   updateRunning() {
-    const [halted0, halted1] = this.rp2040.scheduler.debugHalted;
-    const paused = (this.pauseDbg0 && halted0) || (this.pauseDbg1 && halted1);
+    const paused = this.rp2040.scheduler.debugPaused(this.pauseDbg0, this.pauseDbg1);
     const running = this.enable && this.tickEnable && !paused;
     this.timer.enable = running;
     this.alarm.enable = running;

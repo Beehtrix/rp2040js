@@ -48,6 +48,16 @@ export class CoreScheduler {
     }
   }
 
+  /**
+   * 디버거가 멈춘 코어 때문에 카운터를 멈춰야 하는지 본다. watchdog `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(§4.7.6)과
+   * TIMER `DBGPAUSE.DBG0`·`DBG1`(§4.6.5)이 부른다.
+   * @param pause0 core0이 디버그 모드일 때 멈추도록 켜져 있다
+   * @param pause1 core1이 디버그 모드일 때 멈추도록 켜져 있다
+   */
+  debugPaused(pause0: boolean, pause1: boolean) {
+    return (pause0 && this.halted[0]) || (pause1 && this.halted[1]);
+  }
+
   /** 디버거가 멈추지 않았고, PSM·bootrom이 잡아 두지 않았고, WFI·WFE 대기와 lockup이 아닌 코어. chip dormant는 부르는 쪽이 본다. */
   isRunnable(core: CortexM0Core) {
     if (core.waiting || core.lockedUp || this.halted[core.index]) {

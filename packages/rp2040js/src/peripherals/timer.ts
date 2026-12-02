@@ -243,11 +243,12 @@ export class RPTimer extends BasePeripheral implements Peripheral {
    * 디버그 모드는 디버거가 멈춘 코어(`scheduler.debugHalted`)로 본다.
    */
   private shouldPause() {
-    const [halted0, halted1] = this.rp2040.scheduler.debugHalted;
     return (
       this.pauseRequested ||
-      (!!(this.dbgPause & DBGPAUSE_DBG0) && halted0) ||
-      (!!(this.dbgPause & DBGPAUSE_DBG1) && halted1)
+      this.rp2040.scheduler.debugPaused(
+        !!(this.dbgPause & DBGPAUSE_DBG0),
+        !!(this.dbgPause & DBGPAUSE_DBG1),
+      )
     );
   }
 
