@@ -1,8 +1,7 @@
 // bootrom의 flash_range_erase·flash_range_program 경로로 SSI flash 쓰기·지우기를 확인한다.
 // 펌웨어를 실행하지 않고 함수를 직접 호출한다. pico-sdk의 hardware_flash가 하는 순서와 같다:
 // connect_internal_flash → flash_exit_xip → flash_range_erase → flash_range_program.
-import { ConsoleLogger, LogLevel, RP2040, Simulator } from '@cp949/rp2040js';
-import { bootromB1 } from '../bootrom.js';
+import { prepareChip } from './harness/chip.js';
 
 const XIP_BASE = 0x10000000;
 const RAM_BASE = 0x20000000;
@@ -17,10 +16,7 @@ function code(a: string, b: string) {
   return a.charCodeAt(0) | (b.charCodeAt(0) << 8);
 }
 
-const simulator = new Simulator();
-const mcu: RP2040 = simulator.rp2040;
-mcu.loadBootrom(bootromB1);
-mcu.logger = new ConsoleLogger(LogLevel.Error);
+const { simulator, mcu } = prepareChip();
 mcu.writeUint16(RETURN_ADDRESS, 0xe7fe);
 
 /** Thumb 함수를 호출하고 돌아올 때까지 실행한다. 반환값은 r0다. */

@@ -31,14 +31,15 @@
 
 새 보조 코드를 만들기 전에 아래를 먼저 쓴다.
 
-| 위치                                                 | 용도                                                                                                                                   |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/rp2040js/test-utils/create-test-driver.ts` | `createTestDriver()`가 명령어 테스트용 `ICortexTestDriver`를 만든다. 기본값은 `RP2040TestDriver`다.                                    |
-| `packages/rp2040js/test-utils/test-driver-gdb.ts`    | `TEST_GDB_SERVER`에 호스트를 지정하면 `GDBTestDriver`가 포트 3333의 GDB 서버에서 같은 테스트를 실행한다. 이 경로는 실행해 보지 않았다. |
-| `packages/rp2040js/test-utils/gdbclient.ts`          | GDB 원격 프로토콜 클라이언트. `debug/gdbdiff.ts`도 쓴다.                                                                               |
-| `packages/rp2040js/src/clock/mock-clock.ts`          | `MockClock.advance()`가 가상 시계를 마이크로초 단위로 진행한다.                                                                        |
-| `packages/rp2040js/src/utils/assembler.ts`           | 테스트가 쓰는 Thumb 명령어 인코더.                                                                                                     |
-| `packages/rp2040js/src/utils/pio-assembler.ts`       | 테스트가 쓰는 PIO 명령어 인코더.                                                                                                       |
+| 위치                                                 | 용도                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/rp2040js/test-utils/create-test-driver.ts` | `createTestDriver()`가 명령어 테스트용 `ICortexTestDriver`를 만든다. 기본값은 `RP2040TestDriver`다.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `packages/rp2040js/test-utils/test-driver-gdb.ts`    | `TEST_GDB_SERVER`에 호스트를 지정하면 `GDBTestDriver`가 포트 3333의 GDB 서버에서 같은 테스트를 실행한다. 이 경로는 실행해 보지 않았다.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `packages/rp2040js/test-utils/gdbclient.ts`          | GDB 원격 프로토콜 클라이언트. `debug/gdbdiff.ts`도 쓴다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `packages/rp2040js/src/clock/mock-clock.ts`          | `MockClock.advance()`가 가상 시계를 마이크로초 단위로 진행한다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `packages/rp2040js/src/utils/assembler.ts`           | 테스트가 쓰는 Thumb 명령어 인코더.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `packages/rp2040js/src/utils/pio-assembler.ts`       | 테스트가 쓰는 PIO 명령어 인코더.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `apps/demo/test/harness/`                            | 데모 통합 테스트의 보조 코드. 실행 스크립트 `emulator-run.ts`와 `micropython-run.ts`도 `prepareChip()`을 쓴다. `chip.ts`의 `prepareChip()`이 칩 준비, `imageFromArgs()`가 `--image` 인자, `countWatchdogResets()`가 watchdog 리셋 횟수를 맡는다. `serial.ts`의 `createUsbCdcLink()`와 `createUartLink()`가 시리얼 입출력, `repl.ts`의 `runRepl()`이 단계 실행을 맡는다. `runRepl()`은 `bootFromFlash()` 부팅과 프롬프트가 있는 REPL을 전제한다. 줄은 `stripAnsi()`로 ESC 7·8과 CSI 제어 코드를 지운 뒤 비교한다. 오류 패턴은 테스트마다 정한다. |
 
 `test-utils`는 배포하지 않는다. `src` 안의 보조 코드는 `dist`에 들어가지만 공개 진입점에서 내보내지 않는다.
 
@@ -113,7 +114,7 @@ timeout 30 pnpm test:mcujs
 - CDC를 열면 펌웨어가 배너와 첫 프롬프트(`> `)를 보낸다. 첫 프롬프트를 받은 뒤 명령을 하나씩 보낸다.
 - 기대 문자열은 명령 안에서 조립한다. Kaluma 테스트와 같은 이유다.
 - GPIO 단계는 결과 줄을 받은 뒤 호스트 쪽 `rp2040.gpio[25].value`가 high인지도 확인한다.
-- 재부팅 단계는 기본 `onWatchdogTrigger`를 감싸 리셋 횟수를 센다. 리셋 횟수가 1이고 `index.js`의 출력이 와야 통과한다. 칩을 리셋하지 않으면 출력이 오지 않아 `timeout`이 종료 코드 124로 끝낸다.
+- 재부팅 단계는 `countWatchdogResets()`로 리셋 횟수를 센다. 리셋 횟수가 1이고 `index.js`의 출력이 와야 통과한다. 칩을 리셋하지 않으면 출력이 오지 않아 `timeout`이 종료 코드 124로 끝낸다.
 - `Error`가 든 줄을 받으면 종료 코드 1로 끝난다.
 - 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 
@@ -135,7 +136,7 @@ timeout 60 pnpm test:picoruby
 - `ESC[5n`에는 답하지 않는다. 답하면 셸이 줄마다 커서 위치(`ESC[6n`)를 묻는 모드로 바뀐다.
 - 기대 줄은 escape sequence를 뺀 줄 전체와 비교한다. 줄 편집기가 입력을 프롬프트와 함께 다시 그려서 명령 줄과 결과 줄이 섞이지 않게 기대값을 고른다.
 - `sleep_ms` 단계는 시뮬레이션 시간이 100 ms 이상 지났는지, GPIO 단계는 `rp2040.gpio[25].value`가 high인지도 확인한다.
-- 재부팅 단계는 기본 `onWatchdogTrigger`를 감싸 리셋 횟수를 센다. 리셋 횟수가 1이고 `Starting shell...`이 다시 와야 통과한다.
+- 재부팅 단계는 `countWatchdogResets()`로 리셋 횟수를 센다. 리셋 횟수가 1이고 `Starting shell...`이 다시 와야 통과한다.
 - FemtoRuby의 `File.read`는 빈 문자열을 돌려준다. 파일은 `File.open`의 인스턴스 `read`로 읽는다.
 - `Error`, `error:`, `command not found`가 든 줄을 받으면 종료 코드 1로 끝난다.
 - 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
@@ -153,8 +154,9 @@ timeout 30 pnpm test:zeptoforth
 ```
 
 - 부팅 뒤 커널이 내는 ` ok` 줄을 받으면 명령을 하나씩 보낸다. 결과 줄 끝에서 기대 문자열을 찾으면 다음 명령으로 넘어간다.
-- 앞 바이트의 에코를 받은 뒤 다음 바이트를 보낸다. `UART.feedByte`는 전송 속도를 흉내 내지 않아 한꺼번에 넣으면 32바이트 RX FIFO가 넘치고 입력이 잘린다.
-- `reboot`는 watchdog으로 칩을 리셋한다. 테스트는 기본 `onWatchdogTrigger`(`RP2040.reset()`)를 감싸 리셋 횟수를 세고, 리셋 단계는 리셋 횟수가 1일 때만 통과한다.
+- `createUartLink()`가 앞 바이트의 에코를 받은 뒤 다음 바이트를 보낸다. `UART.feedByte`는 전송 속도를 흉내 내지 않아 한꺼번에 넣으면 32바이트 RX FIFO가 넘치고 입력이 잘린다.
+- 0x06(ACK)은 zeptoforth가 줄 처리를 마칠 때 보내는 신호다. 줄 비교에서 뺀다.
+- `reboot`는 watchdog으로 칩을 리셋한다. 테스트는 `countWatchdogResets()`로 리셋 횟수를 세고, 리셋 단계는 리셋 횟수가 1일 때만 통과한다.
 - `unable to parse`, `error`, `exception`이 든 줄을 받으면 종료 코드 1로 끝난다. 결과가 오지 않으면 `timeout`이 종료 코드 124로 끝낸다.
 - 커널 이미지를 쓴다. `zeptoforth_full`도 SysTick CLKSOURCE=0 수정(84066f3) 뒤 REPL 응답까지 로컬에서 확인했다.
 - 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
@@ -192,6 +194,7 @@ timeout 120 pnpm test:multicore
 
 - 항목: core1 기동, FIFO 왕복, core1의 FIFO 인터럽트, `multicore_lockout`, spinlock, 코어별 나눗셈기, core1 리셋 뒤 재기동, core1에서 claim한 타이머 알람.
 - 항목마다 `MC PASS <이름>` 또는 `MC FAIL <이름> <설명>`을 쓰고 끝에 `MC DONE <통과>/<전체>`를 쓴다. `MC FAIL`이나 `MC DONE 8/8`이 아닌 결과를 받으면 종료 코드 1로 끝난다.
+- `createUartLink()`가 UART0 출력을 읽는다. REPL이 없어 `runRepl()`은 쓰지 않는다. core0은 `bootFromFlash()` 없이 bootrom부터 실행한다.
 - 빌드 산출물 `build/`와 `apps/demo/multicore_check.uf2`는 커밋하지 않는다.
 - Arm GNU Toolchain 14.2.rel1, SDK 2.2.0, CMake 3.28로 로컬에서 통과했다. 멀티코어 구현 전 라이브러리(f4763c1)에서는 core1 기동에서 멈춰 `timeout`이 끝냈다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 

@@ -1,10 +1,9 @@
 import * as fs from 'fs';
-import { Simulator } from '@cp949/rp2040js';
 import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 import minimist from 'minimist';
-import { bootromB1 } from './bootrom.js';
 import { loadHex } from './intelhex.js';
 import { loadUF2 } from './load-flash.js';
+import { prepareChip } from './test/harness/chip.js';
 
 const args = minimist(process.argv.slice(2), {
   string: [
@@ -40,9 +39,8 @@ if (expectText !== undefined && typeof expectText !== 'string') {
   exitWithUsageError('--expect-text can be given only once');
 }
 
-const simulator = new Simulator();
-const mcu = simulator.rp2040;
-mcu.loadBootrom(bootromB1);
+// 이 스크립트는 로거를 바꾸지 않는다. 칩의 기본 로거(Debug)가 펌웨어 동작을 모두 출력한다.
+const { simulator, mcu } = prepareChip({ logLevel: null });
 
 if (wakeGpio !== undefined && (!Number.isInteger(wakeGpio) || !mcu.gpio[wakeGpio])) {
   exitWithUsageError(

@@ -6,8 +6,8 @@
 // - 같은 인스턴스에서 reset()하면 flash를 지우지 않으므로 같은 명령 수로 부트 2단계에 다시 들어간다.
 // - RESETS RESET은 0x1ffffff(표 203)에서 시작한다. bootrom은 TIMER·IO_QSPI·PADS_QSPI만 리셋에서 푼다.
 //   bootFromFlash()도 같은 값을 만든다.
-import { ConsoleLogger, LogLevel, RP2040, Simulator } from '@cp949/rp2040js';
-import { bootromB1 } from '../bootrom.js';
+import { Simulator } from '@cp949/rp2040js';
+import { prepareChip } from './harness/chip.js';
 
 // 리셋부터 부트 2단계 진입까지 bootrom B1은 28,078개 명령을 실행했다. 여유를 둔 상한이다.
 const MAX_STEPS = 1_000_000;
@@ -50,15 +50,6 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** bootrom을 넣은 새 칩을 만든다. */
-function createBootedChip() {
-  const simulator = new Simulator();
-  const mcu: RP2040 = simulator.rp2040;
-  mcu.loadBootrom(bootromB1);
-  mcu.logger = new ConsoleLogger(LogLevel.Error);
-  return { simulator, mcu };
-}
-
 /** 명령 하나를 실행하고 가상 시계를 그 사이클만큼 진행한다. */
 function step(simulator: Simulator) {
   const { rp2040 } = simulator;
@@ -68,7 +59,7 @@ function step(simulator: Simulator) {
 
 // debug port 리셋 뒤에는 safe mode에 머물고 flash CS를 내리지 않는다.
 {
-  const { simulator, mcu } = createBootedChip();
+  const { simulator, mcu } = prepareChip();
   mcu.vregAndChipReset.chipReset('debug-port');
   for (let steps = 0; steps < SAFE_MODE_STEPS; steps++) {
     step(simulator);
@@ -91,7 +82,7 @@ const BOOTSEL_STEPS = 1_000_000;
 // SS를 low로 구동하면 flash에 CS를 한 번도 내리지 않고 부트 2단계에도 들어가지 않는다.
 // ssPadHigh는 OUTOVER 구동만 보고 외부 구동은 보지 않는다. 그래서 bootrom이 CS를 내리는지 구분할 수 있다.
 {
-  const { simulator, mcu } = createBootedChip();
+  const { simulator, mcu } = prepareChip();
   mcu.flash.set(createBoot2());
   mcu.qspi[1].setInputValue(false);
   for (let steps = 0; steps < BOOTSEL_STEPS; steps++) {
@@ -133,7 +124,7 @@ function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
 
 // bootrom 없이 시작하는 bootFromFlash()도 bootrom과 같은 블록만 리셋에서 푼다
 {
-  const { mcu } = createBootedChip();
+  const { mcu } = prepareChip();
   mcu.bootFromFlash();
   const resetReg = mcu.readUint32(RESETS_RESET);
   if (resetReg !== RESET_AT_BOOT2) {
@@ -146,7 +137,7 @@ function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
 // 전원 인가 리셋 뒤에는 flash의 부트 2단계를 SRAM5로 복사해 들어간다.
 // 같은 인스턴스에서 reset()하면 bootrom이 같은 명령 수로 다시 들어간다. reset()은 flash를 지우지 않는다.
 {
-  const { simulator, mcu } = createBootedChip();
+  const { simulator, mcu } = prepareChip();
   const boot2 = createBoot2();
   mcu.flash.set(boot2);
   const steps = runToBoot2(simulator, boot2, '전원 인가 리셋');
@@ -174,7 +165,7 @@ function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
 const CORE1_CHECK_INTERVAL_MS = 50;
 const CORE1_CHECK_TIMEOUT_MS = 5000;
 {
-  const { simulator, mcu } = createBootedChip();
+  const { simulator, mcu } = prepareChip();
   mcu.flash.set(createBoot2());
   simulator.execute();
   const started = Date.now();
