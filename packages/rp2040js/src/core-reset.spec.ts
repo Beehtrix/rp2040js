@@ -14,11 +14,14 @@ const NVIC_ISPR = 0xe000e200;
 const NVIC_IPR1 = 0xe000e404;
 const SYST_CSR = 0xe000e010;
 const SYST_RVR = 0xe000e014;
+const SYST_CVR = 0xe000e018;
+const COUNTFLAG = 1 << 16;
 
 // ICSR 비트(ARMv6-M)
 const NMIPENDSET = (1 << 31) >>> 0;
 const PENDSVSET = 1 << 28;
 const PENDSTSET = 1 << 26;
+const PENDSTCLR = 1 << 25;
 
 const ROM_STACK = 0x20041000;
 const ROM_RESET = 0x100;
@@ -42,6 +45,13 @@ function createRP2040() {
   rp2040.writeUint16(CODE, opcodeNOP());
   rp2040.writeUint16(HANDLER, opcodeNOP());
   return rp2040;
+}
+
+/** SysTick을 프로세서 클록·TICKINT로 켠다. RVR 100이면 10 µs 안에 여러 번 0까지 센다. */
+function startSysTick(rp2040: RP2040) {
+  rp2040.writeUint32(SYST_RVR, 100);
+  rp2040.writeUint32(SYST_CVR, 0);
+  rp2040.writeUint32(SYST_CSR, 0b111);
 }
 
 describe('core.reset()', () => {
@@ -86,14 +96,36 @@ describe('core.reset()', () => {
     expect(core.PC).toBe(ROM_RESET + 2);
   });
 
-  it('TICKINT를 켜 둔 SysTick은 리셋 뒤 멈춰 pending을 세우지 않는다', () => {
+  it('TICKINT를 켜 둔 SysTick은 리셋 뒤 멈춰 알람을 남기지 않고 SYST_CSR가 COUNTFLAG까지 0이다', () => {
     const rp2040 = createRP2040();
-    rp2040.writeUint32(SYST_RVR, 100);
-    rp2040.writeUint32(SYST_CSR, 0b111);
+    const clock = rp2040.clock as MockClock;
+    startSysTick(rp2040);
+    // 리셋 전에 0까지 세어 COUNTFLAG와 SysTick pending을 세운다
+    clock.advance(10);
+    expect(rp2040.core.pendingSystick).toBe(true);
     rp2040.core.reset();
-    (rp2040.clock as MockClock).advance(10);
-    expect(rp2040.readUint32(SYST_CSR) & 0b11).toBe(0);
+    expect(clock.hasAlarm).toBe(false);
+    const counter = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    // COUNTFLAG 리셋값도 0이다(표 89)
+    expect(rp2040.readUint32(SYST_CSR)).toBe(0);
+    expect(rp2040.readUint32(SYST_CVR)).toBe(counter);
     expect(rp2040.core.pendingSystick).toBe(false);
+  });
+
+  it('리셋 뒤 SysTick을 다시 켜면 RVR 주기마다 pending을 세운다', () => {
+    const rp2040 = createRP2040();
+    const clock = rp2040.clock as MockClock;
+    startSysTick(rp2040);
+    clock.advance(10);
+    rp2040.core.reset();
+    startSysTick(rp2040);
+    clock.advance(10);
+    expect(rp2040.core.pendingSystick).toBe(true);
+    expect(rp2040.readUint32(SYST_CSR)).toBe(COUNTFLAG | 0b111);
+    rp2040.writeUint32(ICSR, PENDSTCLR);
+    clock.advance(10);
+    expect(rp2040.core.pendingSystick).toBe(true);
   });
 
   it('high였다가 low로 내려간 IRQ 라인은 리셋 뒤 pending이 아니다', () => {

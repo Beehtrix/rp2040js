@@ -78,6 +78,8 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   }
 
   reset() {
+    // COUNTFLAG도 SYST_CSR 필드라 리셋값 0으로 돌린다(표 89). 쓰기로는 지워지지 않는다.
+    this.systickCountFlag = false;
     this.writeUint32(SYST_CSR, 0);
     this.writeUint32(SYST_RVR, 0xffffff);
     this.systickTimer.set(0xffffff);
