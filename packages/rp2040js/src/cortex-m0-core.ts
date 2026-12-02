@@ -98,7 +98,10 @@ export class CortexM0Core {
 
   currentMode: ExecutionMode = ExecutionMode.Mode_Thread;
   public IPSR: number = 0;
-  public interruptNMIMask = 0;
+  // SYSCFG PROCn_NMI_MASK(§2.3.2). 켠 비트의 IRQ 라인이 하나라도 high면 이 코어의 NMI 신호가 high다.
+  private nmiMask = 0;
+  // NMI 신호의 현재 레벨. 신호가 올라갈 때만 NMI를 pending으로 만든다(표 128 NMIPENDSET).
+  private nmiLine = false;
   pendingInterrupts: number = 0;
   enabledInterrupts: number = 0;
   // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤와 처리기 반환 때 high인 라인은 다시 pending이 되고,
@@ -155,7 +158,8 @@ export class CortexM0Core {
     this.pendingInterrupts = this.irqLineLevels;
     this.activeInterrupts = 0;
     this.interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
-    this.pendingNMI = false;
+    // NMI 신호가 high로 남아 있으면 리셋 뒤 바로 NMI를 받는다(§2.3.2 주의).
+    this.pendingNMI = this.nmiLine;
     this.pendingPendSV = false;
     this.pendingSVCall = false;
     this.pendingSystick = false;
@@ -603,12 +607,39 @@ export class CortexM0Core {
     const irqBit = 1 << irq;
     if (!value) {
       this.irqLineLevels &= ~irqBit;
+      if (this.nmiMask & irqBit) {
+        this.updateNMILine();
+      }
       return;
     }
     const rising = !(this.irqLineLevels & irqBit);
     this.irqLineLevels |= irqBit;
     if (!(this.pendingInterrupts & irqBit) && (rising || !(this.activeInterrupts & irqBit))) {
       this.pendingInterrupts |= irqBit;
+      this.exceptionStateChanged(true);
+    }
+    if (this.nmiMask & irqBit) {
+      this.updateNMILine();
+    }
+  }
+
+  /** SYSCFG PROCn_NMI_MASK 값. 쓰면 NMI 신호를 다시 계산한다. */
+  get interruptNMIMask() {
+    return this.nmiMask;
+  }
+
+  set interruptNMIMask(value: number) {
+    this.nmiMask = value;
+    this.updateNMILine();
+  }
+
+  /** NMI 신호 레벨을 다시 계산한다. low에서 high로 오르면 NMI가 pending이 된다. */
+  private updateNMILine() {
+    const high = (this.irqLineLevels & this.nmiMask) !== 0;
+    const rising = high && !this.nmiLine;
+    this.nmiLine = high;
+    if (rising) {
+      this.pendingNMI = true;
       this.exceptionStateChanged(true);
     }
   }

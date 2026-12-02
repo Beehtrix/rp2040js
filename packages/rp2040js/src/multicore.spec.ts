@@ -180,6 +180,7 @@ const PROC0_INTE0 = 0x100;
 const PROC1_INTE0 = 0x130;
 const PROC1_INTF0 = 0x140;
 const PROC1_INTS0 = 0x150;
+const SYSCFG_PROC0_NMI_MASK = 0x40004000;
 const SYSCFG_PROC1_NMI_MASK = 0x40004004;
 // GPIO_INTR 니블 비트 0. 핀이 low이면 켜져 있다(리셋 직후 GPIO0은 pull-down으로 low).
 const LEVEL_LOW = 1;
@@ -243,6 +244,69 @@ describe('인터럽트 배선', () => {
     expect(rp2040.cores[1].interruptNMIMask).toBe(1 << 3);
     expect(rp2040.cores[0].interruptNMIMask).toBe(0);
     expect(rp2040.readUint32(SYSCFG_PROC1_NMI_MASK)).toBe(1 << 3);
+  });
+});
+
+// §2.3.2: 각 코어의 NMI 신호는 (IRQ 라인 & 그 코어의 NMI 마스크)를 OR한 값이다.
+// ICSR.NMIPENDSET 설명(표 128)대로 신호가 다시 올라갈 때만 새로 pending이 된다.
+describe('NMI 마스크', () => {
+  it('마스크에 든 IRQ가 올라가면 그 마스크를 켠 코어에만 NMI가 pending이 된다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(SYSCFG_PROC0_NMI_MASK, 1 << IRQ.UART0);
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART1);
+    rp2040.setInterrupt(IRQ.UART1, true);
+    expect(rp2040.cores[0].pendingNMI).toBe(false);
+    expect(rp2040.cores[1].pendingNMI).toBe(true);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    expect(rp2040.cores[0].pendingNMI).toBe(true);
+  });
+
+  it('마스크에 없는 IRQ는 NMI를 올리지 않는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART1);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    expect(rp2040.cores[1].pendingNMI).toBe(false);
+  });
+
+  it('NMI는 신호가 다시 올라갈 때만 새로 pending이 된다', () => {
+    const rp2040 = createRP2040();
+    const core1 = rp2040.cores[1];
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    // 처리기 진입으로 pending이 지워진 상태
+    core1.pendingNMI = false;
+    rp2040.setInterrupt(IRQ.UART0, true);
+    expect(core1.pendingNMI).toBe(false);
+    rp2040.setInterrupt(IRQ.UART0, false);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    expect(core1.pendingNMI).toBe(true);
+  });
+
+  it('이미 올라간 IRQ의 마스크 비트를 켜면 NMI가 pending이 된다', () => {
+    const rp2040 = createRP2040();
+    rp2040.setInterrupt(IRQ.UART0, true);
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
+    expect(rp2040.cores[1].pendingNMI).toBe(true);
+  });
+
+  it('NMI는 WFI로 잠든 코어를 깨운다', () => {
+    const rp2040 = createRP2040();
+    const core1 = rp2040.cores[1];
+    core1.waiting = true;
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    expect(core1.waiting).toBe(false);
+  });
+
+  it('코어 리셋 뒤에도 NMI 신호가 high면 NMI가 pending으로 남는다', () => {
+    // §2.3.2 주의: SYSCFG가 리셋되지 않으면 core1이 bootrom에 들어갈 때 NMI가 걸릴 수 있다
+    const rp2040 = createRP2040();
+    const core1 = rp2040.cores[1];
+    rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
+    rp2040.setInterrupt(IRQ.UART0, true);
+    core1.pendingNMI = false;
+    core1.reset();
+    expect(core1.pendingNMI).toBe(true);
   });
 });
 
