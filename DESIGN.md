@@ -22,3 +22,4 @@
 | [인터럽트 레지스터 묶음](docs/design/11-interrupt-registers.md) | `InterruptRegisters`의 설정, raw·enable·force·status 규칙, INTR 지우기와 별칭, IRQ 라인 전송 규칙, `BasePeripheral` 연결. |
 | [GPIO 핀](docs/design/12-gpio-pin.md)                           | `GPIOPin`의 FUNCSEL별 출력 소스 등록, pad 레벨 해석 순서, 출력 변경 알림, pad·CTRL 쓰기 순서, QSPI SS pad 공유.           |
 | [SysTick](docs/design/13-systick.md)                            | `SysTick`의 레지스터, 카운터·만료 규칙, 클록 선택, 알람, 리셋, 가정.                                                      |
+| [박자 생성기](docs/design/14-tick-generator.md)                 | `TickGenerator`의 `TICK` 레지스터, 박자 주파수, 박자 수 계산, 속도 변경 규칙, TIMER·watchdog·SysTick 연결, 가정.          |

@@ -16,7 +16,7 @@
 `SysTick`은 칩 모델, 코어, NVIC를 import하지 않는다. 생성자 인자 `SysTickOptions`로 받는 것은 다음과 같다.
 
 - `clock`: 현재 시각과 알람을 주는 가상 시계.
-- `referenceFrequency`: CLKSOURCE=0일 때 세는 기준 tick의 주파수. `RPPPB`는 `SYSTICK_REF_FREQUENCY`(1 MHz)를 넘긴다.
+- `reference`: CLKSOURCE=0일 때 세는 기준 tick의 공급원(`TickSource`: `ticks`, `nanosUntilTick`, `onChange`). `RPPPB`는 [박자 생성기](14-tick-generator.md)를 넘긴다.
 - `processorFrequency`: CLKSOURCE=1일 때 세는 프로세서 클록의 주파수. 값은 clk_sys다.
 - `onException`: 만료 때 TICKINT가 켜져 있으면 부르는 콜백.
 
@@ -54,15 +54,18 @@
 
 ## 클록
 
-| CLKSOURCE | 세는 클록                                                                   |
-| --------- | --------------------------------------------------------------------------- |
-| 0         | `referenceFrequency`. RP2040에서는 watchdog의 microsecond tick(§4.7.2)이다. |
-| 1         | `processorFrequency`. clk_sys다.                                            |
+| CLKSOURCE | 세는 클록                                                                  |
+| --------- | -------------------------------------------------------------------------- |
+| 0         | `reference`가 센 정수 박자. RP2040에서는 watchdog의 tick 생성기(§4.7.2)다. |
+| 1         | `processorFrequency`. clk_sys다.                                           |
 
-- 기준 tick은 공칭 1 µs로 둔다. watchdog `TICK.CYCLES` 분주와 tick 정지(`TICK.ENABLE`=0)는 반영하지 않는다.
+- 기준 tick의 속도는 박자 생성기가 정한다. 리셋 직후는 공칭 1 µs이고 `TICK.CYCLES`·clk_ref·`TICK.ENABLE`을 따른다.
+- 기준 tick이 정지하면(`TICK.ENABLE`=0) CVR이 서고 알람이 없다. 다시 돌면 이어서 센다.
+- 기준 tick의 속도가 바뀌면 `reference.onChange`로 그때까지 센 tick을 반영하고 알람을 다시 잡는다. CLKSOURCE=1이면 아무것도 하지 않는다.
+- CLKSOURCE=0은 시계가 아니라 `reference.ticks`의 증가분으로 센다. 센 tick 수는 정수이고 `reference`가 소수 µs를 처리한다.
 - CLKSOURCE나 clk_sys가 바뀌면 그 시각까지 센 tick을 먼저 반영한다. 그 뒤 새 클록으로 이어서 센다.
 - ENABLE·CLKSOURCE가 바뀐 시각과 CLKSOURCE=1에서 clk_sys가 바뀐 시각의 1 tick 미만 경과는 버린다.
-- 클록이 0 Hz이면 카운터가 멈추고 알람이 없다. 0 Hz 규칙은 [클록 트리](01-clock-tree.md)를 따른다.
+- CLKSOURCE=1에서 프로세서 클록이 0 Hz이면 카운터가 멈추고 알람이 없다. 0 Hz 규칙은 [클록 트리](01-clock-tree.md)를 따른다.
 - CLKSOURCE=0일 때 clk_sys가 바뀌어도 카운터는 영향을 받지 않는다.
 
 ## 시각과 알람
@@ -73,9 +76,10 @@
 - 만료가 없으면(ENABLE=0, 0 Hz, RVR=0이고 CVR=0) 알람을 잡지 않는다.
 - SYST_CSR·CVR 읽기, SYST_CSR·RVR·CVR 쓰기, clk_sys 변경은 그 시각까지 센 tick을 먼저 반영한다.
 - SYST_RVR·CALIB 읽기는 저장한 값만 돌려준다.
-- 센 tick을 반영하거나 레지스터를 쓰거나 CLKSOURCE=1에서 clk_sys가 바뀌면 알람을 다시 잡는다.
-- 경과 tick 수는 경과 시간에 주파수를 곱해 내림한다. 부동소수점 오차 1e-6 tick 안의 값은 가까운 정수로 본다.
-- 반영한 만큼만 기준 시각을 옮긴다. 1 tick 미만의 경과는 다음 반영에 이어진다.
+- 센 tick을 반영하거나 레지스터를 쓰거나 CLKSOURCE=1에서 clk_sys가 바뀌거나 CLKSOURCE=0에서 기준 tick이 바뀌면 알람을 다시 잡는다.
+- CLKSOURCE=1의 경과 tick 수는 경과 시간에 주파수를 곱해 내림한다. 부동소수점 오차 1e-6 tick 안의 값은 가까운 정수로 본다.
+- CLKSOURCE=1은 반영한 만큼만 기준 시각을 옮긴다. 1 tick 미만의 경과는 다음 반영에 이어진다.
+- CLKSOURCE=0은 `reference.ticks`에서 기준 tick 수를 뺀 값이 경과 tick이다. 반영한 만큼 기준 tick 수를 올린다.
 - 알람이 울리면 시각에서 tick을 다시 계산하지 않고, 알람을 잡을 때 정한 tick 수만큼 센다.
 - 모듈은 디버거 정지를 알지 못한다. 가상 시계가 진행하는 동안 센다.
 
@@ -98,7 +102,7 @@
 
 ## 검증
 
-- `packages/rp2040js/src/systick.spec.ts`가 모듈 경계에서 규칙을 확인한다. 시계는 `MockClock`이다.
+- `packages/rp2040js/src/systick.spec.ts`가 모듈 경계에서 규칙을 확인한다. 시계는 `MockClock`이고 기준 tick 공급원은 가짜 `TickSource`다.
 - `packages/rp2040js/src/peripherals/clocks.spec.ts`가 CLKSOURCE와 clk_sys 변경을 `RP2040`으로 확인한다.
 - `packages/rp2040js/src/core-reset.spec.ts`, `packages/rp2040js/src/multicore.spec.ts`가 리셋과 코어별 SysTick을 확인한다.
 - `packages/rp2040js/src/sleep.spec.ts`가 SysTick 만료로 WFI·WFE 대기가 풀리는지 확인한다.

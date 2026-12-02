@@ -16,7 +16,7 @@
 
 - 행의 순서가 리셋 순서다. 시계 알람을 쓰는 블록(TIMER, watchdog, RTC, DMA, PIO 등)을 앞에 둔다.
 - `block`이 있는 행은 칩 리셋과 그 비트가 켜진 블록 리셋에서 돈다.
-- `block`이 없는 행은 칩 리셋에서만 돈다(watchdog, DREQ, SIO, XOSC, ROSC, CLOCKS, RESETS, PSM, XIP, SSI, 코어).
+- `block`이 없는 행은 칩 리셋에서만 돈다(박자 생성기, watchdog, DREQ, SIO, XOSC, ROSC, CLOCKS, RESETS, PSM, XIP, SSI, 코어).
 - 표 203의 25개 비트가 정확히 한 번씩 나와야 한다. 빠지거나 겹치면 `ResetSequence`를 만들 때 던진다.
 - JTAG, SYSINFO, TBMAN은 모델에 바뀌는 상태가 없어 아무것도 하지 않는 행이다.
 - 칩 리셋은 모든 비트를 켠 마스크(`ALL_RESET_BLOCKS`, 0x1ffffff)를 행에 넘긴다.

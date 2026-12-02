@@ -97,15 +97,16 @@
 
 ## 소비자
 
-| 소비자               | 방식                                                          | 클록 |
-| -------------------- | ------------------------------------------------------------- | ---- |
-| `RPPPB` SysTick      | `onChange`로 `SysTick.processorFrequency`를 바꾼다.           | sys  |
-| `RPPWM` 채널 타이머  | `onChange`로 채널마다 `Timer32.frequency`를 바꾼다.           | sys  |
-| `RPUART`             | `onChange`로 받아, 분주기가 설정돼 있으면 보율을 다시 알린다. | peri |
-| `Simulator`          | 명령마다 `frequency()`를 읽는다.                              | sys  |
-| `RPSPI`              | 클록 계산 때 `frequency()`를 읽는다.                          | peri |
-| `RPDMA` pacing timer | TREQ 예약 때 `frequency()`를 읽는다.                          | sys  |
-| `RPADC` 변환         | 변환 완료와 다음 변환을 예약할 때 `frequency()`를 읽는다.     | adc  |
+| 소비자               | 방식                                                                                                                     | 클록 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---- |
+| `RPPPB` SysTick      | `onChange`로 `SysTick.processorFrequency`를 바꾼다.                                                                      | sys  |
+| `TickGenerator`      | `onChange`로 박자 주파수(clk_ref ÷ `TICK.CYCLES`)를 다시 계산한다. TIMER·watchdog·SysTick(CLKSOURCE=0)이 이 박자를 센다. | ref  |
+| `RPPWM` 채널 타이머  | `onChange`로 채널마다 `Timer32.frequency`를 바꾼다.                                                                      | sys  |
+| `RPUART`             | `onChange`로 받아, 분주기가 설정돼 있으면 보율을 다시 알린다.                                                            | peri |
+| `Simulator`          | 명령마다 `frequency()`를 읽는다.                                                                                         | sys  |
+| `RPSPI`              | 클록 계산 때 `frequency()`를 읽는다.                                                                                     | peri |
+| `RPDMA` pacing timer | TREQ 예약 때 `frequency()`를 읽는다.                                                                                     | sys  |
+| `RPADC` 변환         | 변환 완료와 다음 변환을 예약할 때 `frequency()`를 읽는다.                                                                | adc  |
 
 - 구독하는 소비자는 생성자에서 등록하고 해제하지 않는다. 주변장치와 `RPClocks`의 수명이 `RP2040`과 같다.
 - `RPADC` 변환 시간 `sampleTime`은 96 clk_adc 주기다(데이터시트 §4.9.2.1). 48 MHz에서 2 µs다.
