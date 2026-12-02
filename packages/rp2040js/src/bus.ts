@@ -16,6 +16,8 @@ export const SRAM_NONSTRIPED_END_ADDRESS = 0x21040000;
 export const APB_START_ADDRESS = 0x40000000;
 export const DPRAM_START_ADDRESS = 0x50100000;
 export const SIO_START_ADDRESS = 0xd0000000;
+/** XIP 캐시 SRAM 세그먼트(0x15000000~0x15ffffff)의 상위 바이트. 16KB SRAM이 세그먼트 전체에 미러된다. */
+const XIP_SRAM_SEGMENT = 0x15;
 
 const LOG_NAME = 'RP2040';
 
@@ -52,14 +54,12 @@ WINDOWS[0xe0] = WINDOW_PPB;
 
 /**
  * 하드웨어에는 있지만 이 칩 모델이 구현하지 않은 슬레이브 창인지 본다.
- * XIP 캐시 SRAM(0x15000000), XIP_AUX(0x50400000)가 각각 16KB 창이다.
- * 슬레이브가 있으므로 미매핑 버스 에러로 세지 않는다(§2.2.2.2, §2.2.2.9).
- * 캐시 SRAM 창의 EN·POWER_DOWN에 따른 버스 에러(§2.6.3.1)는 모델링하지 않는다.
+ * XIP_AUX(0x50400000)가 16KB 창이다.
+ * 슬레이브가 있으므로 미매핑 버스 에러로 세지 않는다(§2.2.2.9).
  * 접근은 경고만 남기고 읽기는 0xffffffff, 쓰기는 무시한다.
  */
 function isUnmodeledSlave(address: number) {
-  const window = address >>> 14;
-  return window === 0x5400 || window === 0x14100;
+  return address >>> 14 === 0x14100;
 }
 
 /**
@@ -181,6 +181,13 @@ export class RPBus {
     if (peripheral) {
       return peripheral.readUint32(address & 0x3fff);
     }
+    if (address >>> 24 === XIP_SRAM_SEGMENT) {
+      // 접근할 수 없는 상태(EN=1 또는 POWER_DOWN=1)면 undefined라서 아래 미매핑 경로가 폴트로 센다
+      const value = this.rp2040.xipCtrl.readSramWord(address);
+      if (value !== undefined) {
+        return value;
+      }
+    }
     this.rp2040.logger.warn(LOG_NAME, `Read from invalid memory address: ${address.toString(16)}`);
     // 데이터시트 §2.2: 매핑되지 않은 주소 범위는 버스 에러다
     if (!isUnmodeledSlave(address)) {
@@ -287,6 +294,9 @@ export class RPBus {
         break;
     }
 
+    if (address >>> 24 === XIP_SRAM_SEGMENT && this.rp2040.xipCtrl.writeSramWord(address, value)) {
+      return;
+    }
     this.rp2040.logger.warn(LOG_NAME, `Write to undefined address: ${address.toString(16)}`);
     if (!isUnmodeledSlave(address)) {
       this.rp2040.busFaults++;
