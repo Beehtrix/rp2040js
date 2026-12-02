@@ -14,6 +14,8 @@ function setup({ delay = 1000 as number | null, enabled = true } = {}) {
     busyAtComplete: undefined as boolean | undefined,
     // 전송 중에 할 일. 채널이 전송 중 자기 레지스터를 쓰는 경우를 흉내 낸다.
     onMove: undefined as (() => void) | undefined,
+    // moveOne이 돌려줄 성공 여부. false이면 채널이 버스 오류를 만난 것이다.
+    moveResult: true,
   };
   const sequence: DMASequence = new DMASequence({
     clock,
@@ -21,6 +23,7 @@ function setup({ delay = 1000 as number | null, enabled = true } = {}) {
     moveOne: () => {
       state.log.push('move');
       state.onMove?.();
+      return state.moveResult;
     },
     nextDelay: () => state.delay,
     onComplete: () => {
@@ -295,5 +298,114 @@ describe('DMASequence: 전송 중 상태 변경', () => {
     clock.advance(10);
     expect(state.log).toEqual(['move', 'complete']);
     expect(sequence.busy).toBe(false);
+  });
+});
+
+// moveOne이 false를 돌려주면 채널이 버스 오류로 그 전송을 하지 못한 것이다.
+// 시퀀스는 오류라는 개념을 모른다. 개수를 줄이지 않고 멈출 뿐이다. 오류 비트와 인터럽트는 채널이 올린다.
+describe('DMASequence: moveOne이 false를 돌려줄 때', () => {
+  it('개수를 줄이지 않고 BUSY를 끄며 onComplete를 부르지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    clock.advance(1);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(3);
+  });
+
+  it('멈춘 뒤에는 알람이 남지 않아 더 전송하지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    clock.advance(100);
+    expect(state.log).toEqual(['move']);
+    expect(clock.hasAlarm).toBe(false);
+  });
+
+  it('마지막 전송이 실패해도 완료하지 않는다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(1);
+    state.moveResult = false;
+    clock.advance(10);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(1);
+  });
+
+  it('전송 중에 reschedule이 걸어 둔 알람도 지우고 멈춘다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    state.onMove = () => sequence.reschedule();
+    clock.advance(100);
+    expect(state.log).toEqual(['move']);
+    expect(clock.hasAlarm).toBe(false);
+  });
+
+  it('멈춘 뒤 reschedule을 불러도 다시 전송하지 않는다', () => {
+    const { clock, sequence, state } = setup({ delay: 0 });
+    sequence.start(3);
+    state.moveResult = false;
+    clock.advance(0);
+    sequence.reschedule();
+    clock.advance(10);
+    expect(state.log).toEqual(['move']);
+    expect(sequence.busy).toBe(false);
+  });
+
+  it('멈춘 뒤 start하면 새 시퀀스가 새 개수로 시작해 완료까지 간다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    clock.advance(1);
+    state.moveResult = true;
+    sequence.start(2);
+    expect(sequence.busy).toBe(true);
+    expect(sequence.remaining).toBe(2);
+    clock.advance(10);
+    expect(state.log).toEqual(['move', 'move', 'move', 'complete']);
+    expect(sequence.remaining).toBe(0);
+  });
+
+  it('멈춘 뒤 abort하면 남은 개수를 0으로 지운다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    clock.advance(1);
+    sequence.abort();
+    expect(sequence.remaining).toBe(0);
+    expect(sequence.busy).toBe(false);
+  });
+
+  // 세대 규칙: 전송 중에 시퀀스가 바뀌었으면 이 전송은 옛 시퀀스의 것이다. 실패여도 새 시퀀스를 건드리지 않는다.
+  it('전송 중에 중단하고 새로 시작한 뒤 false를 돌려줘도 새 시퀀스는 그대로 진행한다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    state.onMove = () => {
+      state.onMove = undefined;
+      state.moveResult = true;
+      sequence.abort();
+      sequence.start(2);
+      state.moveResult = false;
+    };
+    clock.advance(1);
+    expect(sequence.busy).toBe(true);
+    expect(sequence.remaining).toBe(2);
+    state.moveResult = true;
+    clock.advance(10);
+    expect(state.log).toEqual(['move', 'move', 'move', 'complete']);
+  });
+
+  it('전송 중에 reset한 뒤 false를 돌려줘도 Idle이고 개수는 0이다', () => {
+    const { clock, sequence, state } = setup();
+    sequence.start(3);
+    state.moveResult = false;
+    state.onMove = () => sequence.reset();
+    clock.advance(1);
+    expect(sequence.busy).toBe(false);
+    expect(sequence.remaining).toBe(0);
+    expect(clock.hasAlarm).toBe(false);
   });
 });

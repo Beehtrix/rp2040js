@@ -11,8 +11,12 @@ export interface DMASequenceOptions {
   /** CTRL.EN이 켜졌는지 */
   enabled: () => boolean;
 
-  /** 데이터를 한 번 옮긴다. 남은 전송 수는 모듈이 줄인다. */
-  moveOne: () => void;
+  /**
+   * 데이터를 한 번 옮긴다. 성공하면 true이고 남은 전송 수는 모듈이 줄인다.
+   * false는 채널이 버스 오류로 그 전송을 하지 못했다는 뜻이다. 모듈은 개수를 줄이지 않고 멈춘다.
+   * 오류 비트와 인터럽트는 채널이 올린다.
+   */
+  moveOne: () => boolean;
 
   /** 다음 전송까지 남은 시간(ns). 0은 바로 전송, `null`은 DREQ를 기다린다는 뜻이다. */
   nextDelay: () => number | null;
@@ -103,14 +107,21 @@ export class DMASequence {
   /**
    * 전송 알람이다. 남은 전송이 있으면 한 번 옮긴다. 마지막이거나 길이 0이면 완료한다.
    * 완료 순서는 BUSY 해제, onComplete(인터럽트, 체인 시작)다.
+   * `moveOne()`이 false이면 개수를 줄이지 않고 알람을 지운 채 BUSY를 끄고 멈춘다. `onComplete()`는 부르지 않는다.
    */
   private handleAlarm = () => {
     if (this.remainingCount > 0) {
       const generation = this.generation;
-      this.options.moveOne();
+      const moved = this.options.moveOne();
       if (this.generation !== generation) {
         // moveOne 안에서 중단·리셋되거나 새 시퀀스가 시작됐다. 이 전송은 옛 시퀀스의 것이라
         // 새 시퀀스의 카운터를 줄이지 않는다. 새 시퀀스의 알람은 start가 이미 걸었다.
+        return;
+      }
+      if (!moved) {
+        // 버스 오류. 실패한 전송은 남은 전송 수에 그대로 남는다. moveOne 안에서 reschedule이 건 알람도 지운다.
+        this.alarm.cancel();
+        this.running = false;
         return;
       }
       this.remainingCount--;

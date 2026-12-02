@@ -184,6 +184,17 @@ function parity(value: number) {
   return value & 1;
 }
 
+/**
+ * 접근 하나가 버스 오류를 냈는지 판단한다. `faults`는 그 접근 전후로 `RP2040.busFaults`가 늘어난 수다.
+ * bus.ts는 32비트 비정렬 접근을 폴트로 1 센다. 코어 HardFault용으로, 내림 정렬한 워드에 접근하면서 센다.
+ * DMA는 비정렬 주소를 오류로 보지 않으므로 그 1을 뺀다. 비정렬이면서 매핑도 안 된 주소는 2가 늘어 오류로 남는다.
+ * 16·8비트 비정렬은 bus.ts가 세지 않아 보정할 것이 없다.
+ */
+function busAccessFailed(faults: number, address: number, dataSize: number) {
+  const alignmentFault = dataSize === 4 && address & 3 ? 1 : 0;
+  return faults - alignmentFault > 0;
+}
+
 export class RPDMAChannel {
   private ctrl = 0;
   private readAddr = 0;
@@ -194,8 +205,10 @@ export class RPDMAChannel {
   private dataSize = 1;
   private chainTo = 0;
   private ringMask = 0;
-  /** 전송한 데이터(채널 BSWAP 적용 뒤)를 돌려준다. sniffer가 이 값을 본다. */
-  private transferFn: () => number = () => 0;
+  private readFn: (address: number) => number = () => 0;
+  private writeFn: (address: number, data: number) => void = () => {};
+  /** 채널 BSWAP이 켜졌을 때 읽은 데이터에 적용하는 바이트 순서 바꾸기. 8비트 전송은 없다. */
+  private swapFn: ((data: number) => number) | undefined;
   private readonly sequence: DMASequence;
 
   constructor(
@@ -222,45 +235,30 @@ export class RPDMAChannel {
     return this.treqValue;
   }
 
-  transfer8 = () => {
-    const { rp2040 } = this;
-    const data = rp2040.readUint8(this.readAddr);
-    rp2040.writeUint8(this.writeAddr, data);
-    return data;
-  };
-
-  transfer16 = () => {
-    const { rp2040 } = this;
-    const data = rp2040.readUint16(this.readAddr);
-    rp2040.writeUint16(this.writeAddr, data);
-    return data;
-  };
-
-  transferSwap16 = () => {
-    const { rp2040 } = this;
-    const data = swap16(rp2040.readUint16(this.readAddr));
-    rp2040.writeUint16(this.writeAddr, data);
-    return data;
-  };
-
-  transfer32 = () => {
-    const { rp2040 } = this;
-    const data = rp2040.readUint32(this.readAddr) >>> 0;
-    rp2040.writeUint32(this.writeAddr, data);
-    return data;
-  };
-
-  transferSwap32 = () => {
-    const { rp2040 } = this;
-    const data = swap32(rp2040.readUint32(this.readAddr));
-    rp2040.writeUint32(this.writeAddr, data);
-    return data;
-  };
-
-  /** 데이터를 한 번 옮기고 주소를 증가시킨다. 남은 전송 수는 `DMASequence`가 줄인다. */
-  private moveOne() {
-    const { ctrl, dataSize, ringMask } = this;
-    const data = this.transferFn();
+  /**
+   * 데이터를 한 번 읽고 쓰고 주소를 증가시킨다. 남은 전송 수는 `DMASequence`가 줄인다.
+   * 읽기나 쓰기가 버스 오류를 내면 그 전송을 통째로 실패로 본다. 주소·개수·sniffer 입력을 모두 그대로 두고
+   * 오류 비트와 채널 인터럽트 플래그를 올린 뒤 false를 돌려준다. 읽기가 실패하면 쓰기는 하지 않는다.
+   */
+  private moveOne(): boolean {
+    const { rp2040, ctrl, dataSize, ringMask } = this;
+    const readAddr = this.readAddr;
+    const readFaults = rp2040.busFaults;
+    let data = this.readFn(readAddr);
+    if (busAccessFailed(rp2040.busFaults - readFaults, readAddr, dataSize)) {
+      this.failTransfer(READ_ERROR);
+      return false;
+    }
+    if (this.swapFn) {
+      data = this.swapFn(data);
+    }
+    const writeAddr = this.writeAddr;
+    const writeFaults = rp2040.busFaults;
+    this.writeFn(writeAddr, data);
+    if (busAccessFailed(rp2040.busFaults - writeFaults, writeAddr, dataSize)) {
+      this.failTransfer(WRITE_ERROR);
+      return false;
+    }
     if (ctrl & SNIFF_EN) {
       this.dma.sniff(this.index, data, dataSize * 8);
     }
@@ -278,6 +276,13 @@ export class RPDMAChannel {
         this.writeAddr += dataSize;
       }
     }
+    return true;
+  }
+
+  /** 오류 비트를 세우고 채널 인터럽트 플래그를 올린다. IRQ_QUIET와 CHAIN_TO는 보지 않는다(표 125 AHB_ERROR). */
+  private failTransfer(flag: number) {
+    this.ctrl |= flag;
+    this.dma.interrupts.set(1 << this.index);
   }
 
   /** 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이나 Permanent이면 0, 페이싱 타이머이면 간격이다. */
@@ -332,7 +337,13 @@ export class RPDMAChannel {
       case CHn_AL1_CTRL:
       case CHn_AL2_CTRL:
       case CHn_AL3_CTRL:
-        return (this.ctrl & ~BUSY) | (this.sequence.busy ? BUSY : 0);
+        // AHB_ERROR(RO)는 저장하지 않고 READ_ERROR와 WRITE_ERROR의 OR로 읽는다.
+        return (
+          ((this.ctrl & ~BUSY) |
+            (this.sequence.busy ? BUSY : 0) |
+            (this.ctrl & (READ_ERROR | WRITE_ERROR) ? AHB_ERROR : 0)) >>>
+          0
+        );
 
       case CHn_DBG_CTDREQ:
         return this.dreqCounter;
@@ -380,16 +391,22 @@ export class RPDMAChannel {
         switch ((this.ctrl >> DATA_SIZE_SHIFT) & DATA_SIZE_MASK) {
           case 1:
             this.dataSize = 2;
-            this.transferFn = this.ctrl & BSWAP ? this.transferSwap16 : this.transfer16;
+            this.readFn = (address) => this.rp2040.readUint16(address);
+            this.writeFn = (address, data) => this.rp2040.writeUint16(address, data);
+            this.swapFn = this.ctrl & BSWAP ? swap16 : undefined;
             break;
           case 2:
             this.dataSize = 4;
-            this.transferFn = this.ctrl & BSWAP ? this.transferSwap32 : this.transfer32;
+            this.readFn = (address) => this.rp2040.readUint32(address) >>> 0;
+            this.writeFn = (address, data) => this.rp2040.writeUint32(address, data);
+            this.swapFn = this.ctrl & BSWAP ? swap32 : undefined;
             break;
           case 0:
           default:
-            this.transferFn = this.transfer8;
             this.dataSize = 1;
+            this.readFn = (address) => this.rp2040.readUint8(address);
+            this.writeFn = (address, data) => this.rp2040.writeUint8(address, data);
+            this.swapFn = undefined;
         }
         this.sequence.reschedule();
         break;
