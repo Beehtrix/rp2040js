@@ -583,10 +583,15 @@ export class StateMachine {
         }
         if (arg & 0x80) {
           // PULL
-          // autopull이 켜져 있으면 OSR이 가득 찬 동안 모든 PULL은 no-op이며 barrier로 동작한다
-          // (§3.4.7.2 Note, §3.5.4.2). 카운트가 임계값 아래이면 가득 찬 것으로 본다.
-          // 카운트가 임계값 이상이면 OSR이 비어 있다. 이때 PULL은 TX FIFO에서 꺼내거나 멈춘다.
-          if (this.shiftCtrl & SHIFTCTRL_AUTOPULL && this.outputShiftCount < this.pullThreshold) {
+          // 카운트가 PULL_THRESH 아래이고 다음 중 하나면 no-op이다. 카운트도 바꾸지 않는다.
+          // - IfEmpty=1이다(§3.4.7.2).
+          // - autopull이 켜져 있다. OSR이 가득 찬 것으로 보고 barrier로 동작한다(§3.4.7.2 Note, §3.5.4.2).
+          // 그 밖에는 TX FIFO에서 꺼낸다. FIFO가 비면 Block에 따라 멈추거나 X를 복사한다.
+          const ifEmpty = ifFullOrEmpty;
+          if (
+            (ifEmpty || this.shiftCtrl & SHIFTCTRL_AUTOPULL) &&
+            this.outputShiftCount < this.pullThreshold
+          ) {
             break;
           }
           if (!this.txFIFO.empty) {

@@ -1644,4 +1644,106 @@ describe('PIO', () => {
       expect(rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT)).toBe(0);
     });
   });
+
+  // PULL의 IfEmpty=1은 출력 시프트 카운트가 PULL_THRESH에 닿기 전에는 아무것도 하지 않는다(§3.4.7.2).
+  // autopull이 꺼져 있어도 같다. Block은 임계값에 닿은 뒤의 빈 FIFO 처리만 정한다.
+  // 상태 머신은 꺼 두고 SMx_INSTR 주입으로 명령을 하나씩 실행한다.
+  describe('PULL IfEmpty (§3.4.7.2)', () => {
+    const SM0_RESTART = 1 << 4;
+    const SHIFT_RIGHT = OUT_SHIFTDIR | IN_SHIFTDIR;
+    const FIRST = 0x12345680;
+    // OUT 7비트를 오른쪽으로 내보낸 뒤 OSR에 남는 값
+    const FIRST_AFTER_7 = FIRST >>> 7;
+
+    /**
+     * 임계값 8로 두고 OSR에 FIRST를 채운 뒤 7비트를 내보내 카운트를 7(임계값 직전)로 만든다.
+     * autopull이 꺼져 있어 PULL은 IfEmpty 규칙만 따른다.
+     */
+    function createMachine(shiftCtrl = SHIFT_RIGHT | (8 << SHIFTCTRL_PULL_THRESH_SHIFT)) {
+      const rp2040 = new RP2040();
+      const sm = rp2040.pio[0].machines[0];
+      const exec = (opcode: number) => rp2040.writeUint32(SM0_INSTR, opcode);
+      rp2040.writeUint32(SM0_SHIFTCTRL, shiftCtrl);
+      rp2040.writeUint32(CTRL, SM0_RESTART);
+      rp2040.writeUint32(TXF0, FIRST);
+      exec(pioPULL(false, true)); // 카운트 0
+      exec(pioOUT(PIO_DEST_NULL, 7)); // 카운트 7
+      const osr = () => {
+        exec(pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_OSR));
+        return sm.y >>> 0;
+      };
+      const txLevel = () => rp2040.readUint32(FLEVEL) & (0xf << TX0_SHIFT);
+      const stalled = () => rp2040.readUint32(SM0_EXECCTRL) & EXECCTRL_EXEC_STALLED;
+      const txStall = () => rp2040.readUint32(FDEBUG) & FDEBUG_TXSTALL;
+      return { rp2040, sm, exec, osr, txLevel, stalled, txStall };
+    }
+
+    it('카운트가 임계값 직전(7)이면 pull ifempty는 OSR·TX FIFO·카운트를 바꾸지 않는다', () => {
+      const { rp2040, exec, osr, txLevel } = createMachine();
+      rp2040.writeUint32(TXF0, 0x22);
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(FIRST_AFTER_7);
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+      // 카운트가 7로 남았으면 1비트를 더 내보내 임계값에 닿고 다음 pull ifempty가 꺼낸다
+      exec(pioOUT(PIO_DEST_NULL, 1));
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(0x22);
+    });
+
+    it('카운트가 임계값 미만이면 TX FIFO가 비어도 pull ifempty block은 멈추지 않고 noblock은 X를 복사하지 않는다', () => {
+      const { sm, exec, osr, stalled, txStall } = createMachine();
+      exec(pioPULL(true, true));
+      expect(stalled()).toBe(0);
+      expect(txStall()).toBe(0);
+      sm.x = 0x99;
+      exec(pioPULL(true, false));
+      expect(osr()).toBe(FIRST_AFTER_7);
+    });
+
+    it('카운트가 임계값(8)에 닿으면 pull ifempty가 TX FIFO에서 꺼낸다', () => {
+      const { rp2040, exec, osr, txLevel } = createMachine();
+      exec(pioOUT(PIO_DEST_NULL, 1));
+      rp2040.writeUint32(TXF0, 0x22);
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(0x22);
+      expect(txLevel()).toBe(0);
+    });
+
+    it('카운트가 임계값에 닿고 TX FIFO가 비면 pull ifempty block은 멈추고 TXSTALL을 세운다', () => {
+      const { exec, stalled, txStall } = createMachine();
+      exec(pioOUT(PIO_DEST_NULL, 1));
+      exec(pioPULL(true, true));
+      expect(stalled()).toBe(EXECCTRL_EXEC_STALLED);
+      expect(txStall()).toBe(FDEBUG_TXSTALL);
+    });
+
+    it('카운트가 임계값에 닿고 TX FIFO가 비면 pull ifempty noblock은 X를 OSR에 복사한다', () => {
+      const { sm, exec, osr } = createMachine();
+      exec(pioOUT(PIO_DEST_NULL, 1));
+      sm.x = 0x99;
+      exec(pioPULL(true, false));
+      expect(osr()).toBe(0x99);
+    });
+
+    it('PULL_THRESH 0(32)에서 재시작 직후 카운트 32이면 pull ifempty가 꺼낸다', () => {
+      const rp2040 = new RP2040();
+      const sm = rp2040.pio[0].machines[0];
+      rp2040.writeUint32(SM0_SHIFTCTRL, SHIFT_RIGHT);
+      rp2040.writeUint32(CTRL, SM0_RESTART);
+      rp2040.writeUint32(TXF0, 0x33);
+      rp2040.writeUint32(SM0_INSTR, pioPULL(true, true));
+      rp2040.writeUint32(SM0_INSTR, pioMOV(PIO_MOV_DEST_Y, PIO_OP_NONE, PIO_SRC_OSR));
+      expect(sm.y).toBe(0x33);
+    });
+
+    it('autopull이 켜져 있어도 카운트가 임계값 미만이면 pull ifempty는 no-op이다', () => {
+      const { rp2040, exec, osr, txLevel } = createMachine(
+        SHIFT_RIGHT | SHIFTCTRL_AUTOPULL | (8 << SHIFTCTRL_PULL_THRESH_SHIFT),
+      );
+      rp2040.writeUint32(TXF0, 0x22);
+      exec(pioPULL(true, true));
+      expect(osr()).toBe(FIRST_AFTER_7);
+      expect(txLevel()).toBe(1 << TX0_SHIFT);
+    });
+  });
 });

@@ -32,7 +32,7 @@
 | autopull           | 사이클 끝에 OSR 카운트가 PULL_THRESH 이상이고 TX FIFO가 비어 있지 않으면 OSR을 채운다(§3.5.4.2).               |
 
 - autopull 채우기는 카운트를 0으로 만든다. OUT은 시프트 직후 같은 검사를 한다. `SMx_INSTR`로 주입한 OUT도 같다.
-- MOV OSR과 PULL은 카운트를 0으로 만들어 채운 값을 덮지 않는다.
+- OSR을 채운 PULL과 MOV OSR은 카운트를 0으로 만들어 채운 값을 덮지 않는다. no-op인 PULL(IfEmpty, autopull barrier)은 카운트를 바꾸지 않는다.
 
 ## 가정
 
@@ -42,6 +42,7 @@
 - delay 사이클과 멈춘 WAIT·IRQ·PUSH 사이클도 autopull로 채운다. §3.5.4.2는 OUT이 아닌 사이클 전체에 의사코드를 적용한다. autopull은 두 OUT 사이 어느 시점에나 일어날 수 있다고도 쓴다.
 - 꺼진 상태 머신(`SM_ENABLE` 0)은 사이클이 없어 백그라운드 autopull로 채우지 않는다. `SMx_INSTR`로 주입한 OUT의 시프트 직후 채우기만 일어난다. 꺼진 머신의 autopull은 데이터시트에서 확인하지 못했다.
 - 한계: 멈춘 OUT은 카운트를 0으로 둔다. 하드웨어는 채우기 전까지 임계값 이상으로 남긴다. 그래서 `SMx_INSTR` 주입으로 멈춘 OUT을 취소하면 다시 실행한 OUT이 이전 OSR을 내보낸다.
+- 한계: 멈춘 PULL도 카운트를 0으로 둔다. `SMx_INSTR` 주입으로 멈춘 PULL을 취소하면 다시 실행한 `pull ifempty`나 autopull 중 PULL은 no-op으로 지나간다.
 - 한계: 빈 OSR(카운트가 임계값 이상)에서 실행한 OUT은 TX FIFO에서 채우고 같은 사이클에 출력한다. 하드웨어는 채우는 사이클에 멈추고 다음 사이클에 출력한다(§3.5.4.2).
 - 한계: 같은 사이클 안에서 상태 머신은 SM0부터 차례로 실행한다. 번호가 작은 머신이 올린 IRQ로 번호가 큰 머신이 풀리면 반대 방향보다 다음 명령이 한 사이클 이르다.
 
