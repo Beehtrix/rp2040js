@@ -9,4 +9,3 @@
 - 수정: `core.reset()`이 WFI·WFE 대기(`waiting`)를 지운다. 이전에는 WFI 중 리셋해도 대기가 남아 알람이 없으면 다시 실행되지 않았다. dormant는 이전처럼 리셋으로 풀리지 않는다.
 - 알람이 있으면 이전처럼 다음 알람까지 시계를 건너뛴다.
 - 한계: 대기 중에는 `setTimeout(0)` 간격으로 상태를 다시 확인한다. 외부 입력에는 다음 타이머 실행에서 반응한다.
-- 한계: SysTick, ICSR의 NMI·PendSV·SysTick pending, NVIC `ISPR` 쓰기는 대기를 풀지 않는다. 이 동작은 이번 변경 전과 같다.

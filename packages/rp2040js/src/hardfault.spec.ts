@@ -357,7 +357,7 @@ describe('버스 폴트', () => {
     expect(core.lockedUp).toBe(true);
   });
 
-  it('WFI에서 깨우는 인터럽트 진입은 그 전에 DMA·GDB가 낸 폴트 때문에 승격되지 않는다', () => {
+  it('WFI를 깨운 인터럽트는 다음 명령 경계에서 받고 그 전에 DMA·GDB가 낸 폴트 때문에 승격되지 않는다', () => {
     const { rp2040, core } = createCore();
     rp2040.writeUint32(VECTOR_TABLE + 16 * 4, HANDLER | 1);
     rp2040.writeUint16(CODE, 0xbf30); // WFI
@@ -367,6 +367,8 @@ describe('버스 폴트', () => {
     core.enabledInterrupts = 1;
     core.setInterrupt(0, true);
     expect(core.waiting).toBe(false);
+    // 깨운 인터럽트는 다음 명령 경계에서 받는다
+    rp2040.step();
     expect(core.IPSR).toEqual(16);
   });
 

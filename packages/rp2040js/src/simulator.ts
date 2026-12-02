@@ -25,7 +25,7 @@ export class Simulator implements IGDBTarget {
       const cycleNanos = 1e9 / rp2040.clocks.frequency('sys');
       if (rp2040.core.waiting || rp2040.core.lockedUp) {
         // 알람이 없으면 시계를 진행할 시점이 없다. dormant처럼 루프를 끝내고 아래 타이머로 양보한다.
-        // GPIO·UART 인터럽트가 WFI를 풀거나 core.reset()이 lockup·WFI를 풀면 다음 타이머 실행이 이어서 달린다.
+        // pending 예외(IRQ 라인, ICSR·ISPR 쓰기)가 대기를 풀거나 core.reset()이 lockup·대기를 풀면 다음 타이머 실행이 이어서 달린다.
         if (!clock.hasAlarm) {
           break;
         }

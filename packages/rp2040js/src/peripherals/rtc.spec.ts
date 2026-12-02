@@ -387,7 +387,7 @@ describe('RTC: sleep에서 깨우기', () => {
     // 펌웨어가 irq_set_enabled(RTC_IRQ, true)를 한 뒤 __wfi로 멈춘 상태
     rp2040.writeUint32(NVIC_ISER, 1 << IRQ.RTC);
     rp2040.core.waiting = true;
-    // 깨어나면 예외 프레임을 SP에 쌓는다. 리셋 직후 SP(0xfffffffc)는 미매핑이라 lockup이 된다
+    // 깨어난 뒤 다음 명령에서 예외 프레임을 SP에 쌓는다. 리셋 직후 SP(0xfffffffc)는 미매핑이라 lockup이 된다
     rp2040.core.SP = 0x20001000;
     // Simulator는 WFI 중에 다음 가상 시계 알람까지 건너뛴다.
     expect(clock.nanosToNextAlarm).toEqual(10_000_000_000);

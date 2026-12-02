@@ -25,6 +25,11 @@ export const SYSM_CONTROL = 20;
 
 // Lowest possible exception priority
 const LOWEST_PRIORITY = 4;
+// SCR 비트(데이터시트 표 109)
+const SCR_SLEEPONEXIT = 1 << 1;
+const SCR_SLEEPDEEP = 1 << 2;
+const SCR_SEVONPEND = 1 << 4;
+const SCR_WRITE_BITS = SCR_SEVONPEND | SCR_SLEEPDEEP | SCR_SLEEPONEXIT;
 
 enum ExecutionMode {
   Mode_Thread,
@@ -56,6 +61,9 @@ export class CortexM0Core {
 
   eventRegistered = false;
   waiting = false;
+  // 대기가 WFE로 시작했다. WFE는 이벤트 레지스터로도 풀린다. WFI로 시작하면 false다.
+  // 외부에서 waiting만 바꾸면 이 값은 그대로 남는다.
+  private waitingForEvent = false;
   // chip dormant 상태(§2.11.3). WFI 대기(waiting)와 별개이고 인터럽트로 풀리지 않는다.
   // 바꾸는 쪽은 RPClocks뿐이고 다른 코드는 읽기만 한다. waiting과 달리 reset()은 지우지 않는다.
   dormant = false;
@@ -98,6 +106,8 @@ export class CortexM0Core {
   VTOR = 0;
   SHPR2 = 0;
   SHPR3 = 0;
+  /** System Control Register(표 109). SEVONPEND만 동작에 쓰고 SLEEPDEEP·SLEEPONEXIT는 저장만 한다. */
+  private scr = 0;
 
   /** Hook to listen for function calls - branch-link (BL/BLX) instructions */
   blTaken = (core: CortexM0Core, blx: boolean) => {
@@ -129,6 +139,18 @@ export class CortexM0Core {
     this.lockedUp = false;
     // 리셋은 WFI·WFE 대기도 끝낸다. dormant는 클록 상태라 RPClocks가 푼다.
     this.waiting = false;
+    this.waitingForEvent = false;
+    // 리셋은 이벤트 레지스터를 지운다(§2.4.2.8.2). SCR 리셋값은 0이다(표 109).
+    this.eventRegistered = false;
+    this.scr = 0;
+  }
+
+  get SCR() {
+    return this.scr;
+  }
+
+  set SCR(value: number) {
+    this.scr = value & SCR_WRITE_BITS;
   }
 
   get SP() {
@@ -292,7 +314,7 @@ export class CortexM0Core {
 
   exceptionEntry(exceptionNumber: number) {
     // 벡터를 먼저 읽는다. 읽기가 폴트를 내면 상태를 바꾸기 전에 HardFault로 승격하거나 lockup한다.
-    // WFI에서 깨는 인터럽트처럼 명령 밖에서도 불리므로 busFaultsSeen이 아니라 진입 시점의 값과 비교한다.
+    // 같은 명령 안에서 앞서 난 폴트(raiseHardFault 경로 등)와 구분하려고 진입 시점의 값과 비교한다.
     const faultsAtEntry = this.rp2040.busFaults;
     const vector = this.readUint32(this.VTOR + 4 * exceptionNumber);
     if (this.rp2040.busFaults !== faultsAtEntry) {
@@ -520,29 +542,91 @@ export class CortexM0Core {
     const irqBit = 1 << irq;
     if (value && !(this.pendingInterrupts & irqBit)) {
       this.pendingInterrupts |= irqBit;
-      this.interruptsUpdated = true;
-      if (this.waiting && this.checkForInterrupts()) {
-        this.waiting = false;
-      }
+      this.exceptionStateChanged(true);
     } else if (!value) {
       this.pendingInterrupts &= ~irqBit;
     }
   }
 
+  /**
+   * 실행 우선순위. 활성 예외의 우선순위이고, 스레드 모드는 LOWEST_PRIORITY다.
+   * withPrimask가 true면 PRIMASK=1일 때 0으로 올린다.
+   */
+  private executionPriority(withPrimask: boolean) {
+    const active = this.exceptionPriority(this.IPSR);
+    return withPrimask && this.PM ? Math.min(active, 0) : active;
+  }
+
+  /** pending이고 받을 수 있는(IRQ는 enable된) 예외 중 가장 높은 우선순위. 없으면 LOWEST_PRIORITY다. */
+  private get pendingPriority() {
+    if (this.pendingNMI) {
+      return this.exceptionPriority(EXC_NMI);
+    }
+    let best = LOWEST_PRIORITY;
+    if (this.pendingSVCall) {
+      best = Math.min(best, this.svCallPriority);
+    }
+    if (this.pendingPendSV) {
+      best = Math.min(best, this.pendSVPriority);
+    }
+    if (this.pendingSystick) {
+      best = Math.min(best, this.systickPriority);
+    }
+    const interruptSet = this.pendingInterrupts & this.enabledInterrupts;
+    for (let priority = 0; priority < best; priority++) {
+      if (interruptSet & this.interruptPriorities[priority]) {
+        return priority;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * 예외의 pending·enable·우선순위가 바뀌면 부른다. 대기 해제와 SEVONPEND 이벤트를 이 메서드가 모두 처리한다.
+   * - newlyPending이 true이고 SCR.SEVONPEND가 켜져 있으면 이벤트 레지스터를 세운다(§2.4.2.8.2).
+   *   enable되지 않은 IRQ도 포함한다(표 109).
+   * - 대기가 풀릴 조건이 되면 waiting을 끈다. 예외는 다음 executeInstruction()이 실행 우선순위대로 받는다.
+   */
+  exceptionStateChanged(newlyPending = false) {
+    this.interruptsUpdated = true;
+    if (newlyPending && this.scr & SCR_SEVONPEND) {
+      this.eventRegistered = true;
+    }
+    this.checkWakeup();
+  }
+
+  /**
+   * 대기를 풀 조건을 확인한다.
+   * - WFI: PRIMASK가 0이라면 선점할 우선순위의 pending 예외가 있으면 끝난다. PRIMASK=1이어도 깨어나지만 예외는 받지 않는다(§2.4.2.8.3).
+   * - WFE: 이벤트 레지스터가 서 있거나 지금 선점할 수 있는 pending 예외가 있으면 끝난다(§2.4.2.8.2).
+   *   선점 판단은 PRIMASK를 포함한다(가정). 깨운 사건은 이벤트 레지스터를 세운다.
+   */
+  private checkWakeup() {
+    if (!this.waiting) {
+      return;
+    }
+    if (this.waitingForEvent) {
+      if (this.pendingPriority < this.executionPriority(true)) {
+        this.eventRegistered = true;
+      }
+      if (!this.eventRegistered) {
+        return;
+      }
+    } else if (this.pendingPriority >= this.executionPriority(false)) {
+      return;
+    }
+    this.waiting = false;
+    this.waitingForEvent = false;
+  }
+
   checkForInterrupts() {
-    /* If we're waiting for an interrupt (i.e. WFI/WFE), the ARM says:
-       > If PRIMASK.PM is set to 1, an asynchronous exception that has a higher group priority than any
-       > active exception results in a WFI instruction exit. If the group priority of the exception is less than or
-       > equal to the execution group priority, the exception is ignored.
-    */
-    const currentPriority = this.waiting
-      ? this.PM
-        ? this.exceptionPriority(this.IPSR)
-        : LOWEST_PRIORITY
-      : Math.min(this.exceptionPriority(this.IPSR), this.PM ? 0 : LOWEST_PRIORITY);
+    // 예외는 실행 우선순위(활성 예외와 PRIMASK)보다 높을 때만 받는다.
+    // WFI·WFE 대기를 푸는 조건은 exceptionStateChanged()가 따로 정한다.
+    const currentPriority = this.executionPriority(true);
     const interruptSet = this.pendingInterrupts & this.enabledInterrupts;
     const { svCallPriority, systickPriority, pendSVPriority } = this;
-    if (this.pendingNMI) {
+    // NMI도 같은 우선순위(NMI 처리 중)는 선점하지 못한다
+    if (this.pendingNMI && this.exceptionPriority(EXC_NMI) < currentPriority) {
       this.pendingNMI = false;
       this.exceptionEntry(EXC_NMI);
       return true;
@@ -700,6 +784,7 @@ export class CortexM0Core {
     if (this.interruptsUpdated) {
       if (this.checkForInterrupts()) {
         this.waiting = false;
+        this.waitingForEvent = false;
       }
       // 예외 진입이 lockup으로 끝났으면 이 step에서 명령을 실행하지 않는다
       if (this.lockedUp) {
@@ -1414,12 +1499,17 @@ export class CortexM0Core {
         this.eventRegistered = false;
       } else {
         this.waiting = true;
+        this.waitingForEvent = true;
+        this.checkWakeup();
       }
     }
     // WFI
     else if (opcode === 0b1011111100110000) {
       deltaCycles++;
+      // 이미 pending인 깨우기 예외가 있으면 잠들지 않는다
       this.waiting = true;
+      this.waitingForEvent = false;
+      this.checkWakeup();
     }
     // YIELD
     else if (opcode === 0b1011111100010000) {

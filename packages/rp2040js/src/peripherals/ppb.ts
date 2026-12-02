@@ -6,6 +6,7 @@ import { BasePeripheral, Peripheral } from './peripheral.js';
 export const CPUID = 0xd00;
 export const ICSR = 0xd04;
 export const VTOR = 0xd08;
+const SCR = 0xd10;
 export const SHPR2 = 0xd1c;
 export const SHPR3 = 0xd20;
 
@@ -56,8 +57,10 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   readonly systickAlarm = new Timer32PeriodicAlarm(this.systickTimer, () => {
     this.systickCountFlag = true;
     if (this.systickIntEnable) {
-      this.rp2040.core.pendingSystick = true;
-      this.rp2040.core.interruptsUpdated = true;
+      const { core } = this.rp2040;
+      const newlyPending = !core.pendingSystick;
+      core.pendingSystick = true;
+      core.exceptionStateChanged(newlyPending);
     }
     this.systickTimer.set(this.systickReload);
   });
@@ -104,6 +107,9 @@ export class RPPPB extends BasePeripheral implements Peripheral {
 
       case VTOR:
         return core.VTOR;
+
+      case SCR:
+        return core.SCR;
 
       /* NVIC */
       case NVIC_ISPR:
@@ -167,42 +173,54 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     const hardwareInterruptMask = (1 << MAX_HARDWARE_IRQ) - 1;
 
     switch (offset) {
-      case ICSR:
+      case ICSR: {
+        // 새로 pending이 된 예외가 있는지 모아 대기 해제·SEVONPEND 판단에 넘긴다
+        let newlyPending = false;
         if (value & NMIPENDSET) {
+          newlyPending ||= !core.pendingNMI;
           core.pendingNMI = true;
-          core.interruptsUpdated = true;
         }
         if (value & PENDSVSET) {
+          newlyPending ||= !core.pendingPendSV;
           core.pendingPendSV = true;
-          core.interruptsUpdated = true;
         }
         if (value & PENDSVCLR) {
           core.pendingPendSV = false;
         }
         if (value & PENDSTSET) {
+          newlyPending ||= !core.pendingSystick;
           core.pendingSystick = true;
-          core.interruptsUpdated = true;
         }
         if (value & PENDSTCLR) {
           core.pendingSystick = false;
         }
+        if (value & (NMIPENDSET | PENDSVSET | PENDSTSET)) {
+          core.exceptionStateChanged(newlyPending);
+        }
         return;
+      }
 
       case VTOR:
         core.VTOR = value;
         return;
 
-      /* NVIC */
-      case NVIC_ISPR:
-        core.pendingInterrupts |= value;
-        core.interruptsUpdated = true;
+      case SCR:
+        core.SCR = value;
         return;
+
+      /* NVIC */
+      case NVIC_ISPR: {
+        const newlyPending = (value & ~core.pendingInterrupts) !== 0;
+        core.pendingInterrupts |= value;
+        core.exceptionStateChanged(newlyPending);
+        return;
+      }
       case NVIC_ICPR:
         core.pendingInterrupts &= ~value | hardwareInterruptMask;
         return;
       case NVIC_ISER:
         core.enabledInterrupts |= value;
-        core.interruptsUpdated = true;
+        core.exceptionStateChanged();
         return;
       case NVIC_ICER:
         core.enabledInterrupts &= ~value;
@@ -225,15 +243,17 @@ export class RPPPB extends BasePeripheral implements Peripheral {
           }
           core.interruptPriorities[newPriority] |= 1 << interruptNumber;
         }
-        core.interruptsUpdated = true;
+        core.exceptionStateChanged();
         return;
       }
 
       case SHPR2:
         core.SHPR2 = value;
+        core.exceptionStateChanged();
         return;
       case SHPR3:
         core.SHPR3 = value;
+        core.exceptionStateChanged();
         return;
 
       // SysTick
