@@ -15,7 +15,7 @@
 | 테스트 시계          | 테스트가 마이크로초 단위로 직접 진행하는 가상 시계. 공개 진입점에 없다.                                                                                                                                | `MockClock.advance()`                           |              |
 | 주변장치             | 주소 창 하나를 맡아 레지스터 읽기·쓰기를 처리하는 객체. 주변장치가 처리하지 않는 레지스터는 `BasePeripheral`의 기본 처리가 맡는다. 읽으면 경고를 남기고 `0xffffffff`를 돌려주며, 쓰기는 경고만 남긴다. | `BasePeripheral`                                | §2.2         |
 | 원자적 레지스터 접근 | 주변장치 주소의 별칭에 써서 레지스터 비트를 XOR·세트·클리어하는 접근.                                                                                                                                  | `writeUint32Atomic`, `atomicUpdate`             | §2.1.2       |
-| 버스 폴트            | 하드웨어에서 버스 에러가 나는 접근(미매핑 주소, 비정렬, XIP 미러 쓰기). `busFaults`가 오르고, 코어 명령이 낸 폴트만 HardFault가 된다.                                                                  | `RP2040.busFaults`                              | §2.2, §2.4.8 |
+| 버스 폴트            | 하드웨어에서 버스 에러가 나는 접근(미매핑 주소, 비정렬, `ERR_BADWRITE`가 켜진 XIP 미러 쓰기). `busFaults`가 오르고, 코어 명령이 낸 폴트만 HardFault가 된다.                                            | `RP2040.busFaults`                              | §2.2, §2.4.8 |
 | HardFault            | 정의되지 않은 명령, UDF, 버스 폴트에서 코어가 진입하는 예외(번호 3, 우선순위 -1). PRIMASK로 막지 못하며 ReturnAddress는 폴트 명령 주소다.                                                              | `CortexM0Core.raiseHardFault()`                 | §2.4.3       |
 | lockup               | HardFault·NMI 처리 중 fault가 나서 코어가 멈춘 상태. 시계는 다음 알람까지 진행하고 리셋만 푼다. WFI 대기·dormant와 다르다.                                                                             | `core.lockedUp`                                 | §2.4.3       |
 

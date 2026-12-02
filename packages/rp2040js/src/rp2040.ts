@@ -31,6 +31,7 @@ import { RPUART } from './peripherals/uart.js';
 import { RPUSBController } from './peripherals/usb.js';
 import { RPVregAndChipReset } from './peripherals/vreg-and-chip-reset.js';
 import { RPWatchdog } from './peripherals/watchdog.js';
+import { RPXIPCtrl } from './peripherals/xip-ctrl.js';
 import { RPXOSC } from './peripherals/xosc.js';
 import { RPSIO } from './sio.js';
 import { ConsoleLogger, LogLevel, Logger } from './utils/logging.js';
@@ -193,10 +194,13 @@ export class RP2040 {
 
   readonly ssi = new RPSSI(this, 'SSI');
   readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
+  /** XIP 캐시 컨트롤러 레지스터. 버스가 `ERR_BADWRITE`로 XIP 미러 쓰기의 폴트 여부를 정한다. */
+  readonly xipCtrl = new RPXIPCtrl(this, 'XIP_CTRL_BASE');
   /** 전압 레귤레이터와 칩 수준 리셋 블록. `chipReset()`으로 리셋 원인을 CHIP_RESET에 남긴다. */
   readonly vregAndChipReset = new RPVregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
+    0x14000: this.xipCtrl,
     0x18000: this.ssi,
     0x40000: new RP2040SysInfo(this, 'SYSINFO_BASE'),
     0x40004: new RP2040SysCfg(this, 'SYSCFG'),

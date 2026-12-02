@@ -52,13 +52,14 @@ WINDOWS[0xe0] = WINDOW_PPB;
 
 /**
  * 하드웨어에는 있지만 이 칩 모델이 구현하지 않은 슬레이브 창인지 본다.
- * XIP 컨트롤러 레지스터(0x14000000), XIP 캐시 SRAM(0x15000000), XIP_AUX(0x50400000)가 각각 16KB 창이다.
- * 슬레이브가 있으므로 버스 에러가 아니다. 부트 ROM의 flash 함수가 XIP 컨트롤러를 쓴다(§2.2.2.2, §2.2.2.9).
+ * XIP 캐시 SRAM(0x15000000), XIP_AUX(0x50400000)가 각각 16KB 창이다.
+ * 슬레이브가 있으므로 미매핑 버스 에러로 세지 않는다(§2.2.2.2, §2.2.2.9).
+ * 캐시 SRAM 창의 EN·POWER_DOWN에 따른 버스 에러(§2.6.3.1)는 모델링하지 않는다.
  * 접근은 경고만 남기고 읽기는 0xffffffff, 쓰기는 무시한다.
  */
 function isUnmodeledSlave(address: number) {
   const window = address >>> 14;
-  return window === 0x5000 || window === 0x5400 || window === 0x14100;
+  return window === 0x5400 || window === 0x14100;
 }
 
 /**
@@ -242,8 +243,11 @@ export class RPBus {
         }
         break;
       case WINDOW_XIP_MIRROR:
-        // 미러 쓰기는 flash에 반영되지 않는다. 하드웨어는 XIP CTRL.ERR_BADWRITE가 1(리셋 값)이면
-        // 버스 폴트를 낸다(데이터시트 §2.6.3.6 표 156). ERR_BADWRITE 레지스터는 모델링하지 않고 항상 폴트로 둔다.
+        // 미러 쓰기는 flash에 반영되지 않는다. XIP CTRL.ERR_BADWRITE가 1(리셋 값)이면
+        // 버스 폴트를 내고 0이면 조용히 무시한다(데이터시트 §2.6.3.6 표 156).
+        if (!this.rp2040.xipCtrl.errBadWrite) {
+          return;
+        }
         this.rp2040.logger.warn(
           LOG_NAME,
           `Write to undefined address: ${address.toString(16)} (XIP 미러 쓰기는 버스 폴트(§2.6.3.6))`,

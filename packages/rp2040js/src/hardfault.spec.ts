@@ -312,7 +312,7 @@ describe('버스 폴트', () => {
     expect(runWithAddress(0x40054f00, opcodeLDRimm(r1, r0, 0)).core.IPSR).toEqual(0);
   });
 
-  it('하드웨어에 있지만 모델이 없는 XIP 컨트롤러 창(0x14000000) 접근은 HardFault가 아니다', () => {
+  it('XIP_CTRL 레지스터(0x14000004) 접근은 HardFault가 아니다', () => {
     expect(runWithAddress(0x14000004, opcodeLDRimm(r1, r0, 0)).core.IPSR).toEqual(0);
     expect(runWithAddress(0x14000004, opcodeSTR(r1, r0, 0)).core.IPSR).toEqual(0);
   });

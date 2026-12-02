@@ -375,14 +375,6 @@ describe('주소 창 경계', () => {
   it.each([
     // ROM 쓰기는 효과가 없어 기본 ROM 값 0이 남는다
     { name: '부트 ROM', last: 0x00003ffc, next: 0x00004000, lastRead: 0 },
-    // XIP 미러 쓰기는 무시되고 쓰기 경고를 남긴다. 지운 flash 값이 남는다.
-    {
-      name: 'flash 미러 전체',
-      last: 0x13fffffc,
-      next: 0x14000000,
-      lastRead: 0xffffffff,
-      lastWriteWarns: true,
-    },
     { name: 'SRAM', last: 0x20041ffc, next: 0x20042000, lastRead: WORD },
     // 뱅크 3의 마지막 워드는 sram 오프셋 0x3fffc다
     { name: 'SRAM 비스트라이프 미러', last: 0x2103fffc, next: 0x21040000, lastRead: WORD },
@@ -390,22 +382,31 @@ describe('주소 창 경계', () => {
     // SIO·PPB 마지막 워드는 없는 레지스터다. 각자 경고하고 모든 비트가 1인 값을 돌려준다.
     { name: 'SIO', last: 0xdffffffc, next: 0xe0000000, lastRead: 0xffffffff },
     { name: 'PPB', last: 0xe000effc, next: 0xe000f000, lastRead: 0xffffffff },
-  ])(
-    '$name: 마지막 워드는 창이 맡고 다음 주소는 미매핑이다',
-    ({ last, next, lastRead, lastWriteWarns }) => {
-      const rp2040 = createRP2040();
-      rp2040.writeUint32(last, WORD);
-      expect(rp2040.readUint32(last)).toEqual(lastRead);
-      expect(busWarnings(rp2040)).toEqual(lastWriteWarns ? [xipMirrorWriteWarning(last)] : []);
-      vi.mocked(rp2040.logger.warn).mockClear();
-      expect(rp2040.readUint32(next)).toEqual(0xffffffff);
-      rp2040.writeUint32(next, 0);
-      expect(busWarnings(rp2040)).toEqual([
-        ['RP2040', `Read from invalid memory address: ${next.toString(16)}`],
-        ['RP2040', `Write to undefined address: ${next.toString(16)}`],
-      ]);
-    },
-  );
+  ])('$name: 마지막 워드는 창이 맡고 다음 주소는 미매핑이다', ({ last, next, lastRead }) => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(last, WORD);
+    expect(rp2040.readUint32(last)).toEqual(lastRead);
+    expect(busWarnings(rp2040)).toEqual([]);
+    vi.mocked(rp2040.logger.warn).mockClear();
+    expect(rp2040.readUint32(next)).toEqual(0xffffffff);
+    rp2040.writeUint32(next, 0);
+    expect(busWarnings(rp2040)).toEqual([
+      ['RP2040', `Read from invalid memory address: ${next.toString(16)}`],
+      ['RP2040', `Write to undefined address: ${next.toString(16)}`],
+    ]);
+  });
+
+  it('flash 미러 전체: 마지막 워드는 미러가 맡고 다음 주소는 XIP_CTRL의 CTRL이다', () => {
+    const rp2040 = createRP2040();
+    // XIP 미러 쓰기는 무시되고 쓰기 경고를 남긴다. 지운 flash 값이 남는다.
+    rp2040.writeUint32(0x13fffffc, WORD);
+    expect(rp2040.readUint32(0x13fffffc)).toEqual(0xffffffff);
+    expect(busWarnings(rp2040)).toEqual([xipMirrorWriteWarning(0x13fffffc)]);
+    vi.mocked(rp2040.logger.warn).mockClear();
+    // CTRL 리셋값은 EN·ERR_BADWRITE다(표 156)
+    expect(rp2040.readUint32(0x14000000)).toEqual(0x3);
+    expect(busWarnings(rp2040)).toEqual([]);
+  });
 
   it.each([
     { name: 'flash 앞', address: 0x0ffffffc },
