@@ -34,13 +34,13 @@
 | BUSCTRL    | BUS_PRIORITY(`set`으로 ACK를 켠다), BUS_PRIORITY_ACK                                                                  |
 | XIP_CTRL   | STREAM_ADDR·STREAM_CTR 마스크, STREAM_FIFO                                                                            |
 | ROSC       | PHASE 리셋값과 마스크                                                                                                 |
-| USB        | USBPHY_DIRECT·OVERRIDE·TRIM, INT_EP_CTRL·EP_STALL_ARM·NAK_POLL·USB_PWR 마스크, USB_MUXING 쓰기 훅                     |
-| SSI        | MWCR·TXFTLR·RXFTLR·DMATDLR·DMARDLR·IMR, ISR·RISR·*ICR(읽기 전용), CTRLR0·CTRLR1·BAUDR·SER·SPI_CTRLR0 마스크           |
+| USB        | USBPHY_DIRECT·OVERRIDE·TRIM, USB_MUXING(`set`이 쓰기 훅)                                                              |
+| SSI        | MWCR·TXFTLR·RXFTLR·IMR·DMACR·DMATDLR·DMARDLR, ISR·RISR·*ICR(읽기 전용)                                                |
 | PADS_BANK0 | SWCLK·SWD                                                                                                             |
 | UART       | UARTILPR                                                                                                              |
 | I2C        | IC_ACK_GENERAL_CALL, IC_CLR_RESTART_DET(읽으면 RESTART_DET를 지운다)                                                  |
 
-PLL·IO_BANK0·PADS·PWM·UART CR·I2C IC_ENABLE·XOSC·ADC·CLOCKS·TIMER·RTC·PIO는 선언 없이 각 블록의 쓰기 코드에서 마스크한다. 블록 하나에 필드가 하나뿐이면 선언보다 마스크 상수가 짧다.
+PLL·IO_BANK0·PADS·PWM·UART CR·I2C IC_ENABLE·XOSC·ADC·CLOCKS·TIMER·RTC·PIO, USB의 INT_EP_CTRL·EP_STALL_ARM·NAK_POLL·USB_PWR, SSI의 CTRLR0·CTRLR1·BAUDR·SER·SPI_CTRLR0는 선언 없이 각 블록의 쓰기 코드에서 마스크한다. 쓰기 동작이 이미 `switch`에 있는 레지스터는 그 자리에서 마스크한다.
 
 ## 쓰기 마스크 규칙
 
@@ -55,11 +55,11 @@ PLL·IO_BANK0·PADS·PWM·UART CR·I2C IC_ENABLE·XOSC·ADC·CLOCKS·TIMER·RTC�
 
 ## PPB(Cortex-M0+ 시스템 제어)
 
-근거는 ARMv6-M Architecture Reference Manual이다. 데이터시트는 이 레지스터의 동작에 침묵한다. 코드 주석에도 같은 구분을 쓴다.
+필드, 접근 종류, VECTKEY 조건, VECTCLRACTIVE 조건은 데이터시트 표 107~118에 있다. 데이터시트가 침묵하는 것은 AIRCR 읽기의 상위 16비트("Reads as Unknown")다. 이 값은 ARMv6-M Architecture Reference Manual B3.2.6을 따른다. 코드 주석에도 같은 구분을 쓴다.
 
 - AIRCR 쓰기는 상위 16비트(VECTKEY)가 0x05FA일 때만 반영한다. 읽으면 상위 16비트가 0xFA05(VECTKEYSTAT)이고 ENDIANESS는 0이다.
 - SYSRESETREQ는 쓴 코어만 `core.reset()`으로 리셋한다. 칩의 주변장치와 다른 코어는 리셋하지 않는다(데이터시트 §2.4.2.9). CMSIS `NVIC_SystemReset`이 쓰는 값(VECTKEY | SYSRESETREQ)이 이 경로로 들어온다. `ppb-registers.spec.ts`가 그 쓰기를 검사한다.
-- VECTCLRACTIVE는 `debug.isHalted(core)`일 때만 활성 예외를 지운다(`CortexM0Core.clearActiveExceptions()`). ARM 문서는 이 비트를 디버그 중에만 쓸 수 있다고 한다.
+- VECTCLRACTIVE는 `debug.isHalted(core)`일 때만 활성 예외를 지운다(`CortexM0Core.clearActiveExceptions()`). 표 108은 이 비트를 코어가 멈춘 동안 DAP만 켤 수 있다고 한다.
 - CCR은 0x208을 읽는다(STKALIGN·UNALIGN_TRP가 1). 표 110의 Reset 열 0x0과 본문의 "항상 1"이 어긋나 본문을 따른다.
 - SHCSR는 SVCALLPENDED(bit 15)만 둔다. `Nvic`의 SVCall pending과 같은 상태다. 새로 pending이 되면 `onChange`가 WFI 대기를 깨우고 SEVONPEND 이벤트를 낸다.
 - MPU는 레지스터 값만 저장한다. 영역은 8개이고 `RNR & 7`이 RBAR·RASR 뱅크를 고른다(가정: RNR 8~15는 같은 뱅크). RBAR에 VALID=1을 쓰면 RNR을 REGION으로 바꾼다.
