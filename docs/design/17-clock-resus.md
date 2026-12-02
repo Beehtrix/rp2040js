@@ -135,11 +135,15 @@ clk_sys의 소스가 멈췄을 때 clk_sys를 clk_ref로 되돌리는 규칙과 
 - 소스를 되살리는 데 걸리는 시간(XOSC 시작 지연, PLL LOCK 대기)은 모델링하지 않는다. [클록 소스](15-clock-sources.md)와 같다.
 - `CLK_SYS_DIV`는 강제 전환 중에도 적용한다.
 - 강제 전환 중에도 dormant 근원 판정(`sysOscillator`)은 쓴 `CLK_SYS_CTRL`을 따른다. 강제 전환을 반영하지 않는다.
-- `CLK_ENABLED0`·`CLK_ENABLED1`은 `CLK_WAKE_EN0`·`CLK_WAKE_EN1` 값을 읽는다. 데이터시트는 ENABLED를 읽기 전용이고 리셋값 0이라고 쓴다. 게이팅을 모델링하지 않아 리셋 직후 값이 WAKE_EN 리셋값(0xffffffff, 0x7fff)이다. 리셋값이 데이터시트와 다르다.
+- `CLK_ENABLED0`·`CLK_ENABLED1`은 `CLK_WAKE_EN0`·`CLK_WAKE_EN1` 값을 읽는다. 데이터시트는 ENABLED를 읽기 전용이고 리셋값 0이라고 쓴다. 리셋 직후 값이 WAKE_EN 리셋값(0xffffffff, 0x7fff)이라 데이터시트 표기와 다르다. 유지하는 이유는 추정이다. 리셋 직후 clk_sys가 돌고 있으므로 ENABLED가 0이면 모순이고, 리셋값 0은 읽기 전용 상태 레지스터의 기본 표기로 본다. 소프트웨어가 읽는 시점은 항상 깨어 있을 때라 WAKE_EN 기준이 맞다. 실물 값은 확인하지 못했다.
 
 ## 알려진 한계
 
-- WAKE_EN·SLEEP_EN은 클록을 게이팅하지 않는다. 슬립 중 클록 정지와 ENABLED의 실제 값은 구현하지 않았다.
+- WAKE_EN·SLEEP_EN은 클록을 게이팅하지 않는다. SLEEP 상태(두 코어가 WFI·WFE이고 DMA 전송이 없음, §2.11.2)도 모델링하지 않는다. 구현하지 않는 이유는 아래와 같다.
+  - 데이터시트는 꺼진 주변장치의 상태 유지만 적는다(§2.11.1). 레지스터 접근, 진행 중 동작, 인터럽트가 깨우는지는 적지 않는다.
+  - SLEEP 중에는 코어가 자고 있어 ENABLED를 읽는 쪽이 없다. 게이팅 없이 SLEEP 상태만 모델링하면 소프트웨어에서 보이는 차이가 없다.
+  - 데모 8개는 ENABLED를 읽지 않는다. SLEEP_EN을 쓰는 펌웨어(PicoRuby, MicroPython `machine.lightsleep`)는 게이팅 없이 통과한다.
+  - ENABLED가 생성기 CTRL.ENABLE(clk_peri·clk_usb·clk_adc·clk_rtc)을 반영하는지, SLEEPDEEP가 SLEEP 판정에 영향을 주는지도 데이터시트에 서술이 없다.
 - clk_ref가 멈추면 되살릴 수 없다. 이 경우 발동하지 않고 clk_sys는 쓴 값을 따른다.
 - clk_usb·clk_rtc 등 clk_sys가 아닌 클록은 복구 대상이 아니다.
 - 소스를 멈춘 시각에 clk_sys 주파수는 마지막 값을 유지한다. 실물은 복구하기 전까지 클록이 없다.
