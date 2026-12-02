@@ -38,7 +38,7 @@
    - 대기·lockup·리셋에서 막 풀린 코어의 시각은 지금 시계 시각으로 맞춘다. 잠든 동안의 시간을 몰아서 실행하지 않는다.
    - 코어 시각은 명령의 사이클 수 × 그 명령 시작 시점의 clk_sys 주기만큼 늘어난다.
 3. 시계를 실행 대상 코어 시각의 최솟값까지 진행한다. 시계 알람은 이 진행 안에서 처리된다.
-4. 실행 대상이 없으면 다음 알람까지 시계를 진행한다. 알람이 없으면 실행 루프를 끝내고 `setTimeout`으로 양보한다. 지금 `Simulator.execute()`의 WFI·lockup 처리와 같다.
+4. 실행 대상이 없으면 다음 알람까지 시계를 진행한다. 알람이 없으면 실행 루프를 끝내고 `setTimeout`으로 양보한다. `CoreScheduler.executeNext()`가 이 처리를 한다.
 5. chip dormant면 시계도 진행하지 않고 루프를 끝낸다. 지금과 같다.
 
 - 단일 코어와 같은 결과: core1이 실행 대상이 아닌 동안 시계 진행은 지금과 같다. 명령마다 `cycles × clk_sys 주기`만큼 진행한다. 기존 타이밍 테스트의 기대값은 바뀌지 않는다.
@@ -48,7 +48,12 @@
   - `core`가 실행 대상이 아닐 때(WFE·WFI·lockup)는 그 코어의 `executeInstruction()`을 한 번 부른다. 리셋으로 잡혀 있는 core1은 실행하지 않는다.
   - 그 사이 다른 코어가 `core`를 재우거나 잡으면(PSM `FRCE_OFF.PROC1`) 반복을 끝낸다.
 - `rp2040.stepAlone(core)`는 `core`만 명령 하나를 실행하고 그 코어 시각만 늘린다. 다른 코어는 멈춰 있다가 다음 실행에서 따라잡는다. GDB가 한 스레드만 단계 실행할 때 쓴다.
-- 실행 순서 코드는 한 곳에 둔다. `Simulator.execute()`와 `rp2040.step()`이 2번 단계를 실행하는 같은 함수를 쓴다.
+- 실행 순서는 `CoreScheduler`가 맡는다.
+  - `executeNext(clock)`이 1~3번 단계와 4·5번 단계를 한 걸음으로 묶는다. `Simulator.execute()`가 이 걸음을 되풀이한다. 시계를 진행하는 것은 `executeNext`뿐이다.
+  - `rp2040.step()`·`stepAlone()`은 같은 클래스의 `step()`·`stepAlone()`에 위임한다. 2번 단계만 실행하고 시계는 진행하지 않는다.
+  - 코어 시각은 `CoreScheduler.aheadNanos[core.index]`다. 코어 리셋(PSM의 core1 리셋 포함)이 `resetCoreTime()`으로 0으로 돌린다. 코어 리셋은 `scheduler.debugHalted`를 바꾸지 않는다.
+  - `executeNext`는 소비한 예산을 돌려준다. 명령 하나는 1이고, 알람까지 건너뛴 시간은 그 시간에 실행했을 명령 수를 더한다. 0이면 chip dormant이거나 실행 대상도 알람도 없다는 뜻이고, `Simulator`는 루프를 끝내고 호스트에 양보한다. `Simulator.execute()`의 상한(1,000,000)은 이 예산에 적용한다.
+  - 실행 순서 코드는 현재 코어(`rp2040.currentCore`)를 바꾸지 않는다.
 
 ## SIO FIFO
 
@@ -106,7 +111,7 @@
   - 신호를 실은 `S`·`C` 액션은 신호를 무시하고 `s`·`c`로 처리한다.
   - `c` 패킷은 바로 답하지 않고 두 코어를 실행한다. 응답은 정지할 때의 정지 응답이다. `c addr`는 마지막으로 정지한 스레드의 PC를 `addr`로 바꾼다.
   - `vCont;c:N`처럼 계속할 스레드를 적으면 적은 스레드만 실행하고 나머지 코어는 `scheduler.debugHalted`로 멈춰 둔다. GDB `scheduler-locking on`의 continue가 이 형식이다. 스레드를 적지 않은 `c`와 `c:-1`·`c:0`은 모든 스레드다. 없는 스레드면 `E01`로 답하고 실행하지 않는다.
-  - 멈춰 둔 코어는 디버그 모드로 본다. watchdog은 `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(리셋값 1)에 따라 그동안 카운터를 멈춘다(데이터시트 §4.7.6). TIMER도 `DBGPAUSE`(리셋값 0x7, DBG0·DBG1 모두 1)에 따라 카운터와 알람을 멈춘다(§4.6.5). 그래서 기본값에서는 `vCont;c:2`로 core1만 실행하는 동안 TIMER가 멈춰, core1의 `sleep_ms` 같은 TIMER 대기가 끝나지 않는다. 실물과 같은 동작이다. `PAUSE` 레지스터는 펌웨어가 쓴 값만 보인다.
+  - 멈춰 둔 코어는 디버그 모드로 본다. watchdog은 `CTRL.PAUSE_DBG0`·`PAUSE_DBG1`(리셋값 1)에 따라 그동안 카운터를 멈춘다(데이터시트 §4.7.6). 두 소비자의 판정은 `scheduler.debugPaused(pause0, pause1)`가 한다. TIMER도 `DBGPAUSE`(리셋값 0x7, DBG0·DBG1 모두 1)에 따라 카운터와 알람을 멈춘다(§4.6.5). 그래서 기본값에서는 `vCont;c:2`로 core1만 실행하는 동안 TIMER가 멈춰, core1의 `sleep_ms` 같은 TIMER 대기가 끝나지 않는다. 실물과 같은 동작이다. `PAUSE` 레지스터는 펌웨어가 쓴 값만 보인다.
   - 멈춤 표시는 다음 계속 실행(`c`, `vCont;c`)이 새로 정하고, 단계 실행(`vCont;s`)과 마지막 연결 해제가 모두 푼다.
   - 단계 실행 중의 BKPT는 단계 응답 하나로만 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다. BKPT를 실행한 코어가 단계 대상이 아니면 단계 응답 대신 그 스레드의 정지(`T05thread:N;`)로 알린다.
 - `rp2040.setInterrupt(irq, value)`: 두 코어에 전달한다. IRQ 13은 이 경로를 쓰지 않고 IO_BANK0이 코어별로 정한다.
