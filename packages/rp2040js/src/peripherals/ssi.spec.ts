@@ -232,6 +232,19 @@ describe('SSI flash 명령', () => {
     expect(response.slice(4)).toEqual([0x5a, 0xa5]);
   });
 
+  it('CS를 올렸다 내린 다음 READ DATA는 앞 읽기의 진행 위치와 상관없이 새 주소부터 돌려준다', () => {
+    const rp2040 = createRp2040();
+    rp2040.flash.set([0x11, 0x22, 0x33], 0x100);
+    rp2040.flash.set([0xaa, 0xbb], 0x200);
+    // bootrom은 CRC가 맞지 않으면 같은 주소에서 다시 읽는다(§2.8.1.3.1). 두 번째 읽기도 주소 첫 바이트부터 나와야 한다.
+    expect(command(rp2040, [CMD_READ_DATA, ...addressBytes(0x100), 0, 0, 0]).slice(4)).toEqual([
+      0x11, 0x22, 0x33,
+    ]);
+    expect(command(rp2040, [CMD_READ_DATA, ...addressBytes(0x200), 0, 0]).slice(4)).toEqual([
+      0xaa, 0xbb,
+    ]);
+  });
+
   it('알 수 없는 명령은 flash를 바꾸지 않고 WEL을 유지한다', () => {
     const rp2040 = createRp2040();
     writeEnable(rp2040);
