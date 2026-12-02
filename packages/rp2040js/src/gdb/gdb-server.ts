@@ -81,6 +81,8 @@ export class GDBServer {
   public logger: Logger = new ConsoleLogger(LogLevel.Warn, true);
 
   private readonly connections = new Set<GDBConnection>();
+  /** 첫 연결 전의 `rp2040.onBreak`. 마지막 연결을 끊을 때 되돌린다. */
+  private previousOnBreak: ((code: number) => void) | undefined;
   // vCont;s 처리 중이면 true다. 그동안 BKPT 정지는 단계 응답으로만 알린다.
   private stepping = false;
   // 단계 실행 중인 스레드와, 그동안 BKPT를 실행한 다른 스레드(없으면 0)
@@ -303,6 +305,10 @@ export class GDBServer {
           case 0x16:
             core.writeSpecialRegister(SYSM_CONTROL, value);
             break;
+          case 13:
+            // SP의 비트 1:0은 RES0이다. 다른 경로와 같이 SP 세터로 정렬한다.
+            core.SP = value;
+            break;
           default:
             core.registers[registerIndex] = value;
             break;
@@ -358,6 +364,10 @@ export class GDBServer {
 
   addConnection(connection: GDBConnection) {
     const { rp2040 } = this.target;
+    if (!this.connections.size) {
+      // 마지막 연결을 끊을 때 되돌린다
+      this.previousOnBreak = rp2040.onBreak;
+    }
     this.connections.add(connection);
     rp2040.onBreak = () => {
       this.target.stop();
@@ -493,6 +503,10 @@ export class GDBServer {
     if (!this.connections.size) {
       this.continueThread = 0;
       this.releaseCores();
+      if (this.previousOnBreak) {
+        this.target.rp2040.onBreak = this.previousOnBreak;
+        this.previousOnBreak = undefined;
+      }
     }
   }
 

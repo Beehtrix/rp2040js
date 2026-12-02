@@ -326,7 +326,7 @@ export class CortexM0Core {
     if (this.SPSEL === StackPointerBank.SPprocess) {
       this.SP = value;
     } else {
-      this.bankedSP = value >>> 0;
+      this.bankedSP = (value & ~0x3) >>> 0;
     }
   }
 
@@ -338,7 +338,7 @@ export class CortexM0Core {
     if (this.SPSEL === StackPointerBank.SPmain) {
       this.SP = value;
     } else {
-      this.bankedSP = value >>> 0;
+      this.bankedSP = (value & ~0x3) >>> 0;
     }
   }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
 import { Simulator } from '../simulator.js';
@@ -493,5 +493,63 @@ describe('GDBServer 계속 실행(c)', () => {
     server.processGDBMessage('vCont;c:2');
     server.removeConnection(connection);
     expect(rp2040.scheduler.debugHalted).toEqual([false, false]);
+  });
+});
+
+describe('GDBServer 레지스터 쓰기(P)', () => {
+  // ARMv6-M: SP의 비트 1:0은 항상 0이다(RES0). 인덱스 13은 r13(SP), 0x11은 MSP, 0x12는 PSP다.
+  // 리틀 엔디언 16진수 03100020은 0x20001003이다.
+  it('r13(SP)에 정렬되지 않은 값을 쓰면 하위 2비트를 0으로 읽는다', () => {
+    const { rp2040, server } = createServer();
+    expect(server.processGDBMessage('Pd=03100020')).toBe(gdbMessage('OK'));
+    expect(rp2040.cores[0].SP).toBe(0x20001000);
+  });
+
+  it('현재 쓰지 않는 스택 포인터(PSP)에도 정렬되지 않은 값을 쓰면 하위 2비트를 0으로 읽는다', () => {
+    const { rp2040, server } = createServer();
+    expect(server.processGDBMessage('P12=03100020')).toBe(gdbMessage('OK'));
+    expect(rp2040.cores[0].SPprocess).toBe(0x20001000);
+    expect(server.processGDBMessage('p12')).toBe(gdbMessage('00100020'));
+  });
+});
+
+describe('GDBServer 연결과 onBreak', () => {
+  function createServerWithStop() {
+    const rp2040 = new RP2040();
+    const stop = vi.fn();
+    const server = new GDBServer({ executing: false, rp2040, execute() {}, stop });
+    return { rp2040, server, stop };
+  }
+  const connection = () => ({ onBreakpoint() {} }) as unknown as GDBConnection;
+
+  it('마지막 연결을 끊으면 연결 전의 onBreak로 돌아간다', () => {
+    const { rp2040, server, stop } = createServerWithStop();
+    const original = vi.fn();
+    rp2040.onBreak = original;
+    const first = connection();
+    const second = connection();
+    server.addConnection(first);
+    server.addConnection(second);
+    expect(rp2040.onBreak).not.toBe(original);
+    server.removeConnection(first);
+    expect(rp2040.onBreak).not.toBe(original); // 연결이 남아 있으면 유지한다
+    server.removeConnection(second);
+    expect(rp2040.onBreak).toBe(original);
+    rp2040.onBreak(0);
+    expect(original).toHaveBeenCalledWith(0);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('연결을 끊고 다시 연결해도 처음 onBreak를 기억한다', () => {
+    const { rp2040, server } = createServerWithStop();
+    const original = vi.fn();
+    rp2040.onBreak = original;
+    const first = connection();
+    server.addConnection(first);
+    server.removeConnection(first);
+    const second = connection();
+    server.addConnection(second);
+    server.removeConnection(second);
+    expect(rp2040.onBreak).toBe(original);
   });
 });
