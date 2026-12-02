@@ -62,7 +62,8 @@ export class RP2040 {
   readonly bootrom = new Uint32Array(4 * KB);
   readonly sram = new Uint8Array(264 * KB);
   readonly sramView = new DataView(this.sram.buffer);
-  readonly flash = new Uint8Array(16 * MB);
+  // flash는 비휘발이다. 지운 상태(0xff)로 만들고 reset()은 데이터를 바꾸지 않는다.
+  readonly flash = new Uint8Array(16 * MB).fill(0xff);
   readonly flash16 = new Uint16Array(this.flash.buffer);
   readonly flashView = new DataView(this.flash.buffer);
   readonly usbDPRAM = new Uint8Array(4 * KB);
@@ -194,6 +195,7 @@ export class RP2040 {
 
   readonly ssi = new RPSSI(this, 'SSI');
   readonly ioQspi = new RPIOQSPI(this, 'IO_QSPI_BASE');
+  private readonly padsQspi = new RPPADS(this, 'PADS_QSPI_BASE', 'qspi');
   /** XIP 캐시 컨트롤러 레지스터. 버스가 `ERR_BADWRITE`로 XIP 미러 쓰기의 폴트 여부를 정한다. */
   readonly xipCtrl = new RPXIPCtrl(this, 'XIP_CTRL_BASE');
   /** 전압 레귤레이터와 칩 수준 리셋 블록. `chipReset()`으로 리셋 원인을 CHIP_RESET에 남긴다. */
@@ -210,7 +212,7 @@ export class RP2040 {
     0x40014: new RPIO(this, 'IO_BANK0_BASE'),
     0x40018: this.ioQspi,
     0x4001c: new RPPADS(this, 'PADS_BANK0_BASE', 'bank0'),
-    0x40020: new RPPADS(this, 'PADS_QSPI_BASE', 'qspi'),
+    0x40020: this.padsQspi,
     0x40024: new RPXOSC(this, 'XOSC_BASE'),
     0x40028: this.pllSys,
     0x4002c: this.pllUsb,
@@ -280,7 +282,14 @@ export class RP2040 {
     for (const uart of this.uart) {
       uart.reset();
     }
-    this.flash.fill(0xff);
+    // QSPI·XIP 경로는 bootrom과 부트 2단계가 리셋 상태를 전제로 설정한다.
+    // flash 칩은 휘발성 상태(WEL, 받던 명령)만 지우고 데이터는 둔다.
+    this.xipCtrl.reset();
+    this.ssi.reset();
+    this.ioQspi.reset();
+    this.padsQspi.reset();
+    // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
+    this.ssi.updateChipSelect();
   }
 
   readUint32(address: number) {

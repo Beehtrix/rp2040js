@@ -42,6 +42,18 @@ export class SPIFlash {
 
   constructor(private readonly data: Uint8Array) {}
 
+  /**
+   * 칩 리셋(전원 재인가)에서 휘발성 상태만 지운다. flash 데이터와 비휘발 상태 비트(QE 등)는 그대로다.
+   * 받던 명령은 확정하지 않고 버린다.
+   */
+  reset() {
+    this.status1 &= ~STATUS1_WEL;
+    this.selected = false;
+    this.received = [];
+    this.readOffset = 0;
+    this.pageBuffer.fill(-1);
+  }
+
   get writeEnabled() {
     return !!(this.status1 & STATUS1_WEL);
   }

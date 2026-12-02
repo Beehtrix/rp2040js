@@ -33,6 +33,12 @@ export class RPIOQSPI extends BasePeripheral implements Peripheral {
   // 구동하는 쪽이 없고 pull도 없을 때 유지하는 직전 SS 레벨
   private lastSsLevel = true;
 
+  /** 핀 CTRL을 리셋값(FUNCSEL NULL)으로 돌린다(표 329·331·333~336). */
+  reset() {
+    this.ctrl.fill(CTRL_RESET);
+    this.lastSsLevel = true;
+  }
+
   /** SS pad의 레벨이다. true가 high(CS 비활성)다. */
   get ssPadHigh() {
     const ctrl = this.ctrl[SS_PIN];

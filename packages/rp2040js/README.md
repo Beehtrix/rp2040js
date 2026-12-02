@@ -35,6 +35,9 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 - `rp2040.flash`는 XIP 주소 `0x10000000`에서 읽는 바이트 배열이다. 펌웨어 이미지는 이 배열에 복사한다.
 - 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
+- `rp2040.loadBootrom()`과 `rp2040.reset()`은 `rp2040.flash`를 지우지 않는다. flash는 생성할 때 지운 상태(0xff)다.
+- `rp2040.reset()`은 코어, PWM, UART, XIP_CTRL, SSI, IO_QSPI, PADS_QSPI를 리셋한다. PWM의 INTR·INTE·INTF는 리셋하지 않는다. 다른 주변장치도 리셋하지 않는다.
+- `rp2040.reset()`은 flash 칩의 WEL을 끈다. CS가 내려간 구간에서 받던 명령은 확정하지 않고 버린다.
 - 부트 ROM을 리셋부터 실행하면 flash 앞 256바이트를 표준 SPI 읽기(`0x03`)로 SRAM5 끝 256바이트(`0x20041f00`)에 복사한다. CRC32가 맞으면 부트 2단계로 들어간다. 맞지 않으면 약 0.5초 동안 다시 시도한 뒤 USB 부팅으로 넘어간다(§2.8.1.3.1).
 - QSPI SS를 외부에서 low로 구동하면(`rp2040.qspi[1].setInputValue(false)`) 부트 ROM은 BOOTSEL 버튼으로 보고 flash 부팅 없이 USB 부팅으로 넘어간다.
 - 부트 2단계가 있는 펌웨어(pico-sdk, MicroPython 등)를 부트 ROM 없이 시작하려면 PC를 직접 쓰지 않고 `rp2040.bootFromFlash()`를 호출한다. 이 메서드는 부트 ROM이 하는 QSPI 설정(IO_QSPI SS의 FUNCSEL 0, SSI `SER` 1)을 하고 PC를 `0x10000000`에 둔다. 이 설정이 없으면 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.

@@ -33,6 +33,11 @@ const STAT_FIFO_EMPTY = 1 << 1;
 export class RPXIPCtrl extends BasePeripheral implements Peripheral {
   private ctrl = CTRL_RESET;
 
+  /** CTRL을 리셋값으로 돌린다. */
+  reset() {
+    this.ctrl = CTRL_RESET;
+  }
+
   /** XIP 미러(0x11000000~0x13ffffff) 쓰기를 버스 폴트로 낼지 여부(표 156 `ERR_BADWRITE`) */
   get errBadWrite() {
     return !!(this.ctrl & CTRL_ERR_BADWRITE);

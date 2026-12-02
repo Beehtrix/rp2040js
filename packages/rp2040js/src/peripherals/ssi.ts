@@ -43,6 +43,8 @@ const CTRLR0_DFS_MASK = 0x1f;
 const CTRLR0_TMOD_SHIFT = 8;
 const CTRLR0_TMOD_MASK = 0x3;
 const TMOD_TX_ONLY = 1;
+// SPI_CTRLR0 리셋값. XIP_CMD[31:24]가 0x03이다(SSI 레지스터 표).
+const SPI_CTRLR0_RESET = 0x03000000;
 
 /**
  * QSPI flash 컨트롤러(SSI). DR0에 쓴 프레임은 바로 전송을 끝내고 응답을 수신 FIFO에 넣는다.
@@ -59,9 +61,24 @@ export class RPSSI extends BasePeripheral implements Peripheral {
   private crtlr0 = 0;
   private crtlr1 = 0;
   private ssienr = 0;
-  private spictlr0 = 0;
+  private spictlr0 = SPI_CTRLR0_RESET;
   private rxsampldly = 0;
   private txddriveedge = 0;
+
+  /** 레지스터와 수신 FIFO를 리셋값으로 돌리고 flash 칩의 휘발성 상태를 지운다. */
+  reset() {
+    this.rxFifo.length = 0;
+    this.burstOpen = false;
+    this.ser = 0;
+    this.baudr = 0;
+    this.crtlr0 = 0;
+    this.crtlr1 = 0;
+    this.ssienr = 0;
+    this.spictlr0 = SPI_CTRLR0_RESET;
+    this.rxsampldly = 0;
+    this.txddriveedge = 0;
+    this.flashDevice.reset();
+  }
 
   /**
    * SSI가 `ss_o_n`을 내리고 있는지 알려준다(§4.10.2.1). IO_QSPI의 `xip_ss_n` 기능이 이 값을 pad로 보낸다.

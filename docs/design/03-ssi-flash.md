@@ -32,3 +32,13 @@
 bootrom은 부트 2단계 전에 FUNCSEL 0과 `SER`=1을 쓴다. 두 레지스터의 리셋값은 FUNCSEL 0x1f(표 331)와 `SER` 0(표 608)이다. bootrom 없이 `0x10000000`부터 시작하면 두 값을 먼저 써야 한다. 쓰지 않으면 SS가 high라 부트 2단계의 상태 레지스터 확인이 `0xff`를 읽는다.
 
 `RP2040.bootFromFlash()`가 두 값을 쓰고 PC를 `0x10000000`에 둔다. 데모도 이 메서드로 시작한다.
+
+## 리셋
+
+`RP2040.reset()`은 QSPI·XIP 경로를 리셋값으로 돌린다. bootrom과 부트 2단계가 이 상태를 전제로 SSI와 flash를 설정하기 때문이다.
+
+- `RPXIPCtrl`, `RPSSI`, `RPIOQSPI`, PADS_QSPI 레지스터를 리셋값으로 돌린다. SSI 수신 FIFO도 비운다. SSI `SPI_CTRLR0` 리셋값은 XIP_CMD 0x03이다.
+- `SPIFlash.reset()`은 휘발성 상태만 지운다. WEL을 끄고 CS 구간에서 받던 명령을 확정하지 않고 버린다.
+- flash 데이터와 비휘발 상태 비트(QE 등)는 그대로다. `RP2040.flash`는 생성할 때 0xff로 채우고 리셋은 바꾸지 않는다.
+- 리셋 끝에 `RPSSI.updateChipSelect()`로 CS 레벨을 다시 계산한다. 리셋 뒤 SS pad는 pull-up으로 high다.
+- 가정: `reset()`은 flash 칩도 전원이 다시 들어온 것으로 본다. 실물의 RUN 핀 리셋은 SS를 pull-up으로 올리므로 받던 page program이 확정될 수 있지만, 모델은 그 명령을 버린다.
