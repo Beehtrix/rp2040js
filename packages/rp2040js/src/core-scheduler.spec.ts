@@ -5,7 +5,7 @@ import { MockClock } from './clock/mock-clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
 import { RP2040 } from './rp2040.js';
 import { Simulator } from './simulator.js';
-import { opcodeBT2, opcodeNOP } from './utils/assembler.js';
+import { opcodeADDS2, opcodeBT2, opcodeNOP } from './utils/assembler.js';
 
 const SIO_BASE = 0xd0000000;
 const SEV = 0xbf40;
@@ -41,7 +41,73 @@ function createRP2040() {
   return rp2040;
 }
 
+/**
+ * core0은 `adds r0,#1`, NOP `gap`개, SEV를 되풀이하고 core1은 WFE로 기다렸다가 `adds r1,#1`과 NOP 5개를 실행한다.
+ * 깨우는 시각이 경로마다 다르면 두 코어의 진행이 갈린다.
+ */
+function setupSevWake(rp2040: RP2040, gap: number) {
+  setupBothCores(rp2040);
+  let a = CODE[0];
+  rp2040.writeUint16(a, opcodeADDS2(0, 1));
+  a += 2;
+  for (let i = 0; i < gap; i++, a += 2) {
+    rp2040.writeUint16(a, opcodeNOP());
+  }
+  rp2040.writeUint16(a, SEV);
+  a += 2;
+  rp2040.writeUint16(a, opcodeBT2(CODE[0] - (a + 4)));
+  let b = CODE[1];
+  rp2040.writeUint16(b, WFE);
+  b += 2;
+  rp2040.writeUint16(b, opcodeADDS2(1, 1));
+  b += 2;
+  for (let i = 0; i < 5; i++, b += 2) {
+    rp2040.writeUint16(b, opcodeNOP());
+  }
+  rp2040.writeUint16(b, opcodeBT2(CODE[1] - (b + 4)));
+}
+
+/** Simulator.execute()에서 단일 코어 빠른 경로만 뺀 루프. 알람이 없는 시험용이다. */
+function executeGeneralPath(sim: Simulator, iterations: number) {
+  const { rp2040, clock } = sim;
+  const { scheduler } = rp2040;
+  for (let i = 0; i < iterations; i++) {
+    const cycleNanos = 1e9 / rp2040.clocks.frequency('sys');
+    scheduler.runNext(cycleNanos);
+    const lead = scheduler.clockLead;
+    if (lead > 0) {
+      scheduler.advance(lead);
+      clock.tick(lead);
+    }
+  }
+}
+
+function snapshot(sim: Simulator) {
+  const [core0, core1] = sim.rp2040.cores;
+  return {
+    nanos: sim.clock.nanos,
+    r0: core0.registers[0],
+    r1: core1.registers[1],
+    pc0: core0.PC,
+    pc1: core1.PC,
+  };
+}
+
 describe('CoreScheduler', () => {
+  it.each([0, 3, 40])(
+    'SEV로 깨우는 경우에도 빠른 경로와 일반 경로의 결과가 같다(NOP %i개)',
+    (gap) => {
+      const fast = new Simulator();
+      setupSevWake(fast.rp2040, gap);
+      fast.execute();
+      fast.stop();
+      const general = new Simulator();
+      setupSevWake(general.rp2040, gap);
+      executeGeneralPath(general, 1_000_000);
+      expect(snapshot(fast)).toEqual(snapshot(general));
+    },
+  );
+
   it('core1이 잡혀 있으면 명령마다 cycles × clk_sys 주기만큼 시계가 진행한다', () => {
     const iterations = 1_000_000;
     // 칩 A: Simulator. execute() 직후 stop()이라 동기 루프 한 번(상한 1,000,000회)만 돈다.
@@ -112,7 +178,7 @@ describe('CoreScheduler', () => {
     expect(rp2040.cores[1].aheadNanos).toBe(0);
   });
 
-  it('잠든 코어는 실행하지 않고 깨어나면 시계 시각에서 이어간다', () => {
+  it('잠든 코어는 실행하지 않고 깨어나면 깨운 코어의 명령이 끝난 시각에서 이어간다', () => {
     const rp2040 = createRP2040();
     const [core0, core1] = rp2040.cores;
     rp2040.writeUint16(CODE[1], WFE);
@@ -131,11 +197,14 @@ describe('CoreScheduler', () => {
       expect(rp2040.scheduler.runNext(8)).toBe(core0);
     }
     rp2040.scheduler.advance(rp2040.scheduler.clockLead);
-    // core0이 SEV로 깨우면 core1은 시계 시각(aheadNanos 0)에서 이어간다
+    // core0이 SEV로 깨우면 core1은 SEV가 끝난 시각(core0의 시각)에서 이어간다(설계 문서 "실행 순서")
     rp2040.writeUint16(core0.PC, SEV);
     expect(rp2040.scheduler.runNext(8)).toBe(core0);
     expect(core1.waiting).toBe(false);
-    expect(core1.aheadNanos).toBe(0);
+    expect(core1.aheadNanos).toBe(8);
+    expect(core0.aheadNanos).toBe(8);
+    // 시각이 같으면 core0이 먼저다
+    expect(rp2040.scheduler.runNext(8)).toBe(core0);
     expect(rp2040.scheduler.runNext(8)).toBe(core1);
   });
 

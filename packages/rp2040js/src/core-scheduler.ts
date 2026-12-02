@@ -36,8 +36,15 @@ export class CoreScheduler {
     } else {
       return null;
     }
+    const other = core === core0 ? core1 : core0;
+    const otherWasRunnable = core === core0 ? run1 : run0;
     const cycles = core.executeInstruction();
     core.aheadNanos += cycles * cycleNanos;
+    // 이 명령(SEV, FIFO 쓰기, PSM 해제 등)이 다른 코어를 깨웠으면 그 코어는 이 명령이 끝난 시각부터 실행한다.
+    // 설계 문서 "실행 순서"의 계약이고, 단일 코어 빠른 경로가 tick 뒤에 깨우는 것과 같은 결과다.
+    if (!otherWasRunnable && this.isRunnable(other)) {
+      other.aheadNanos = Math.max(other.aheadNanos, core.aheadNanos);
+    }
     return core;
   }
 

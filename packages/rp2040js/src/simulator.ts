@@ -26,7 +26,7 @@ export class Simulator implements IGDBTarget {
       // 명령 실행 전에 읽어서, 클럭을 바꾸는 명령 자체는 이전 주기로 계산한다.
       const cycleNanos = 1e9 / rp2040.clocks.frequency('sys');
       // core1이 잠들었거나 잡혀 있고 두 코어가 시계와 같은 시각이면 단일 코어 경로를 탄다.
-      // 아래 일반 경로와 결과가 같고, core1이 bootrom에서 잠든 대부분의 펌웨어에서 명령당 비용을 줄인다.
+      // 아래 일반 경로와 결과가 같다(core-scheduler.spec의 경로 비교 시험). core1이 bootrom에서 잠든 대부분의 펌웨어에서 명령당 비용을 줄인다.
       // 조건은 scheduler.isRunnable()을 풀어 쓴 것이다. 명령마다 검사하므로 필드만 읽는다.
       if (
         (core1.waiting || core1.lockedUp || rp2040.core1Held) &&
