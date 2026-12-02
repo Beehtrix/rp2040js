@@ -12,6 +12,7 @@ import {
   opcodeSTMIA,
   opcodeSTR,
   opcodeSTRH,
+  opcodeSVC,
   opcodeUDF,
   opcodeUDF2,
 } from './utils/assembler.js';
@@ -19,6 +20,10 @@ import {
 // HardFault는 벡터 3, 우선순위 -1이다(ARMv6-M ARM 예외 모델, RP2040 데이터시트 §2.4.3).
 const EXC_NMI = 2;
 const EXC_HARDFAULT = 3;
+const EXC_SVCALL = 11;
+const IRQ0_EXCEPTION = 16;
+const NVIC_ISER = 0xe000e100;
+const NVIC_IPR0 = 0xe000e400;
 // CortexM0Core의 ExecutionMode.Mode_Handler 값. enum을 내보내지 않아 리터럴로 둔다
 const MODE_HANDLER = 1;
 const CODE = 0x20000000;
@@ -249,6 +254,82 @@ describe('lockup', () => {
     expect(rp2040.core.lockedUp).toBe(true);
     expect(alarmFired).toBe(true);
     expect(clock.nanos).toBeGreaterThanOrEqual(1_000_000);
+  });
+});
+
+// 받을 수 없는 SVC는 HardFault로 올린다. 데이터시트는 침묵하고 ARMv6-M ARM의 동기 예외 규칙을 따른 가정이다.
+describe('SVC 승격', () => {
+  const SVC = opcodeSVC(5);
+
+  function createSvcCore() {
+    const created = createCore();
+    created.rp2040.writeUint32(VECTOR_TABLE + EXC_SVCALL * 4, HANDLER | 1);
+    created.rp2040.writeUint32(VECTOR_TABLE + IRQ0_EXCEPTION * 4, HANDLER | 1);
+    created.rp2040.writeUint16(CODE, SVC);
+    return created;
+  }
+
+  function returnAddressOf({ rp2040, core }: ReturnType<typeof createCore>) {
+    return rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS);
+  }
+
+  it('스레드 모드에서 PRIMASK가 0이면 SVCall을 pending으로 세운다', () => {
+    const { rp2040, core } = createSvcCore();
+    rp2040.step();
+    expect(core.IPSR).toEqual(0);
+    expect(core.PC).toEqual(CODE + 2);
+    expect(core.nvic.isSystemPending(EXC_SVCALL)).toBe(true);
+  });
+
+  it('PRIMASK가 1이면 SVCall을 받을 수 없어 HardFault로 올리고 ReturnAddress가 SVC 주소다', () => {
+    const created = createSvcCore();
+    created.core.PM = true;
+    created.rp2040.step();
+    expect(created.core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(returnAddressOf(created)).toEqual(CODE);
+    expect(created.core.nvic.isSystemPending(EXC_SVCALL)).toBe(false);
+  });
+
+  it('SVCall 처리기 안에서 SVC를 실행하면(같은 우선순위) HardFault로 올린다', () => {
+    const created = createSvcCore();
+    created.rp2040.writeUint16(HANDLER, SVC);
+    created.rp2040.step(); // SVC로 SVCall을 pending
+    created.rp2040.step(); // SVCall 진입 뒤 처리기의 SVC 실행
+    expect(created.core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(returnAddressOf(created)).toEqual(HANDLER);
+  });
+
+  it('SVCall보다 우선순위가 높은 IRQ 처리기 안에서 SVC를 실행하면 HardFault로 올린다', () => {
+    const created = createSvcCore();
+    created.rp2040.writeUint16(HANDLER, SVC);
+    created.core.nvic.shpr2 = 1 << 30; // SVCall 우선순위 1, IRQ0 우선순위 0
+    created.rp2040.writeUint32(NVIC_ISER, 1);
+    created.rp2040.setInterrupt(0, true);
+    created.rp2040.step();
+    expect(created.core.IPSR).toEqual(EXC_HARDFAULT);
+    expect(returnAddressOf(created)).toEqual(HANDLER);
+  });
+
+  it('SVCall보다 우선순위가 낮은 IRQ 처리기 안에서 SVC를 실행하면 SVCall을 pending으로 세운다', () => {
+    const created = createSvcCore();
+    created.rp2040.writeUint16(HANDLER, SVC);
+    created.rp2040.writeUint32(NVIC_ISER, 1);
+    created.rp2040.writeUint32(NVIC_IPR0, 2 << 6); // IRQ0 우선순위 2, SVCall 우선순위 0
+    created.rp2040.setInterrupt(0, true);
+    created.rp2040.step();
+    expect(created.core.IPSR).toEqual(IRQ0_EXCEPTION);
+    expect(created.core.nvic.isSystemPending(EXC_SVCALL)).toBe(true);
+  });
+
+  it('HardFault 처리기 안에서 SVC를 실행하면 lockup이다', () => {
+    const created = createSvcCore();
+    created.rp2040.writeUint16(CODE, 0xb100); // 정의되지 않은 명령으로 HardFault에 들어간다
+    created.rp2040.writeUint16(HANDLER, SVC);
+    created.rp2040.step();
+    created.rp2040.step();
+    expect(created.core.lockedUp).toBe(true);
+    expect(created.core.PC).toEqual(HANDLER);
+    expect(created.errors.some((message) => message.toLowerCase().includes('lockup'))).toBe(true);
   });
 });
 

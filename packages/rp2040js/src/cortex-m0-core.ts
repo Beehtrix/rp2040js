@@ -1,4 +1,4 @@
-import { EXC_HARDFAULT, EXC_IRQ_BASE, EXC_NMI, Nvic } from './nvic.js';
+import { EXC_HARDFAULT, EXC_IRQ_BASE, EXC_NMI, EXC_SVCALL, Nvic } from './nvic.js';
 import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
 /* oxlint-disable eslint/no-unused-vars */
@@ -1387,8 +1387,14 @@ export class CortexM0Core {
     }
     // SVC
     else if (opcode >> 8 === 0b11011111) {
-      this.nvic.pendSvCall();
-      this.interruptsUpdated = true;
+      // 실행 우선순위가 SVCall보다 높거나 같으면(PRIMASK=1, 같은 우선순위 처리기 안, HardFault 처리기 안)
+      // SVCall을 받을 수 없어 HardFault로 올린다. 반환 주소는 SVC 명령이다. 데이터시트는 침묵하는 가정이다.
+      if (this.executionPriority(true) <= this.nvic.exceptionPriority(EXC_SVCALL)) {
+        this.raiseHardFault(opcodePC, 'SVC cannot be taken at the current execution priority');
+      } else {
+        this.nvic.pendSvCall();
+        this.interruptsUpdated = true;
+      }
     }
     // SXTB
     else if (opcode >> 6 === 0b1011001001) {
