@@ -114,6 +114,11 @@ export class RPSSI extends BasePeripheral implements Peripheral {
     }
   }
 
+  protected peekUint32(offset: number) {
+    // SSI_DR0은 읽으면 RX FIFO에서 꺼내고, SSI_SR은 읽으면 열린 전송의 CS를 올린다.
+    return offset === SSI_DR0 || offset === SSI_SR ? 0 : super.peekUint32(offset);
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case SSI_TXFLR:

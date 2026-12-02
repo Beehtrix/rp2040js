@@ -285,6 +285,11 @@ export class RPADC extends BasePeripheral implements Peripheral {
     }
   }
 
+  protected peekUint32(offset: number) {
+    // FIFO는 읽으면 결과를 꺼내고 언더플로 플래그를 세울 수 있다.
+    return offset === FIFO_REG ? 0 : super.peekUint32(offset);
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case CS:

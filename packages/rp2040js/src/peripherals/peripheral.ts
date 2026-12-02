@@ -40,6 +40,15 @@ export class BasePeripheral implements Peripheral {
     readonly name: string,
   ) {}
 
+  /**
+   * 별칭(SET·CLR·XOR) 쓰기가 합칠 현재 값. 읽기 부작용이 있는 레지스터(FIFO 데이터, 읽으면 지워지는
+   * 레지스터)는 하위 클래스가 override해 0을 돌려준다. 별칭 쓰기가 읽기 부작용을 일으키지 않고,
+   * 저장된 값이 없는 레지스터는 0에서 시작한다고 본다(가정. 데이터시트 §2.1.2에 근거가 없다).
+   */
+  protected peekUint32(offset: number) {
+    return this.readUint32(offset);
+  }
+
   readUint32(offset: number) {
     const interruptValue = this.interrupts?.read(offset);
     if (interruptValue !== undefined) {
@@ -69,7 +78,7 @@ export class BasePeripheral implements Peripheral {
     }
     const newValue =
       atomicType != ATOMIC_NORMAL
-        ? atomicUpdate(this.readUint32(offset), atomicType, value)
+        ? atomicUpdate(this.peekUint32(offset), atomicType, value)
         : value;
     this.writeUint32(offset, newValue);
   }

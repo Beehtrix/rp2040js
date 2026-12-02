@@ -331,6 +331,11 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.updateDMARequests();
   }
 
+  protected peekUint32(offset: number) {
+    // UARTDR은 읽으면 RX FIFO에서 꺼낸다. 별칭 쓰기가 받은 문자를 소비하면 안 된다.
+    return offset === UARTDR ? 0 : super.peekUint32(offset);
+  }
+
   readUint32(offset: number) {
     switch (offset) {
       case UARTDR: {

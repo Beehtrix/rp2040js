@@ -1232,6 +1232,18 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     );
   }
 
+  protected peekUint32(offset: number) {
+    // RXFn은 읽으면 RX FIFO에서 꺼낸다.
+    switch (offset) {
+      case RXF0:
+      case RXF1:
+      case RXF2:
+      case RXF3:
+        return 0;
+    }
+    return super.peekUint32(offset);
+  }
+
   readUint32(offset: number) {
     if (offset >= SM0_CLKDIV && offset <= SM0_PINCTRL) {
       return this.machines[0].readUint32(offset - SM0_CLKDIV);

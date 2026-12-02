@@ -206,6 +206,15 @@ describe('PIO', () => {
     expect(await cpu.readUint32(SM0_ADDR)).toBe(23);
   });
 
+  it('RXF0에 SET 별칭으로 써도 RX FIFO의 값을 꺼내지 않는다', async () => {
+    await resetStateMachines();
+    await cpu.writeUint32(SM0_EXECCTRL, 2 << EXECCTRL_STATUS_N_SHIFT);
+    await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_MOV_DEST_ISR, PIO_OP_NONE, PIO_SRC_STATUS));
+    await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
+    await cpu.writeUint32(RXF0 + 0x2000, 0); // 별칭 쓰기. 읽기 부작용이 없어야 한다
+    expect(await cpu.readUint32(RXF0)).toBe(0xffffffff);
+  });
+
   it('should correctly a `MOV ISR, STATUS` instruction when the STATUS_SEL is 0 (TX FIFO)', async () => {
     await resetStateMachines();
     await cpu.writeUint32(SM0_EXECCTRL, 2 << EXECCTRL_STATUS_N_SHIFT);
