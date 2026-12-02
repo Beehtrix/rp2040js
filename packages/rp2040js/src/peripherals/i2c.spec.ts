@@ -1111,6 +1111,10 @@ describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
   });
 });
 
+const CMD_RESTART = 1 << 10;
+const IC_STATUS_TFNF = 1 << 1;
+const IC_STATUS_TFE = 1 << 2;
+
 // §4.3.10.2.1 IC_DATA_CMD 쓰기 단계: 꺼진 동안 버퍼를 비운 채 유지한다. 켜기 전에 쓴 데이터와 명령은 잃는다.
 describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
   // 쓰기 바이트를 기록하고 주소·쓰기에 ACK하는 I2C0을 만든다
@@ -1149,5 +1153,50 @@ describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
     // TX FIFO 깊이(16)를 넘겨 써도 TX_OVER가 서지 않아야 한다
     for (let i = 0; i < 17; i++) rp2040.writeUint32(IC_DATA_CMD, i);
     expect(rp2040.readUint32(IC_RAW_INTR_STAT)).toBe(before);
+  });
+
+  it('꺼진 동안 쓴 읽기·RESTART·STOP 명령도 버려 켠 뒤 START와 읽기를 하지 않는다', () => {
+    const { rp2040 } = createWriter();
+    const i2c = rp2040.i2c[0];
+    const onStart = vi.fn(() => i2c.completeStart());
+    const onReadByte = vi.fn(() => i2c.completeRead(0x42));
+    i2c.onStart = onStart;
+    i2c.onReadByte = onReadByte;
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_RESTART | CMD_READ | CMD_STOP);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onReadByte).not.toHaveBeenCalled();
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(0);
+  });
+
+  it('꺼진 동안 여러 번 써도 TX FIFO는 빈 상태이고 켠 직후 쓴 명령만 순서대로 전송된다', () => {
+    const { rp2040, writes } = createWriter();
+    for (const value of [0x11, 0x12, 0x13 | CMD_STOP]) rp2040.writeUint32(IC_DATA_CMD, value);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    expect(rp2040.readUint32(IC_STATUS) & (IC_STATUS_TFE | IC_STATUS_TFNF)).toBe(
+      IC_STATUS_TFE | IC_STATUS_TFNF,
+    );
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x21);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_STOP);
+    expect(writes).toEqual([0x21, 0x22]);
+  });
+
+  // 표 484 TX_EMPTY: IC_ENABLE[0]=0을 쓰면 상태 머신 활동이 남아도(IC_EN=1) TX FIFO는 리셋 상태로 묶인다
+  it('전송 중에 IC_ENABLE[0]=0을 쓴 뒤 쓴 값은 남은 전송이 끝나고 다시 켜도 전송되지 않는다', () => {
+    const { rp2040, writes } = createWriter();
+    const i2c = rp2040.i2c[0];
+    i2c.onReadByte = () => {}; // 읽기 전송을 끝내지 않는다
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    rp2040.writeUint32(IC_ENABLE, 0);
+    expect(rp2040.readUint32(IC_STATUS) & IC_STATUS_ACTIVITY).toBe(IC_STATUS_ACTIVITY);
+    rp2040.writeUint32(IC_DATA_CMD, 0x33 | CMD_STOP);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    i2c.completeRead(0x42);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(writes).toEqual([]);
   });
 });
