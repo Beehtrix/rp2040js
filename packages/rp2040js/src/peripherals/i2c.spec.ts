@@ -1,4 +1,5 @@
-// I2C 인터럽트 마스크의 리셋값과 쓰기를 RP2040 버스로 확인한다. 근거: 데이터시트 표 483(IC_INTR_MASK, 리셋값 0x8ff).
+// I2C 인터럽트 마스크와 raw 인터럽트를 RP2040 버스로 확인한다.
+// 근거: 데이터시트 표 483(IC_INTR_MASK, 리셋값 0x8ff), 표 484(IC_RAW_INTR_STAT).
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
@@ -69,7 +70,11 @@ const R_TX_EMPTY = 1 << 4;
 const R_RX_FULL = 1 << 2;
 const R_START_DET = 1 << 10;
 const R_RX_OVER = 1 << 1;
+const R_TX_OVER = 1 << 3;
+const R_ACTIVITY = 1 << 8;
+const R_GEN_CALL = 1 << 11;
 const CMD_READ = 1 << 8;
+const CMD_STOP = 1 << 9;
 const TX_EMPTY_CTRL = 1 << 8;
 
 /** 주소에 ACK하고 읽기마다 0x42를 돌려주는 I2C0을 만든다. */
@@ -138,6 +143,22 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     rp2040.writeUint32(IC_TX_TL, 1);
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
     expect(irqLineHigh(rp2040)).toBe(true);
+    // 전송 중이라 명령을 꺼내지 않는다. 쓰기만으로 수준 2가 IC_TX_TL 1을 넘는다.
+    rp2040.writeUint32(IC_DATA_CMD, 0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(0);
+    expect(irqLineHigh(rp2040)).toBe(false);
+  });
+
+  it('TX_EMPTY_CTRL이 꺼져 있으면 전송이 끝나기 전에도 명령을 꺼내 TX FIFO가 비면 TX_EMPTY와 IRQ 라인이 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onWriteByte = () => {}; // 쓰기 전송을 끝내지 않는다
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x55);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
+    expect(irqLineHigh(rp2040)).toBe(true);
   });
 
   it('TX_EMPTY_CTRL이 켜져 있으면 꺼낸 명령의 전송이 끝나야 TX_EMPTY가 선다', () => {
@@ -146,30 +167,112 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     i2c.onConnect = () => i2c.completeConnect(true);
     i2c.onWriteByte = () => {}; // 쓰기 전송을 끝내지 않는다
     rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | TX_EMPTY_CTRL);
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x55);
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(0);
+    expect(irqLineHigh(rp2040)).toBe(false);
     i2c.completeWrite(true);
-    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
-  });
-
-  it('주소 NACK로 TX FIFO가 비면 TX_EMPTY가 서고 IRQ 라인도 오른다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
-    rp2040.writeUint32(IC_ENABLE, 1);
-    rp2040.writeUint32(IC_DATA_CMD, 0); // 기본 onConnect는 주소에 NACK한다
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
     expect(irqLineHigh(rp2040)).toBe(true);
   });
 
-  it('IC_ENABLE=0은 RX FIFO가 넘쳐 선 RX_OVER를 지운다', () => {
-    const rp2040 = createReader();
+  it('TX_EMPTY_CTRL이 켜져 있으면 읽기 명령도 바이트를 받아야 TX_EMPTY와 IRQ 라인이 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onReadByte = () => {}; // 읽기 전송을 끝내지 않는다
+    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | TX_EMPTY_CTRL);
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
     rp2040.writeUint32(IC_ENABLE, 1);
-    // RX FIFO 16칸을 넘겨 17번째 바이트에서 RX_OVER
-    for (let i = 0; i < 17; i++) rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
-    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_OVER).toBe(R_RX_OVER);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    expect(irqLineHigh(rp2040)).toBe(false);
+    i2c.completeRead(0x42);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
+    expect(irqLineHigh(rp2040)).toBe(true);
+  });
+
+  it('TX_EMPTY_CTRL이 켜져 있으면 TX FIFO 수준이 IC_TX_TL 이하여도 전송을 시작하면 TX_EMPTY와 IRQ 라인이 내려간다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onStart = () => {}; // START를 끝내지 않는다
+    rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | TX_EMPTY_CTRL);
+    rp2040.writeUint32(IC_TX_TL, 1);
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(irqLineHigh(rp2040)).toBe(true);
+    // 수준 1은 IC_TX_TL 1 이하다. 전송 중이라 TX_EMPTY가 내려간다.
+    rp2040.writeUint32(IC_DATA_CMD, 0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(0);
+    expect(irqLineHigh(rp2040)).toBe(false);
+  });
+
+  it('STOP을 끝내기 전에도 마지막 읽기 바이트로 RX_FULL과 IRQ 라인이 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    i2c.onReadByte = () => {}; // 장치가 나중에 바이트를 돌려준다
+    i2c.onStop = () => {}; // STOP을 끝내지 않는다
+    rp2040.writeUint32(IC_INTR_MASK, R_RX_FULL);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(irqLineHigh(rp2040)).toBe(false);
+    i2c.completeRead(0x42);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_FULL).toBe(R_RX_FULL);
+    expect(irqLineHigh(rp2040)).toBe(true);
+  });
+
+  // pico-sdk i2c_init()은 TX_EMPTY_CTRL을 켜고, 장치가 없으면 주소 NACK가 난다
+  it.each([
+    ['꺼져', 0],
+    ['켜져', TX_EMPTY_CTRL],
+  ])(
+    'TX_EMPTY_CTRL이 %s 있을 때 주소 NACK로 TX FIFO가 비면 TX_EMPTY가 서고 IRQ 라인도 오른다',
+    (_, ctrl) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(IC_CON, rp2040.readUint32(IC_CON) | ctrl);
+      rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
+      rp2040.writeUint32(IC_ENABLE, 1);
+      rp2040.writeUint32(IC_DATA_CMD, 0); // 기본 onConnect는 주소에 NACK한다
+      expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
+      expect(irqLineHigh(rp2040)).toBe(true);
+    },
+  );
+
+  it('TX_ABRT가 이미 서 있어도 abort가 TX FIFO를 비우면 TX_EMPTY와 IRQ 라인이 선다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0); // 기본 onConnect의 NACK로 TX_ABRT
+    i2c.onStart = () => {}; // START를 끝내지 않아 TX FIFO가 남는다
+    i2c.onStop = () => {}; // abort 뒤 STOP을 끝내지 않는다
+    rp2040.writeUint32(IC_DATA_CMD, 0);
+    rp2040.writeUint32(IC_DATA_CMD, 0);
+    expect(irqLineHigh(rp2040)).toBe(false);
+    i2c.completeStart(); // 기본 onConnect가 다시 NACK한다
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
+    expect(irqLineHigh(rp2040)).toBe(true);
+  });
+
+  it('IC_ENABLE=0은 TX_OVER·RX_OVER·ACTIVITY·GEN_CALL을 지우고 IRQ 라인을 내린다', () => {
+    const rp2040 = createReader();
+    const i2c = rp2040.i2c[0];
+    rp2040.writeUint32(IC_ENABLE, 1);
+    // RX FIFO 16칸을 넘겨 17번째 바이트에서 RX_OVER. STOP으로 버스를 유휴로 돌린다.
+    for (let i = 0; i < 16; i++) rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    // START를 끝내지 않아 TX FIFO 16칸을 채우고 17번째 쓰기에서 TX_OVER
+    i2c.onStart = () => {};
+    for (let i = 0; i < 17; i++) rp2040.writeUint32(IC_DATA_CMD, 0);
+    // 에뮬레이터는 ACTIVITY·GEN_CALL을 세우지 않는다. 지우는 동작만 보려고 직접 세운다.
+    i2c.intRaw |= R_ACTIVITY | R_GEN_CALL;
+    const cleared = R_TX_OVER | R_RX_OVER | R_ACTIVITY | R_GEN_CALL;
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & cleared).toBe(cleared);
     rp2040.writeUint32(IC_ENABLE, 0);
-    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_OVER).toBe(0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & cleared).toBe(0);
+    // 리셋 마스크 0x8ff는 START_DET를 가린다. 남은 비트가 라인을 붙잡지 않는다.
+    expect(irqLineHigh(rp2040)).toBe(false);
   });
 
   it('IC_ENABLE=0은 RX_FULL과 RX_UNDER를 지우고 START_DET는 남기며 IRQ 라인을 내린다', () => {
