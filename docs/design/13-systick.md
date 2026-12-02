@@ -61,7 +61,7 @@
 
 - 기준 tick은 공칭 1 µs로 둔다. watchdog `TICK.CYCLES` 분주와 tick 정지(`TICK.ENABLE`=0)는 반영하지 않는다.
 - CLKSOURCE나 clk_sys가 바뀌면 그 시각까지 센 tick을 먼저 반영한다. 그 뒤 새 클록으로 이어서 센다.
-- 바뀐 시각의 1 tick 미만 경과는 버린다.
+- ENABLE·CLKSOURCE가 바뀐 시각과 CLKSOURCE=1에서 clk_sys가 바뀐 시각의 1 tick 미만 경과는 버린다.
 - 클록이 0 Hz이면 카운터가 멈추고 알람이 없다. 0 Hz 규칙은 [클록 트리](01-clock-tree.md)를 따른다.
 - CLKSOURCE=0일 때 clk_sys가 바뀌어도 카운터는 영향을 받지 않는다.
 
@@ -71,7 +71,9 @@
 
 - 알람은 다음 만료 시각에 하나만 잡는다.
 - 만료가 없으면(ENABLE=0, 0 Hz, RVR=0이고 CVR=0) 알람을 잡지 않는다.
-- SYST_CSR, RVR, CVR의 읽기·쓰기와 클록 변경은 그 시각까지 센 tick을 먼저 반영하고, 알람을 다시 잡는다.
+- SYST_CSR·CVR 읽기, SYST_CSR·RVR·CVR 쓰기, clk_sys 변경은 그 시각까지 센 tick을 먼저 반영한다.
+- SYST_RVR·CALIB 읽기는 저장한 값만 돌려준다.
+- 센 tick을 반영하거나 레지스터를 쓰거나 CLKSOURCE=1에서 clk_sys가 바뀌면 알람을 다시 잡는다.
 - 경과 tick 수는 경과 시간에 주파수를 곱해 내림한다. 부동소수점 오차 1e-6 tick 안의 값은 가까운 정수로 본다.
 - 반영한 만큼만 기준 시각을 옮긴다. 1 tick 미만의 경과는 다음 반영에 이어진다.
 - 알람이 울리면 시각에서 tick을 다시 계산하지 않고, 알람을 잡을 때 정한 tick 수만큼 센다.

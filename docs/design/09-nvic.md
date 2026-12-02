@@ -71,7 +71,8 @@ ICSR 읽기·쓰기 비트 배치는 `Nvic`이 가진다(`readIcsr`, `writeIcsr`
 
 ## 경계와 한계
 
-- PPB와 코어의 순환은 일부만 끊겼다. PPB가 SysTick pending을 코어 필드로 쓰던 경로는 없어졌다. 코어의 `reset()`이 PPB를 부르고, PPB가 `core.IPSR`·`core.VTOR`·`core.SCR`을 읽는 경로는 남아 있다.
+- PPB와 코어는 서로를 부른다. 코어의 `reset()`이 PPB를 부르고, PPB가 `core.IPSR`·`core.VTOR`·`core.SCR`을 읽는다.
+- SysTick 만료는 `onException` 콜백으로 `core.nvic.pendSysTick()`만 부른다.
 - 예외 진입·반환, SP 뱅크, 스택 프레임, HardFault 승격은 코어에 있다. `Nvic`으로 옮기지 않았다.
 
 ## 가정
