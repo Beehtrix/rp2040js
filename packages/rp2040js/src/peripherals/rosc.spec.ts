@@ -271,3 +271,133 @@ describe('RPROSC: 클록 소스', () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 });
+
+// 표 270: DIV = 0xaa0 + div. div=0은 32분주, 1~31은 그대로, 그 밖의 값은 31이다. 리셋은 div=16이다.
+describe('RPROSC: DIV가 출력 주파수에 주는 효과', () => {
+  const DIV_BASE = 0xaa0;
+  const MHz = 1_000_000;
+
+  it.each([
+    { name: 'div=16(리셋값)', value: DIV_BASE + 16, hz: 6.5 * MHz },
+    { name: 'div=1', value: DIV_BASE + 1, hz: 104 * MHz },
+    { name: 'div=8', value: DIV_BASE + 8, hz: 13 * MHz },
+    { name: 'div=31(마지막 유효값)', value: DIV_BASE + 31, hz: (6.5 * MHz * 16) / 31 },
+    { name: 'div=0은 32분주', value: DIV_BASE + 0, hz: 3.25 * MHz },
+    { name: '0xaa0+32(첫 무효값)은 div=31', value: DIV_BASE + 32, hz: (6.5 * MHz * 16) / 31 },
+    { name: '0xaa0보다 작은 값은 div=31', value: DIV_BASE - 1, hz: (6.5 * MHz * 16) / 31 },
+    { name: '0은 div=31', value: 0, hz: (6.5 * MHz * 16) / 31 },
+  ])('$name: frequency는 $hz Hz다', ({ value, hz }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DIV, value);
+    expect(rp2040['rosc'].frequency).toBeCloseTo(hz, 3);
+  });
+
+  it('DIV를 바꿔도 roscFreq는 div=16일 때의 주파수 그대로다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    expect(rp2040.roscFreq).toEqual(6.5 * MHz);
+  });
+
+  it('roscFreq를 바꾸면 현재 DIV를 반영한 주파수를 낸다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    rp2040.roscFreq = 7 * MHz;
+    expect(rp2040['rosc'].frequency).toEqual(14 * MHz);
+  });
+
+  it('DIV를 쓰면 ROSC에서 오는 clk_ref가 따라가고 onChange("ref")로 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const seen: Array<[number, number]> = [];
+    rp2040.clocks.onChange('ref', (hz, oldHz) => seen.push([hz, oldHz]));
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    expect(seen).toEqual([[13 * MHz, 6.5 * MHz]]);
+    expect(rp2040.clocks.frequency('ref')).toEqual(13 * MHz);
+  });
+
+  it('같은 DIV를 다시 쓰면 알리지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    const listener = vi.fn();
+    rp2040.clocks.onChange('ref', listener);
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('DIV로 주파수가 바뀌면 소스 onChange로 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const listener = vi.fn();
+    rp2040['rosc'].onChange(listener);
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('칩 리셋은 DIV와 clk_ref를 리셋값으로 되돌린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(DIV, DIV_BASE + 8);
+    rp2040.reset();
+    expect(rp2040.readUint32(DIV)).toEqual(0xab0);
+    expect(rp2040['rosc'].frequency).toEqual(6.5 * MHz);
+    expect(rp2040.clocks.frequency('ref')).toEqual(6.5 * MHz);
+  });
+});
+
+// 표 273: RANDOMBIT[0]만 읽는다(RO). 리셋값은 0x1이다.
+describe('RPROSC: RANDOMBIT', () => {
+  const RANDOMBIT = ROSC_BASE + 0x1c;
+
+  function readBits(rp2040: RP2040, count: number) {
+    return Array.from({ length: count }, () => rp2040.readUint32(RANDOMBIT));
+  }
+
+  it('bit 0만 쓰고 나머지 비트는 0이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    for (const value of readBits(rp2040, 64)) {
+      expect(value & ~1).toEqual(0);
+    }
+  });
+
+  it('첫 읽기는 표 273의 리셋값 1이다', () => {
+    expect(new RP2040(new MockClock()).readUint32(RANDOMBIT)).toEqual(1);
+  });
+
+  it('값이 0과 1을 모두 낸다', () => {
+    const bits = readBits(new RP2040(new MockClock()), 64);
+    expect(bits).toContain(0);
+    expect(bits).toContain(1);
+  });
+
+  it('칩이 달라도 같은 순서로 읽는다(고정 시드)', () => {
+    expect(readBits(new RP2040(new MockClock()), 64)).toEqual(
+      readBits(new RP2040(new MockClock()), 64),
+    );
+  });
+
+  it('칩 리셋은 순서를 시드로 되돌린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const first = readBits(rp2040, 64);
+    rp2040.reset();
+    expect(readBits(rp2040, 64)).toEqual(first);
+  });
+
+  it('쓰기는 무시하고 원자적 별칭 쓰기도 순서를 바꾸지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const expected = readBits(new RP2040(new MockClock()), 8);
+    rp2040.writeUint32(RANDOMBIT, 0);
+    rp2040.writeUint32(RANDOMBIT | ATOMIC_SET, 1);
+    rp2040.writeUint32(RANDOMBIT | ATOMIC_XOR, 1);
+    expect(readBits(rp2040, 8)).toEqual(expected);
+  });
+
+  it('MicroPython os.urandom처럼 8비트씩 모은 바이트가 모두 같지 않다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const bytes = Array.from({ length: 8 }, () => {
+      let byte = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        byte = (byte << 1) | rp2040.readUint32(RANDOMBIT);
+      }
+      return byte;
+    });
+    expect(new Set(bytes).size).toBeGreaterThan(1);
+  });
+});

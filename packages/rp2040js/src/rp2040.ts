@@ -126,14 +126,17 @@ export class RP2040 {
     this.xosc.frequency = value;
   }
 
-  /** Ring oscillator frequency. Varies with voltage/temperature on real silicon. */
+  /**
+   * Ring oscillator frequency. Varies with voltage/temperature on real silicon.
+   * `ROSC.DIV`가 리셋값(div=16)일 때의 주파수다. DIV를 반영한 실효값은 ROSC 소스의 `frequency`다.
+   */
   get roscFreq() {
-    return this.rosc.frequency;
+    return this.rosc.baseFrequency;
   }
 
   /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
   set roscFreq(value: number) {
-    this.rosc.frequency = value;
+    this.rosc.baseFrequency = value;
   }
 
   /** core0의 PPB(NVIC·SCB·SysTick). core1 것은 `ppbFor(cores[1])`로 얻는다. */

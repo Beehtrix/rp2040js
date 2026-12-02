@@ -10,6 +10,7 @@ const ROSC_FREQB = 0x08;
 const ROSC_DORMANT = 0x0c;
 const ROSC_DIV = 0x10;
 const ROSC_STATUS = 0x18;
+const ROSC_RANDOMBIT = 0x1c;
 
 // CTRL 비트(표 266)
 const CTRL_ENABLE_LSB = 12;
@@ -31,13 +32,31 @@ const WAKE_VALUE = 0x77616b65; // "wake"
 const FREQ_STAGE_BITS = 0xffff7777;
 // DIV는 [11:0]만 저장한다. 리셋은 div=16이다(표 270 본문).
 const DIV_BITS = 0xfff;
-const DIV_RESET = 0xaa0 + 16;
+const DIV_BASE = 0xaa0;
+const DIV_RESET = DIV_BASE + 16;
+// 표 270: DIV를 쓰지 않은 기준 주파수는 div=16일 때다.
+const DIV_NOMINAL = 16;
+
+// RANDOMBIT 의사난수의 고정 시드. 첫 출력이 표 273의 리셋값 1이 되는 값이다.
+const RANDOMBIT_SEED = 0x9e3779b9;
+
+/** DIV 레지스터 값의 실효 분주비. 표 270: 0xaa0 + div에서 div=0은 32, 1~31은 그대로, 그 밖은 31이다. */
+function effectiveDivisor(div: number) {
+  const value = div - DIV_BASE;
+  if (value === 0) {
+    return 32;
+  }
+  return value >= 1 && value <= 31 ? value : 31;
+}
 
 /**
  * 링 오실레이터(ROSC)의 최소 구현이다.
  *
- * CTRL.ENABLE, STATUS, DORMANT만 데이터시트대로 처리하고 FREQA·FREQB·DIV는 저장만 한다.
- * PHASE·RANDOMBIT·COUNT는 구현하지 않는다.
+ * CTRL.ENABLE, STATUS, DORMANT, DIV, RANDOMBIT을 처리한다. FREQA·FREQB는 저장만 하고 주파수에 영향을 주지 않는다.
+ * PHASE·COUNT는 구현하지 않는다.
+ *
+ * `frequency`는 기준 주파수 × 16 ÷ 실효 분주비다. 기준 주파수는 div=16일 때의 주파수이고 `RP2040.roscFreq`가 읽고 쓴다.
+ * RANDOMBIT은 고정 시드의 의사난수 비트열이다(가정: 실물은 발진기 출력을 읽는다). 칩 리셋이 시드로 되돌린다.
  *
  * 가정: 데이터시트 §B.2.2(RP2040-E10)는 ROSC의 BADWRITE를 신뢰할 수 없다고 한다.
  * 실물 BADWRITE가 항상 켜지는지 알 수 없으므로, 표 266·269가 잘못된 값이라고 쓴 ENABLE과 DORMANT만 BADWRITE를 켠다.
@@ -51,7 +70,9 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   readonly kind = 'rosc';
 
   private readonly notifier = new ClockSourceNotifier();
+  // div=16일 때의 주파수(Hz). DIV 설정과 관계없다.
   private hz = DEFAULT_ROSC_HZ;
+  private random = RANDOMBIT_SEED;
 
   // 칩은 ROSC로 시작하므로 리셋 직후 발진 중이다. 표 272는 ENABLED가 칩 시작 중에 1이 된다고 쓴다.
   // CTRL.ENABLE 리셋값은 undef라 ENABLE(0xfab)로 가정한다.
@@ -77,16 +98,21 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
     return this.enabled && this.stable && !this.isDormant;
   }
 
-  /** 출력 주파수(Hz). `RP2040.roscFreq`가 읽고 쓴다. */
-  get frequency() {
+  /** div=16일 때의 주파수(Hz). `RP2040.roscFreq`가 읽고 쓴다. */
+  get baseFrequency() {
     return this.hz;
   }
 
-  set frequency(value: number) {
+  set baseFrequency(value: number) {
     if (value !== this.hz) {
       this.hz = value;
       this.notifier.emit();
     }
+  }
+
+  /** DIV를 반영한 출력 주파수(Hz). */
+  get frequency() {
+    return (this.hz * DIV_NOMINAL) / effectiveDivisor(this.div);
   }
 
   onChange(listener: () => void) {
@@ -110,6 +136,7 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
     this.freqa = 0;
     this.freqb = 0;
     this.div = DIV_RESET;
+    this.random = RANDOMBIT_SEED;
     this.enabled = true;
     this.stable = true;
     this.isDormant = false;
@@ -132,6 +159,21 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
     this.dormant = WAKE_VALUE;
   }
 
+  /** xorshift32를 한 걸음 진행하고 최하위 비트를 돌려준다. 읽을 때마다 진행한다. */
+  private nextRandomBit() {
+    let x = this.random;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.random = x >>> 0;
+    return this.random & 1;
+  }
+
+  // 별칭 쓰기가 읽기로 순서를 진행하지 않게 한다. RANDOMBIT은 RO라 쓰기가 값을 바꾸지 않는다.
+  protected peekUint32(offset: number) {
+    return offset === ROSC_RANDOMBIT ? 0 : this.readUint32(offset);
+  }
+
   readUint32(offset: number): number {
     switch (offset) {
       case ROSC_CTRL:
@@ -148,6 +190,9 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
 
       case ROSC_DIV:
         return this.div;
+
+      case ROSC_RANDOMBIT:
+        return this.nextRandomBit();
 
       case ROSC_STATUS: {
         let status = this.status;
@@ -219,7 +264,19 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
         break;
 
       case ROSC_DIV:
-        this.div = value & DIV_BITS;
+        {
+          const before = this.frequency;
+          this.div = value & DIV_BITS;
+          if (this.frequency !== before) {
+            this.notifier.emit();
+          }
+        }
+        // DIV는 소스 주파수를 바꾼다. 첫 clocks 쓰기 전이어도 clk_ref가 따라가야 한다.
+        this.rp2040.clocks.update();
+        break;
+
+      case ROSC_RANDOMBIT:
+        // RO. 쓰기는 무시한다.
         break;
 
       case ROSC_STATUS:
