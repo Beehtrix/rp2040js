@@ -97,7 +97,7 @@ export class CortexM0Core {
   pendingInterrupts: number = 0;
   enabledInterrupts: number = 0;
   // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤와 처리기 반환 때 high인 라인은 다시 pending이 되고,
-  // ICPR은 high인 라인의 pending을 지우지 않는다.
+  // ICPR은 처리 중이 아니고 라인이 high인 IRQ의 pending을 지우지 않는다.
   private irqLineLevels = 0;
   // 처리 중(활성)인 IRQ. 활성 중에는 라인이 high여도 pending이 되지 않고, 반환할 때 라인을 다시 확인한다.
   private activeInterrupts = 0;
@@ -575,10 +575,12 @@ export class CortexM0Core {
 
   /**
    * NVIC ICPR 쓰기로 IRQ pending을 지운다.
-   * 라인이 아직 high인 레벨 IRQ는 상태가 바뀌지 않는다(Cortex-M0+ Generic User Guide 4.2.9.1).
+   * - 처리 중이 아니고 라인이 아직 high인 레벨 IRQ는 상태가 바뀌지 않는다(Cortex-M0+ Generic User Guide 4.2.9.1).
+   * - 처리 중인 IRQ는 라인이 high여도 지운다. 처리 중에는 라인 레벨이 pending을 세우지 않기 때문이다(해석).
    */
   clearPendingInterrupts(mask: number) {
-    this.pendingInterrupts &= ~(mask & ~this.irqLineLevels);
+    const heldByLine = this.irqLineLevels & ~this.activeInterrupts;
+    this.pendingInterrupts &= ~(mask & ~heldByLine);
   }
 
   /**
@@ -751,16 +753,18 @@ export class CortexM0Core {
 
   writeSpecialRegister(sysm: number, value: number) {
     switch (sysm) {
+      // MSR은 APSR 플래그만 쓴다. IPSR·EPSR 쓰기는 무시한다(ARMv6-M MSR, 해석).
+      // IPSR을 바꾸면 처리기 반환이 끝내는 예외와 처리 중 IRQ 기록이 어긋난다.
       case SYSM_APSR:
+      case SYSM_IAPSR:
+      case SYSM_EAPSR:
+      case SYSM_XPSR:
         this.APSR = value;
         break;
 
-      case SYSM_XPSR:
-        this.xPSR = value;
-        break;
-
       case SYSM_IPSR:
-        this.IPSR = value;
+      case SYSM_EPSR:
+      case SYSM_IEPSR:
         break;
 
       case SYSM_PRIMASK:

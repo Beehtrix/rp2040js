@@ -1,6 +1,6 @@
 // NVIC pending의 설정·해제와 ICSR의 pending 표시를 RP2040 버스로 확인한다.
-// 근거: ARMv6-M NVIC 의미와 Cortex-M0+ Generic User Guide 4.2.9.1(pending은 래치이고, 라인이 아직 high인
-// 레벨 IRQ는 ICPR로 상태가 바뀌지 않으며, 처리기에서 돌아올 때 라인을 다시 확인한다),
+// 근거: ARMv6-M NVIC 의미와 Cortex-M0+ Generic User Guide 4.2.9.1의 해석(pending은 래치이고, 처리 중이 아니고
+// 라인이 아직 high인 레벨 IRQ는 ICPR로 상태가 바뀌지 않으며, 처리기에서 돌아올 때 라인을 다시 확인한다),
 // 데이터시트 표 106(ICSR VECTPENDING은 enable 레지스터를 반영하고 PRIMASK는 반영하지 않는다).
 // 이 모델의 하드웨어 IRQ 라인은 레벨 신호다. setInterrupt()가 라인 레벨을 정한다.
 import { describe, expect, it } from 'vitest';
@@ -44,7 +44,7 @@ function createRP2040() {
   return rp2040;
 }
 
-// ICPR은 하드웨어 IRQ(0~25)를 포함해 모든 IRQ의 pending을 지운다. 라인이 아직 high인 IRQ는 바뀌지 않는다.
+// ICPR은 하드웨어 IRQ(0~25)를 포함해 모든 IRQ의 pending을 지운다. 처리 중이 아니고 라인이 아직 high인 IRQ는 바뀌지 않는다.
 describe('NVIC ICPR', () => {
   it.each([
     ['TIMER_IRQ_0', IRQ_TIMER0],
@@ -209,18 +209,43 @@ describe('NVIC pending 래치', () => {
     expect(rp2040.core.IPSR).toBe(16 + 5);
   });
 
-  // 해석: Generic User Guide 4.2.9.1은 라인이 아직 high인 레벨 IRQ는 ICPR로 상태가 바뀌지 않는다고 쓴다.
-  it('라인이 아직 high이면 ICPR을 써도 pending이 지워지지 않고 라인이 내려간 뒤에는 지워진다', () => {
+  it('enable되지 않은 동안 들어온 짧은 펄스는 ISER로 enable하면 처리된다', () => {
+    const rp2040 = createRP2040();
+    rp2040.setInterrupt(5, true);
+    rp2040.setInterrupt(5, false);
+    rp2040.step();
+    expect(rp2040.core.IPSR).toBe(0);
+    rp2040.writeUint32(NVIC_ISER, 1 << 5);
+    rp2040.step();
+    expect(rp2040.core.IPSR).toBe(16 + 5);
+  });
+
+  // 해석: 라인은 처리 중이 아닌 IRQ만 pending으로 붙잡는다. 그래서 ICPR이 남겨 두는 것도 처리 중이 아닌 IRQ뿐이다.
+  it('처리 중인 IRQ의 pending은 라인이 high여도 ICPR로 지워지고 반환 뒤에는 지워지지 않는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint16(HANDLER + 2, opcodeBX(14));
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
+    rp2040.setInterrupt(IRQ_TIMER0, true);
+    rp2040.step(); // 진입 + nop
+    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ_TIMER0);
+    rp2040.writeUint32(NVIC_ICPR, 1 << IRQ_TIMER0);
+    expect(rp2040.readUint32(NVIC_ISPR)).toBe(0);
+    rp2040.core.PM = true; // 반환 뒤 바로 다시 들어가지 않게 막는다
+    rp2040.step(); // bx lr로 반환
+    expect(rp2040.core.IPSR).toBe(0);
+    // 반환으로 처리 중이 끝났으므로 high인 라인이 pending을 붙잡는다
+    rp2040.writeUint32(NVIC_ICPR, 1 << IRQ_TIMER0);
+    expect(rp2040.readUint32(NVIC_ISPR)).toBe(1 << IRQ_TIMER0);
+  });
+
+  it('처리 중에 코어를 리셋하면 처리 중 기록이 지워져 high인 라인의 pending이 ICPR 뒤에도 남는다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
     rp2040.setInterrupt(IRQ_TIMER0, true);
     rp2040.step(); // 진입
-    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ_TIMER0);
+    rp2040.core.reset();
     rp2040.writeUint32(NVIC_ICPR, 1 << IRQ_TIMER0);
     expect(rp2040.readUint32(NVIC_ISPR)).toBe(1 << IRQ_TIMER0);
-    rp2040.setInterrupt(IRQ_TIMER0, false);
-    rp2040.writeUint32(NVIC_ICPR, 1 << IRQ_TIMER0);
-    expect(rp2040.readUint32(NVIC_ISPR)).toBe(0);
   });
 
   it('처리 중에 라인이 low→high→low로 펄스를 내면 상승 에지가 pending으로 남아 돌아온 뒤 다시 들어간다', () => {

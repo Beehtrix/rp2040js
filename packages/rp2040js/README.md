@@ -53,7 +53,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 - 명령 실행 시간은 clk_sys(`rp2040.clocks.frequency('sys')`) 기준으로 계산한다. 펌웨어가 클록을 바꾸면 다음 명령부터 새 주기를 쓴다.
 - 코어가 정의되지 않은 명령이나 UDF를 실행하거나 버스 에러 접근(미매핑 주소, 비정렬 32·16비트, XIP_CTRL `CTRL.ERR_BADWRITE`가 1(리셋값)일 때의 XIP 미러 쓰기)을 하면 HardFault 예외로 진입한다. HardFault·NMI 처리 중 다시 fault가 나면 코어가 lockup으로 멈추고 `Lockup:` 오류 로그를 남긴다. 시계와 주변장치는 다음 알람까지 계속 진행한다. 리셋만 lockup을 푼다. 자세한 규칙은 [HardFault와 lockup](https://github.com/cp949/rp2040js/blob/main/docs/design/05-hardfault.md)에 있다.
-- NVIC pending은 래치다. 주변장치가 IRQ 라인을 올리면 pending이 되고, 라인이 내려가도 남는다. 예외 진입이나 `ICPR` 쓰기만 지우고, 라인이 아직 high인 IRQ는 `ICPR`로 지워지지 않는다. 처리기에서 돌아올 때 라인이 여전히 high이면 다시 pending이 된다.
+- NVIC pending은 래치다. 주변장치가 IRQ 라인을 올리면 pending이 되고, 라인이 내려가도 남는다. 예외 진입이나 `ICPR` 쓰기만 지우고, 처리 중이 아니고 라인이 아직 high인 IRQ는 `ICPR`로 지워지지 않는다. 처리기에서 돌아올 때 라인이 여전히 high이면 다시 pending이 된다.
 - 시간은 `simulator.clock`의 가상 시계로 센다. 타이머와 주변장치 이벤트가 이 시계를 따른다.
 - 코어가 WFI·WFE로 대기 중이거나 lockup이면 `execute()`는 다음 가상 시계 알람까지 시계를 건너뛴다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로만 기다린다. 다음 입력이 코어를 풀면 이어서 실행한다.
   - WFI는 PRIMASK를 무시했을 때 활성 예외를 선점할 우선순위의 pending 예외가 있으면 풀린다. 진입할 때 이미 있으면 잠들지 않는다. IRQ 라인(GPIO 입력, `uart.feedByte()` 등), SysTick, ICSR·NVIC `ISPR` 쓰기와 pending IRQ를 enable하는 `ISER`, 우선순위 레지스터 쓰기가 해당한다. 비활성 IRQ는 대기를 풀지 않는다.

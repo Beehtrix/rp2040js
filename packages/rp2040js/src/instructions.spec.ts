@@ -870,6 +870,32 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.pc).toEqual(0x20000004);
   });
 
+  // 해석: ARMv6-M MSR은 SYSm 0~3(APSR·IAPSR·EAPSR·XPSR)에서 APSR 플래그만 쓰고 IPSR·EPSR 쓰기는 무시한다.
+  it.each([
+    ['iapsr', 1],
+    ['eapsr', 2],
+    ['xpsr', 3],
+  ])('`msr %s, r0`는 APSR 플래그만 쓰고 IPSR은 바꾸지 않는다', async (_name, sysm) => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMSR(sysm, r0));
+    await cpu.setRegisters({ r0: 0xf0000015 >>> 0, N: false, Z: false, C: false, V: false });
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect([registers.N, registers.Z, registers.C, registers.V]).toEqual([true, true, true, true]);
+    expect(registers.xPSR & 0x3f).toEqual(0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
+  it('`msr ipsr, r0`는 IPSR을 바꾸지 않는다', async () => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMSR(5, r0)); // 5 == ipsr
+    await cpu.setRegisters({ r0: 0x15 });
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect(registers.xPSR & 0x3f).toEqual(0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
   it('should execute a `movs r5, #128` instruction', async () => {
     await cpu.setPC(0x20000000);
     await cpu.writeUint16(0x20000000, opcodeMOVS(r5, 128));
