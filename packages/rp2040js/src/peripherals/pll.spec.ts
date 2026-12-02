@@ -80,6 +80,23 @@ describe.each([
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it('앞 리스너가 예외를 던져도 뒤 리스너를 부르고 첫 예외를 다시 던진다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const first = new Error('첫 리스너');
+    const second = vi.fn();
+    pll(rp2040).onChange(() => {
+      throw first;
+    });
+    pll(rp2040).onChange(() => {
+      throw new Error('둘째 리스너');
+    });
+    pll(rp2040).onChange(second);
+    expect(() => rp2040.writeUint32(base + PWR, 0)).toThrow(first);
+    expect(second).toHaveBeenCalledTimes(1);
+    // 상태는 이미 바뀌었다
+    expect(rp2040.readUint32(base + CS) & CS_LOCK).toEqual(CS_LOCK);
+  });
+
   it('PD를 켠 PLL running은 false이고 PD·VCOPD를 모두 끄면 true다', () => {
     const rp2040 = new RP2040(new MockClock());
     expect(pll(rp2040).running).toEqual(false);

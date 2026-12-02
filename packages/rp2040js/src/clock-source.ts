@@ -26,9 +26,25 @@ export class ClockSourceNotifier {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * 리스너를 등록 순서로 부른다. 리스너가 예외를 던져도 나머지를 부르고, 마친 뒤 첫 예외를 다시 던진다.
+   * 소스 상태는 이미 바뀌었으므로, 예외로 멈추면 남은 리스너가 이 변경을 다시 받지 못한다.
+   */
   emit() {
+    let failed = false;
+    let error: unknown;
     for (const listener of this.listeners) {
-      listener();
+      try {
+        listener();
+      } catch (e) {
+        if (!failed) {
+          failed = true;
+          error = e;
+        }
+      }
+    }
+    if (failed) {
+      throw error;
     }
   }
 }

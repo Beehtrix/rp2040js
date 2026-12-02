@@ -22,6 +22,7 @@
 | `onChange(listener)` | `running`이나 `frequency`가 바뀔 때 부른다. 해제 함수를 돌려준다. 칩 리셋 중에는 부르지 않는다. |
 
 - `ClockSource`는 공개 진입점에서 내보내지 않는다.
+- 리스너는 등록 순서로 불린다. 리스너가 예외를 던져도 나머지 리스너를 부르고, 마친 뒤 첫 예외를 다시 던진다. [클록 트리](01-clock-tree.md)의 구독 규칙과 같다.
 - `running`은 STABLE·FC0 판정과 PLL의 출력 여부에만 쓴다. PLL의 LOCK은 `running`이 아니라 VCO 동작(PD=0, VCOPD=0)을 따른다. 클록 트리의 주파수 계산은 `frequency`만 읽는다.
 
 ## 소스별 규칙
