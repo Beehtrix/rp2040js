@@ -187,10 +187,15 @@ export class GDBServer {
         break;
 
       case 'c':
+        // GDB 원격 프로토콜에서 c의 응답은 정지할 때 보내는 정지 응답이다. 바로 OK를 보내면 안 된다.
+        // 주소를 붙이면(c addr) 정지한 스레드를 그 주소에서 이어 실행한다.
+        if (cmd.length > 1) {
+          this.coreOf(this.stopThread)!.PC = parseInt(cmd.substring(1), 16);
+        }
         if (!this.target.executing) {
           this.target.execute();
         }
-        return gdbMessage('OK');
+        return;
 
       case 'g': {
         // Read registers

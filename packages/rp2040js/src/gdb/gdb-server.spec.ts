@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RP2040 } from '../rp2040.js';
 import { GDBConnection } from './gdb-connection.js';
 import { GDBServer } from './gdb-server.js';
-import { gdbMessage } from './gdb-utils.js';
+import { gdbChecksum, gdbMessage } from './gdb-utils.js';
 
 const VTOR = 0xe000ed08;
 const WATCHDOG_SCRATCH0 = 0x4005800c;
@@ -294,5 +294,46 @@ describe('GDBServer 스레드(코어)', () => {
     server.processGDBMessage('M20001000,2:00bf');
     server.processGDBMessage('vCont;s:2');
     expect(core1.PC).toBe(0x20001002);
+  });
+});
+
+describe('GDBServer 계속 실행(c)', () => {
+  function createRunServer() {
+    const rp2040 = new RP2040();
+    const target = {
+      executing: false,
+      rp2040,
+      execute() {
+        target.executing = true;
+      },
+      stop() {
+        target.executing = false;
+      },
+    };
+    const server = new GDBServer(target);
+    const replies: string[] = [];
+    const connection = new GDBConnection(server, (reply) => replies.push(reply));
+    replies.length = 0;
+    return { rp2040, target, connection, replies };
+  }
+
+  it('c는 바로 답하지 않고 실행을 시작한 뒤 정지할 때 정지 응답 하나만 보낸다', () => {
+    const { rp2040, target, connection, replies } = createRunServer();
+    const [core0] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, BKPT);
+    core0.PC = 0x20000000;
+    connection.feedData(`$c#${gdbChecksum('c')}`);
+    expect(replies).toEqual(['+']);
+    expect(target.executing).toBe(true);
+    core0.executeInstruction();
+    expect(replies).toEqual(['+', gdbMessage('T05thread:1;')]);
+  });
+
+  it('주소를 붙인 c는 정지한 스레드의 PC를 그 주소로 바꾸고 실행한다', () => {
+    const { rp2040, target, connection, replies } = createRunServer();
+    connection.feedData(`$c20000010#${gdbChecksum('c20000010')}`);
+    expect(replies).toEqual(['+']);
+    expect(rp2040.cores[0].PC).toBe(0x20000010);
+    expect(target.executing).toBe(true);
   });
 });
