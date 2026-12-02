@@ -239,18 +239,18 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     },
   );
 
-  it('TX_ABRT가 이미 서 있어도 abort가 TX FIFO를 비우면 TX_EMPTY와 IRQ 라인이 선다', () => {
+  // TX_ABRT가 서 있으면 TX FIFO가 새 명령을 받지 않는다(표 484). 그래서 TX_ABRT가 없는 상태에서 abort를 낸다.
+  it('abort가 TX FIFO를 비우면 STOP을 끝내기 전에도 TX_EMPTY와 IRQ 라인이 선다', () => {
     const rp2040 = new RP2040(new MockClock());
     const i2c = rp2040.i2c[0];
     rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY);
     rp2040.writeUint32(IC_ENABLE, 1);
-    rp2040.writeUint32(IC_DATA_CMD, 0); // 기본 onConnect의 NACK로 TX_ABRT
     i2c.onStart = () => {}; // START를 끝내지 않아 TX FIFO가 남는다
     i2c.onStop = () => {}; // abort 뒤 STOP을 끝내지 않는다
     rp2040.writeUint32(IC_DATA_CMD, 0);
     rp2040.writeUint32(IC_DATA_CMD, 0);
     expect(irqLineHigh(rp2040)).toBe(false);
-    i2c.completeStart(); // 기본 onConnect가 다시 NACK한다
+    i2c.completeStart(); // 기본 onConnect가 NACK한다
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
     expect(irqLineHigh(rp2040)).toBe(true);
   });
@@ -647,11 +647,13 @@ describe('RPI2C: IC_ENABLE.ABORT', () => {
     expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2); // 0x22, 0x33을 비웠다
   });
 
-  it('ENABLE=1이고 진행 중인 전송이 없으면 ABORT는 STOP 없이 바로 0이 된다', () => {
+  // §4.3.10.4.1 4단계의 M_TX_ABRT 대기가 끝나도록 Idle ABORT도 TX_ABRT를 세운다(가정)
+  it('ENABLE=1이고 진행 중인 전송이 없으면 ABORT는 STOP 없이 TX_ABRT(ABRT_USER_ABRT)를 세우고 바로 0이 된다', () => {
     const { rp2040, events } = createMaster();
     rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
     expect(rp2040.readUint32(IC_ENABLE)).toBe(1);
-    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & (R_TX_ABRT | R_STOP_DET)).toBe(0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & (R_TX_ABRT | R_STOP_DET)).toBe(R_TX_ABRT);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
     expect(events).toEqual([]);
   });
 
@@ -793,13 +795,16 @@ describe('RPI2C: IC_ENABLE.ABORT', () => {
     const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
     expect(source & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
     expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(1); // 두 번째 읽기 명령
+    // 표 484: ABORT로 인한 TX abort도 RX FIFO를 비운다. 읽던 바이트 0x42도 지워진다.
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(0);
     rp2040.readUint32(IC_CLR_INTR);
     events.length = 0;
     rp2040.writeUint32(IC_DATA_CMD, 0x66);
     expect(events).toEqual(['start', 'write 102']);
   });
 
-  it('TX_ABRT가 서 있는 동안 ABORT가 TX FIFO를 비우면 TX_FLUSH_CNT를 새 수로 바꾸고 TX_EMPTY IRQ 라인을 올린다', () => {
+  // 표 484: TX_ABRT를 지우기 전에는 TX FIFO가 flushed 상태라 새 명령을 받지 않는다
+  it('TX_ABRT가 서 있는 동안에는 새 명령을 받지 않아 다음 ABORT가 TX_FLUSH_CNT를 앞의 수로 남긴다', () => {
     const { rp2040, i2c, events } = createMaster();
     // 첫 전송: START를 멈춰 TX FIFO 16개를 채운 뒤 주소 NACK로 16개를 비운다(TX_FLUSH_CNT bit 27)
     i2c.onStart = () => {};
@@ -809,26 +814,18 @@ describe('RPI2C: IC_ENABLE.ABORT', () => {
     }
     i2c.completeStart();
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
-    // TX_ABRT를 지우지 않고 두 번째 전송을 시작해 쓰기 중 ABORT를 쓴다
-    i2c.onStart = () => i2c.completeStart();
-    i2c.onConnect = () => i2c.completeConnect(true);
-    i2c.onWriteByte = (value) => events.push(`write ${value}`);
-    rp2040.writeUint32(IC_INTR_MASK, R_TX_EMPTY); // TX_EMPTY만 IRQ 라인에 보이게 한다
+    events.length = 0;
+    // TX_ABRT를 지우지 않고 명령을 쓰면 버려진다
     rp2040.writeUint32(IC_DATA_CMD, 0x11);
-    rp2040.writeUint32(IC_DATA_CMD, 0x22);
-    rp2040.writeUint32(IC_DATA_CMD, 0x33);
-    expect(rp2040.readUint32(IC_TXFLR)).toBe(2);
-    expect(irqLineHigh(rp2040)).toBe(false);
-    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
-    i2c.completeWrite(true);
     expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
-    expect(irqLineHigh(rp2040)).toBe(true);
+    expect(events).toEqual([]);
+    // 유휴 상태 ABORT는 비울 항목이 없어 앞의 16을 남긴다
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
     const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
     expect(source & (ABRT_USER_ABRT | ABRT_7B_ADDR_NOACK)).toBe(
       ABRT_USER_ABRT | ABRT_7B_ADDR_NOACK,
     );
-    // 앞의 16(bit 27)을 지우고 2를 쓴다
-    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(16);
   });
 });
 
@@ -928,5 +925,154 @@ describe('RPI2C: IC_SDA_HOLD 원자적 별칭 쓰기', () => {
     const current = rp2040.readUint32(IC_SDA_HOLD);
     rp2040.writeUint32(IC_SDA_HOLD | 0x1000, (current ^ 38) & 0xffff);
     expect(rp2040.readUint32(IC_SDA_HOLD)).toBe(0x00030026);
+  });
+});
+
+const IC_CLR_TX_ABRT = I2C0_BASE + 0x54;
+const IC_RXFLR = I2C0_BASE + 0x78;
+
+// 표 484 TX_ABRT Note: TX abort는 TX·RX FIFO를 비우고 IC_CLR_TX_ABRT를 읽을 때까지 그 상태를 유지한다.
+// 표 503: IC_TX_ABRT_SOURCE는 IC_CLR_TX_ABRT·IC_CLR_INTR를 읽을 때 지워지고, TX_FLUSH_CNT는 비활성화 때 0이 된다.
+describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
+  // 읽기에 0x42를 돌려주고, 주소 응답은 nack 값을 따르는 I2C0을 만든다
+  function createDevice() {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    const device = { ack: true, writes: [] as number[] };
+    i2c.onConnect = () => i2c.completeConnect(device.ack);
+    i2c.onWriteByte = (value) => {
+      device.writes.push(value);
+      i2c.completeWrite(true);
+    };
+    i2c.onReadByte = () => i2c.completeRead(0x42);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    return { rp2040, i2c, device };
+  }
+
+  it('TX abort는 RX FIFO도 비운다', () => {
+    const { rp2040, device } = createDevice();
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(1);
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11); // 주소 NACK로 abort
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(0);
+  });
+
+  it('TX_ABRT를 지우기 전에는 IC_DATA_CMD 쓰기가 TX FIFO에 들어가지 않고 IC_CLR_TX_ABRT 뒤에는 들어간다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    device.ack = true;
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_STOP);
+    expect(device.writes).toEqual([]);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    rp2040.writeUint32(IC_DATA_CMD, 0x33 | CMD_STOP);
+    expect(device.writes).toEqual([0x33]);
+  });
+
+  it('IC_CLR_INTR 읽기도 TX FIFO의 flushed 상태를 푼다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    device.ack = true;
+    rp2040.readUint32(IC_CLR_INTR);
+    rp2040.writeUint32(IC_DATA_CMD, 0x33 | CMD_STOP);
+    expect(device.writes).toEqual([0x33]);
+  });
+
+  it('IC_ENABLE을 껐다 켜도 TX_ABRT를 지우기 전에는 IC_DATA_CMD 쓰기를 받지 않는다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    device.ack = true;
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_STOP);
+    expect(device.writes).toEqual([]);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+  });
+
+  it('IC_ENABLE을 끄는 쓰기에 ABORT를 함께 쓰면 Idle ABORT를 무시한다', () => {
+    const { rp2040 } = createDevice();
+    rp2040.writeUint32(IC_ENABLE, IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+  });
+
+  it('IC_TX_ABRT_SOURCE를 직접 읽어도 값이 바뀌지 않고 IC_CLR_TX_ABRT 읽기가 지운다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE)).toBe(source);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE)).toBe(0);
+  });
+
+  it('IC_ENABLE=0이면 TX_FLUSH_CNT가 0이 되고 원인 비트는 남는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.i2c[0].onStart = () => {}; // START를 멈춰 TX FIFO를 채운다
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22);
+    rp2040.i2c[0].completeStart(); // 기본 onConnect는 NACK한다
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) >>> TX_FLUSH_CNT_SHIFT).toBe(2);
+    rp2040.writeUint32(IC_ENABLE, 0);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(0);
+    expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
+  });
+
+  it('TX_CMD_BLOCK으로 멈춘 TX FIFO가 있을 때 ABORT를 쓰면 FIFO를 비우고 비운 수를 TX_FLUSH_CNT에 쓴다', () => {
+    const { rp2040, device } = createDevice();
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_TX_CMD_BLOCK);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_TX_CMD_BLOCK | IC_ENABLE_ABORT);
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    expect(rp2040.readUint32(IC_ENABLE)).toBe(1 | IC_ENABLE_TX_CMD_BLOCK);
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_USER_ABRT).toBe(ABRT_USER_ABRT);
+    expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(2);
+    expect(device.writes).toEqual([]);
+  });
+
+  // pico-sdk i2c_write_blocking_internal(): 주소 NACK 뒤 tx_abrt_source를 읽고 clr_tx_abrt를 읽은 다음 STOP_DET를 기다린다.
+  // 다음 호출은 enable=0 → tar → enable=1 뒤 data_cmd를 쓴다.
+  it('pico-sdk 쓰기 abort 처리 순서 뒤 다음 전송이 정상으로 나간다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_EMPTY).toBe(R_TX_EMPTY);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE) & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_STOP_DET).toBe(R_STOP_DET);
+    device.ack = true;
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_TAR, 0x42);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x33 | CMD_STOP);
+    expect(device.writes).toEqual([0x33]);
+  });
+
+  // pico-sdk i2c_read_blocking_internal(): 폴링마다 tx_abrt_source를 읽고, raw TX_ABRT가 서면 clr_tx_abrt를 읽고 빠져나온다.
+  // STOP_DET는 기다리지 않는다. 다음 호출은 enable=0 → tar → enable=1 뒤 읽기 명령을 쓴다.
+  it('pico-sdk 읽기 abort 처리 순서 뒤 다음 읽기가 정상으로 값을 받는다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    device.ack = true;
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_TAR, 0x42);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(rp2040.readUint32(IC_RXFLR)).toBe(1);
+    expect(rp2040.readUint32(IC_DATA_CMD) & 0xff).toBe(0x42);
   });
 });

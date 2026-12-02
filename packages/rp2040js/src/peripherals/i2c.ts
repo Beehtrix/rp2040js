@@ -338,14 +338,18 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     const flushed = this.txFIFO.itemCount;
     // TX_FLUSH_CNT는 bit 31:23이다. 원인 비트(bit 16:0)는 남긴다.
     // TX_ABRT가 서 있는 동안 다시 abort가 나도 비운 항목이 없으면 앞의 수를 덮지 않는다.
+    // TX_ABRT 중에는 IC_DATA_CMD 쓰기를 막아 TX FIFO가 비어 있으므로 flushed는 0이다. 방어용으로 남긴다.
     if (flushed || !(this.intRaw & R_TX_ABRT)) {
       this.abortSource &= ~(TX_FLUSH_CNT_MASK << TX_FLUSH_CNT_SHIFT);
       this.abortSource |= flushed << TX_FLUSH_CNT_SHIFT;
     }
     this.abortSource |= reason;
+    // 표 484 TX_ABRT Note: TX·RX FIFO를 비운다. IC_CLR_TX_ABRT를 읽기 전까지 TX FIFO는
+    // IC_DATA_CMD 쓰기를 막아 비운 상태를 유지한다. RX FIFO는 새 읽기 명령이 없어 비어 있다.
     this.txFIFO.reset();
+    this.rxFIFO.reset();
     this.setInterrupts(R_TX_ABRT);
-    // TX FIFO를 비웠다. setInterrupts는 TX_ABRT가 이미 서 있으면 다시 계산하지 않는다.
+    // FIFO를 비웠다. setInterrupts는 TX_ABRT가 이미 서 있으면 다시 계산하지 않는다.
     this.checkInterrupts();
   }
 
@@ -583,11 +587,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.sdaSetup;
       case IC_SLV_DATA_NACK_ONLY:
         return this.slaveDataNackOnly;
-      case IC_TX_ABRT_SOURCE: {
-        const value = this.abortSource;
-        this.abortSource &= ABRT_SBYTE_NORSTRT; // Clear IC_TX_ABRT_SOURCE, expect for bit 9
-        return value;
-      }
+      case IC_TX_ABRT_SOURCE:
+        // 표 503: IC_CLR_TX_ABRT·IC_CLR_INTR 읽기만 지운다. 직접 읽기는 값을 바꾸지 않는다.
+        return this.abortSource;
       case IC_ENABLE_STATUS:
         // I2C status - read only. bit 0 reflects IC_ENABLE, bit 1,2 relate to i2c slave mode.
         return this.enable & 0x1;
@@ -635,6 +637,11 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_DATA_CMD:
+        if (this.intRaw & R_TX_ABRT) {
+          // 표 484: TX_ABRT를 지우기 전에는 TX FIFO가 flushed 상태라 쓰기를 받지 않는다.
+          // IC_CLR_INTR도 TX_ABRT를 지우므로 같이 푼다(표 487, 가정).
+          return;
+        }
         if (this.txFIFO.full) {
           this.setInterrupts(R_TX_OVER);
         } else {
@@ -698,23 +705,28 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       case IC_ENABLE: {
         // ABORT bit can only be set by software, not cleared.
         // 표 498: ENABLE이 이미 1일 때만 ABORT를 받는다.
-        // 진행 중인 전송이 없으면(Idle) ABORT를 0으로 둔다(가정).
+        // 진행 중인 전송이 없으면(Idle) STOP 없이 바로 abort를 끝낸다(가정).
         const aborting = this.enable & ABORT;
-        const startAbort =
-          !aborting &&
-          !!(value & ABORT) &&
-          !!(this.enable & ENABLE) &&
-          this.state !== I2CState.Idle;
+        const abortRequested = !aborting && !!(value & ABORT) && !!(this.enable & ENABLE);
+        const startAbort = abortRequested && this.state !== I2CState.Idle;
+        // 같은 쓰기로 ENABLE을 끄면 Idle ABORT는 무시한다(가정)
+        const idleAbort = abortRequested && this.state === I2CState.Idle && !!(value & ENABLE);
         value = (value & ~ABORT) | aborting | (startAbort ? ABORT : 0);
         if (!(value & ENABLE)) {
           this.txFIFO.reset();
           this.rxFIFO.reset();
           // 표 484: 꺼지면 FIFO가 비워지고 상태 비트가 지워진다
           this.intRaw &= ~DISABLE_CLEARED_INTERRUPTS;
+          // 표 503: TX_FLUSH_CNT는 비활성화 때 0이 된다
+          this.abortSource &= ~(TX_FLUSH_CNT_MASK << TX_FLUSH_CNT_SHIFT);
         }
         this.enable = value;
+        if (idleAbort) {
+          // §4.3.10.4.1 4단계의 M_TX_ABRT 대기가 끝나도록 TX_ABRT를 세운다
+          this.abort(ABRT_USER_ABRT);
+        }
         if (startAbort) {
-          // 현재 전송을 마치면 STOP을 낸다. 진행 중인 전송이 없으면 바로 STOP을 낸다.
+          // 현재 전송을 마치면 STOP을 낸다. 전송 중인 바이트가 없으면(버스만 잡은 상태) 바로 STOP을 낸다.
           this.stop = true;
           if (!this.busy) {
             this.busy = true;
