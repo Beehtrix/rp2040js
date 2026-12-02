@@ -1,6 +1,7 @@
 // SysTick 타이머 한 개의 카운터, 만료 판정, SYST_* 레지스터 규칙을 가진다.
 // 코어마다 `RPPPB`가 하나씩 소유하고 레지스터 접근을 넘긴다. 규칙은 docs/design/13-systick.md에 있다.
 import type { IAlarm, IClock } from './clock/clock.js';
+import type { TickSource } from './tick-generator.js';
 
 const CSR_ENABLE = 1 << 0;
 const CSR_TICKINT = 1 << 1;
@@ -25,8 +26,8 @@ export interface SysTickOptions {
   /** 알람과 현재 시각을 주는 가상 시계 */
   clock: IClock;
 
-  /** CLKSOURCE=0일 때 세는 기준 tick의 주파수(Hz) */
-  referenceFrequency: number;
+  /** CLKSOURCE=0일 때 세는 기준 tick(§4.6.1.1의 1 µs tick)의 공급원. 박자 생성기다. */
+  reference: TickSource;
 
   /** CLKSOURCE=1일 때 세는 프로세서 클록의 주파수(Hz). 0이면 카운터가 멈춘다. */
   processorFrequency: number;
@@ -37,7 +38,7 @@ export interface SysTickOptions {
 
 export class SysTick {
   private readonly clock: IClock;
-  private readonly referenceFrequency: number;
+  private readonly reference: TickSource;
   private readonly onException: () => void;
   private readonly alarm: IAlarm;
 
@@ -48,20 +49,28 @@ export class SysTick {
   private countFlag = false;
   private reload = RESET_COUNTER;
 
-  // baseNanos 시각의 CVR 값. 그 뒤 경과 tick은 읽을 때 계산한다.
+  // baseNanos 시각(CLKSOURCE=0이면 기준 tick 수 baseTicks)의 CVR 값. 그 뒤 경과 tick은 읽을 때 계산한다.
   private current = RESET_COUNTER;
   private baseNanos = 0;
+  private baseTicks = 0;
 
   // 알람이 울릴 때까지 셀 tick 수. 상태를 바꾸는 쪽이 알람을 다시 잡으므로 항상 지금 상태 기준이다.
   private scheduledTicks = 0;
 
   constructor(options: SysTickOptions) {
     this.clock = options.clock;
-    this.referenceFrequency = options.referenceFrequency;
+    this.reference = options.reference;
     this.processorHz = options.processorFrequency;
     this.onException = options.onException;
     this.alarm = this.clock.createAlarm(this.handleAlarm);
-    this.baseNanos = this.clock.nanos;
+    this.rebase();
+    // 기준 tick의 속도가 바뀌거나 멈추면 만료 시각이 달라진다. 센 tick 수는 정수라 그대로 이어진다.
+    this.reference.onChange(() => {
+      if (!this.clkSource) {
+        this.sync();
+        this.schedule();
+      }
+    });
   }
 
   /** SYST_CSR, SYST_RVR, SYST_CVR를 리셋값으로 돌리고 알람을 지운다. COUNTFLAG도 0이 된다(표 89). */
@@ -73,7 +82,7 @@ export class SysTick {
     this.countFlag = false;
     this.reload = RESET_COUNTER;
     this.current = RESET_COUNTER;
-    this.baseNanos = this.clock.nanos;
+    this.rebase();
   }
 
   /** 프로세서 클록 주파수(Hz). CLKSOURCE=1인 동안 바뀐 시점의 CVR에서 새 주파수로 이어서 센다. */
@@ -84,7 +93,7 @@ export class SysTick {
     this.sync();
     this.processorHz = hz;
     if (this.clkSource) {
-      this.baseNanos = this.clock.nanos;
+      this.rebase();
       this.schedule();
     }
   }
@@ -110,7 +119,7 @@ export class SysTick {
     if (enabled !== this.enabled || clkSource !== this.clkSource) {
       this.enabled = enabled;
       this.clkSource = clkSource;
-      this.baseNanos = this.clock.nanos;
+      this.rebase();
     }
     this.schedule();
   }
@@ -136,7 +145,7 @@ export class SysTick {
     this.sync();
     this.current = 0;
     this.countFlag = false;
-    this.baseNanos = this.clock.nanos;
+    this.rebase();
     this.schedule();
   }
 
@@ -144,22 +153,27 @@ export class SysTick {
     return SYSTICK_CALIB;
   }
 
-  private get frequency() {
-    return this.clkSource ? this.processorHz : this.referenceFrequency;
+  /** 지금 시각을 세기 시작하는 기준으로 삼는다. 1 tick 미만의 경과는 버린다. */
+  private rebase() {
+    this.baseNanos = this.clock.nanos;
+    this.baseTicks = this.reference.ticks;
   }
 
-  /** 카운터가 도는 중이면 true. ENABLE이 꺼졌거나 클록이 0 Hz이면 false다. */
+  /** 카운터가 도는 중이면 true. ENABLE이 꺼졌거나 프로세서 클록이 0 Hz이면 false다. 기준 tick이 멈춘 경우는 tick이 늘지 않는 것으로 처리한다. */
   private get running() {
-    return this.enabled && this.frequency > 0;
+    return this.enabled && (!this.clkSource || this.processorHz > 0);
   }
 
-  /** baseNanos 뒤 지금까지 센 tick 수. */
+  /** baseNanos(CLKSOURCE=0이면 baseTicks) 뒤 지금까지 센 tick 수. */
   private elapsedTicks() {
     if (!this.running) {
       return 0;
     }
+    if (!this.clkSource) {
+      return Math.max(0, this.reference.ticks - this.baseTicks);
+    }
     const exact =
-      (Math.max(0, this.clock.nanos - this.baseNanos) * this.frequency) / NANOS_PER_SECOND;
+      (Math.max(0, this.clock.nanos - this.baseNanos) * this.processorHz) / NANOS_PER_SECOND;
     const rounded = Math.round(exact);
     return Math.abs(exact - rounded) < TICK_EPSILON ? rounded : Math.floor(exact);
   }
@@ -178,7 +192,11 @@ export class SysTick {
 
   /** 기준 시각을 ticks만큼 옮기고 카운터에 반영한다. 만료가 있으면 COUNTFLAG를 세우고 TICKINT면 알린다. */
   private advance(ticks: number) {
-    this.baseNanos += (ticks * NANOS_PER_SECOND) / this.frequency;
+    if (this.clkSource) {
+      this.baseNanos += (ticks * NANOS_PER_SECOND) / this.processorHz;
+    } else {
+      this.baseTicks += ticks;
+    }
     if (this.countDown(ticks) > 0) {
       this.countFlag = true;
       if (this.tickInt) {
@@ -232,8 +250,16 @@ export class SysTick {
       return;
     }
     this.scheduledTicks = ticks;
-    const dueNanos = this.baseNanos + (ticks * NANOS_PER_SECOND) / this.frequency;
-    this.alarm.schedule(Math.max(0, dueNanos - this.clock.nanos));
+    if (this.clkSource) {
+      const dueNanos = this.baseNanos + (ticks * NANOS_PER_SECOND) / this.processorHz;
+      this.alarm.schedule(Math.max(0, dueNanos - this.clock.nanos));
+      return;
+    }
+    // 기준 tick이 멈춰 있으면 Infinity라 알람을 잡지 않는다. 다시 돌면 onChange가 잡는다.
+    const nanos = this.reference.nanosUntilTick(this.baseTicks + ticks);
+    if (Number.isFinite(nanos)) {
+      this.alarm.schedule(nanos);
+    }
   }
 
   // 시각에서 tick을 다시 계산하지 않고 잡아 둔 tick 수만큼 센다. 부동소수점 오차로 한 tick 모자라지 않는다.

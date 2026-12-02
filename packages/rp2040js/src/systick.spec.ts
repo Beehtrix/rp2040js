@@ -1,9 +1,11 @@
 // SysTick 모듈의 카운터, 만료, 레지스터 규칙을 가상 시계로 확인한다.
-// 기준 tick은 1 MHz라 MockClock.advance(1)이 1 tick이고, 프로세서 클록은 별도 주파수로 둔다.
-// 규칙은 docs/design/13-systick.md에 있다.
+// 기준 tick 공급원은 박자 생성기 없이 가짜로 둔다. 기본은 1 MHz라 MockClock.advance(1)이 1 tick이고,
+// 프로세서 클록은 별도 주파수로 둔다. 규칙은 docs/design/13-systick.md에 있다.
 import { describe, expect, it } from 'vitest';
+import type { IClock } from './clock/clock.js';
 import { MockClock } from './clock/mock-clock.js';
 import { SysTick, SYSTICK_CALIB } from './systick.js';
+import type { TickSource } from './tick-generator.js';
 
 const ENABLE = 1 << 0;
 const TICKINT = 1 << 1;
@@ -13,17 +15,64 @@ const COUNTFLAG = 1 << 16;
 const REFERENCE_HZ = 1_000_000;
 const PROCESSOR_HZ = 125_000_000;
 
+/**
+ * 시계에 맞춰 정수 tick을 세는 가짜 기준 tick 공급원. 주파수 0은 정지다.
+ * `setFrequency`는 그때까지 센 tick을 남기고 새 주파수로 이어 센 뒤 리스너에 알린다.
+ */
+class FakeTickSource implements TickSource {
+  private readonly listeners = new Set<() => void>();
+  private baseTicks = 0;
+  private baseNanos: number;
+
+  constructor(
+    private readonly clock: IClock,
+    private hz: number,
+  ) {
+    this.baseNanos = clock.nanos;
+  }
+
+  get ticks() {
+    // 1e-9 tick의 오차는 부동소수점 때문이라 같은 tick으로 본다
+    return (
+      this.baseTicks + Math.floor(((this.clock.nanos - this.baseNanos) * this.hz) / 1e9 + 1e-9)
+    );
+  }
+
+  nanosUntilTick(n: number) {
+    if (this.hz === 0) {
+      return Infinity;
+    }
+    const dueNanos = this.baseNanos + ((n - this.baseTicks) * 1e9) / this.hz;
+    return Math.max(0, dueNanos - this.clock.nanos);
+  }
+
+  onChange(listener: () => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  setFrequency(hz: number) {
+    this.baseTicks = this.ticks;
+    this.baseNanos = this.clock.nanos;
+    this.hz = hz;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
 /** 기준 tick 1 MHz, 프로세서 클록 125 MHz인 SysTick을 만든다. 예외 콜백 호출 횟수를 센다. */
-function createSysTick() {
+function createSysTick(referenceHz = REFERENCE_HZ, processorHz = PROCESSOR_HZ) {
   const clock = new MockClock();
+  const reference = new FakeTickSource(clock, referenceHz);
   const state = { exceptions: 0 };
   const systick = new SysTick({
     clock,
-    referenceFrequency: REFERENCE_HZ,
-    processorFrequency: PROCESSOR_HZ,
+    reference,
+    processorFrequency: processorHz,
     onException: () => state.exceptions++,
   });
-  return { clock, systick, state };
+  return { clock, reference, systick, state };
 }
 
 /** RVR와 CVR를 정하고 기준 tick으로 켠다. CVR 쓰기는 값을 무시하므로 CVR은 0이다. */
@@ -319,17 +368,76 @@ describe('SysTick 클록 선택', () => {
     expect(systick.readCvr()).toBe(0xffffff - 10);
   });
 
-  it('CLKSOURCE=0이면 referenceFrequency 인자의 주파수로 센다', () => {
-    const clock = new MockClock();
-    const systick = new SysTick({
-      clock,
-      referenceFrequency: 2_000_000,
-      processorFrequency: PROCESSOR_HZ,
-      onException: () => {},
-    });
+  it('CLKSOURCE=0이면 기준 tick 공급원의 정수 tick으로 센다', () => {
+    const { clock, systick } = createSysTick(2_000_000);
     systick.writeCsr(ENABLE);
     clock.advance(10);
     expect(systick.readCvr()).toBe(0xffffff - 20);
+  });
+
+  it('기준 tick이 정수 나노초가 아니어도 공급원이 센 tick만큼만 센다', () => {
+    // 3 MHz는 tick 하나가 333.33 ns다
+    const { clock, systick } = createSysTick(3_000_000);
+    systick.writeCsr(ENABLE);
+    clock.tick(999);
+    expect(systick.readCvr()).toBe(0xffffff - 2);
+    clock.tick(1);
+    expect(systick.readCvr()).toBe(0xffffff - 3);
+  });
+
+  it('기준 tick의 속도가 바뀌면 센 tick은 두고 새 속도로 이어서 센다', () => {
+    const { clock, reference, systick } = createSysTick();
+    systick.writeCsr(ENABLE);
+    clock.advance(10);
+    reference.setFrequency(500_000);
+    clock.advance(10);
+    expect(systick.readCvr()).toBe(0xffffff - 10 - 5);
+  });
+
+  it('기준 tick의 속도가 바뀌면 만료 알람을 새 속도로 다시 잡는다', () => {
+    const { clock, reference, systick, state } = createSysTick();
+    start(systick, 9);
+    clock.advance(4);
+    reference.setFrequency(500_000);
+    // 남은 CVR 6 tick은 12 µs다
+    clock.advance(11);
+    expect(state.exceptions).toBe(0);
+    clock.advance(1);
+    expect(state.exceptions).toBe(1);
+  });
+
+  it('기준 tick이 멈추면 CVR이 서고 알람이 없다. 다시 돌면 이어서 센다', () => {
+    const { clock, reference, systick, state } = createSysTick();
+    start(systick, 9);
+    clock.advance(4);
+    reference.setFrequency(0);
+    expect(clock.hasAlarm).toBe(false);
+    clock.advance(1000);
+    expect(systick.readCvr()).toBe(6);
+    expect(state.exceptions).toBe(0);
+
+    reference.setFrequency(REFERENCE_HZ);
+    clock.advance(5);
+    expect(state.exceptions).toBe(0);
+    clock.advance(1);
+    expect(state.exceptions).toBe(1);
+  });
+
+  it('CLKSOURCE=1이면 기준 tick이 멈춰도 프로세서 클록으로 센다', () => {
+    const { clock, reference, systick } = createSysTick();
+    systick.writeCsr(ENABLE | CLKSOURCE);
+    reference.setFrequency(0);
+    clock.advance(10);
+    expect(systick.readCvr()).toBe(0xffffff - 10 * 125);
+  });
+
+  it('CLKSOURCE=1이면 기준 tick의 속도가 바뀌어도 알람을 다시 잡지 않는다', () => {
+    const { clock, reference, systick, state } = createSysTick();
+    start(systick, 124, ENABLE | TICKINT | CLKSOURCE);
+    reference.setFrequency(500_000);
+    // RVR + 1 = 125 tick은 프로세서 클록 125 MHz로 1 µs다
+    clock.advance(1);
+    expect(state.exceptions).toBe(1);
   });
 
   it('CLKSOURCE=0일 때 바뀐 프로세서 클록은 CLKSOURCE=1로 바꾼 뒤부터 쓴다', () => {
@@ -374,14 +482,7 @@ describe('SysTick 클록 선택', () => {
   });
 
   it('프로세서 클록 주기가 정수 나노초가 아니어도 RVR + 1 tick마다 정확히 만료한다', () => {
-    const clock = new MockClock();
-    const state = { exceptions: 0 };
-    const systick = new SysTick({
-      clock,
-      referenceFrequency: REFERENCE_HZ,
-      processorFrequency: 48_000_000,
-      onException: () => state.exceptions++,
-    });
+    const { clock, systick, state } = createSysTick(REFERENCE_HZ, 48_000_000);
     // 3 tick은 62.5 ns다. 이진수로 정확히 표현되는 값이라 시계 오차 없이 주기마다 만료를 센다
     start(systick, 2, ENABLE | TICKINT | CLKSOURCE);
     for (let i = 1; i <= 1000; i++) {

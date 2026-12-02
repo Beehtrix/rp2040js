@@ -8,6 +8,7 @@ const CTRL = WATCHDOG_BASE + 0x00;
 const LOAD = WATCHDOG_BASE + 0x04;
 const REASON = WATCHDOG_BASE + 0x08;
 const SCRATCH0 = WATCHDOG_BASE + 0x0c;
+const TICK = WATCHDOG_BASE + 0x2c;
 
 const CTRL_TRIGGER = 1 << 31;
 const CTRL_ENABLE = 1 << 30;
@@ -138,5 +139,73 @@ describe('watchdog 디버거 정지', () => {
     rp2040.writeUint32(CTRL, CTRL_ENABLE | PAUSE_DBG0);
     clock.advance(10);
     expect(triggers).toBe(1);
+  });
+});
+
+// 데이터시트 §4.7.2: watchdog 카운터는 tick 생성기의 tick을 센다. errata RP2040-E1로 tick마다 두 번 줄어든다.
+describe('watchdog과 박자 생성기', () => {
+  const TICK_ENABLE = 1 << 9;
+  const TIME_MASK = 0xffffff;
+
+  it('TICK.CYCLES로 박자가 느려지면 카운터도 느리게 준다', () => {
+    const { clock, rp2040 } = createChip();
+    let triggers = 0;
+    rp2040.watchdog.onWatchdogTrigger = () => triggers++;
+    // 리셋 직후 clk_ref는 ROSC 6.5 MHz라 CYCLES=13은 500 kHz다. 박자마다 2씩 줄어 1 µs에 1이다
+    rp2040.writeUint32(TICK, TICK_ENABLE | 13);
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(19);
+    expect(triggers).toBe(0);
+    clock.advance(1);
+    expect(triggers).toBe(1);
+  });
+
+  it('박자 속도가 바뀌면 그때의 카운터 값에서 새 속도로 이어서 준다', () => {
+    const { clock, rp2040 } = createChip();
+    rp2040.writeUint32(LOAD, 100);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(10);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(80);
+    rp2040.writeUint32(TICK, TICK_ENABLE | 13);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(80);
+    clock.advance(10);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(70);
+  });
+
+  it('TICK.ENABLE=0이면 카운터가 서고 다시 켜면 이어서 준다', () => {
+    const { clock, rp2040 } = createChip();
+    let triggers = 0;
+    rp2040.watchdog.onWatchdogTrigger = () => triggers++;
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(5);
+    rp2040.writeUint32(TICK, 0);
+    clock.advance(1000);
+    expect(triggers).toBe(0);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(10);
+    rp2040.writeUint32(TICK, TICK_ENABLE);
+    clock.advance(4);
+    expect(triggers).toBe(0);
+    clock.advance(1);
+    expect(triggers).toBe(1);
+  });
+
+  it('TICK.ENABLE=0인 동안 CTRL.ENABLE을 켜도 박자가 돌 때까지 줄지 않는다', () => {
+    const { clock, rp2040 } = createChip();
+    rp2040.writeUint32(TICK, 0);
+    rp2040.writeUint32(LOAD, 20);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(1000);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(20);
+    rp2040.writeUint32(TICK, TICK_ENABLE);
+    clock.advance(3);
+    expect(rp2040.readUint32(CTRL) & TIME_MASK).toBe(14);
+  });
+
+  it('TICK 읽기는 CYCLES를 돌려준다', () => {
+    const { rp2040 } = createChip();
+    rp2040.writeUint32(TICK, TICK_ENABLE | 12);
+    expect(rp2040.readUint32(TICK)).toBe((1 << 10) | TICK_ENABLE | 12);
   });
 });

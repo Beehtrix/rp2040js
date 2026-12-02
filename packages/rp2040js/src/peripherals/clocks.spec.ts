@@ -558,6 +558,7 @@ describe('RPClocks: 호환 API', () => {
 describe('RPClocks: 소비자', () => {
   const SYST_CSR = 0xe000e010;
   const SYST_CVR = 0xe000e018;
+  const WATCHDOG_TICK = 0x4005802c;
   const PWM_CH0_CSR = 0x40050000;
   const PWM_CH0_CTR = 0x40050008;
 
@@ -572,13 +573,48 @@ describe('RPClocks: 소비자', () => {
   });
 
   // 데이터시트 §4.6.1.1: SysTick은 microsecond tick(§4.7.2) 또는 시스템 클록을 센다.
-  // ARMv6-M SYST_CSR.CLKSOURCE: 0 = 외부 기준 클록(RP2040은 1 µs tick), 1 = 프로세서 클록.
+  // ARMv6-M SYST_CSR.CLKSOURCE: 0 = 외부 기준 클록(RP2040은 TICK 생성기의 박자, 리셋 직후 1 µs), 1 = 프로세서 클록.
   it('CLKSOURCE=0이면 SysTick이 clk_sys와 관계없이 1 µs에 1씩 줄어든다', () => {
     const clock = new MockClock();
     const rp2040 = new RP2040(clock);
     sys200(rp2040);
     rp2040.writeUint32(SYST_CSR, 0b001); // ENABLE, CLKSOURCE=외부 기준 클록
     const before = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    expect(before - rp2040.readUint32(SYST_CVR)).toEqual(10);
+  });
+
+  // §4.7.2: SysTick의 기준 tick은 watchdog TICK 생성기가 만든다. CYCLES와 clk_ref에 따라 속도가 바뀐다.
+  it('CLKSOURCE=0이면 SysTick이 WATCHDOG TICK.CYCLES로 느려진 박자를 센다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(WATCHDOG_TICK, 0x200 | 13); // clk_ref ROSC 6.5 MHz ÷ 13 = 500 kHz
+    rp2040.writeUint32(SYST_CSR, 0b001);
+    const before = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    expect(before - rp2040.readUint32(SYST_CVR)).toEqual(5);
+  });
+
+  it('CLKSOURCE=0이면 TICK.ENABLE=0일 때 SysTick이 서고 CLKSOURCE=1은 계속 센다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(WATCHDOG_TICK, 0);
+    rp2040.writeUint32(SYST_CSR, 0b001);
+    const before = rp2040.readUint32(SYST_CVR);
+    clock.advance(10);
+    expect(rp2040.readUint32(SYST_CVR)).toEqual(before);
+    rp2040.writeUint32(SYST_CSR, 0b101);
+    clock.advance(10);
+    expect(before - rp2040.readUint32(SYST_CVR)).toBeGreaterThan(0);
+  });
+
+  it('CLKSOURCE=0이면 clk_ref가 ROSC에서 XOSC로 바뀔 때 박자를 따라간다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(WATCHDOG_TICK, 0x200 | 12);
+    rp2040.writeUint32(SYST_CSR, 0b001);
+    const before = rp2040.readUint32(SYST_CVR);
+    rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC); // 12 MHz ÷ 12 = 1 MHz
     clock.advance(10);
     expect(before - rp2040.readUint32(SYST_CVR)).toEqual(10);
   });

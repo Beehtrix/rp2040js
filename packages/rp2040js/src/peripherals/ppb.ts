@@ -14,9 +14,6 @@ const SYST_CSR = 0x010; // SysTick Control and Status Register
 const SYST_RVR = 0x014; // SysTick Reload Value Register
 const SYST_CVR = 0x018; // SysTick Current Value Register
 const SYST_CALIB = 0x01c; // SysTick Calibration Value Register
-// 데이터시트 §4.6.1.1: CLKSOURCE=0이면 SysTick은 watchdog의 microsecond tick(§4.7.2)을 센다.
-// tick은 공칭 1 µs다. watchdog TICK.CYCLES 분주는 아직 흉내 내지 않는다.
-const SYSTICK_REF_FREQUENCY = 1_000_000;
 const NVIC_ISER = 0x100; // Interrupt Set-Enable Register
 const NVIC_ICER = 0x180; // Interrupt Clear-Enable Register
 const NVIC_ISPR = 0x200; // Interrupt Set-Pending Register
@@ -41,7 +38,8 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   // SysTick 규칙은 SysTick 모듈에 있다. PPB는 레지스터 접근을 넘기고 clk_sys 주파수를 알린다.
   private readonly systick = new SysTick({
     clock: this.rp2040.clock,
-    referenceFrequency: SYSTICK_REF_FREQUENCY,
+    // 데이터시트 §4.6.1.1: CLKSOURCE=0이면 SysTick은 watchdog의 박자(§4.7.2)를 센다.
+    reference: this.rp2040.tickGenerator,
     processorFrequency: this.rp2040.clocks.frequency('sys'),
     onException: () => this.core.nvic.pendSysTick(),
   });

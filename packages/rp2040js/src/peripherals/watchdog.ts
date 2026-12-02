@@ -32,7 +32,8 @@ const LOAD_SHIFT = 0;
 const FORCE = 1 << 1;
 const TIMER = 1 << 0;
 
-const TICK_FREQUENCY = 2_000_000; // Actually 1 MHz, but due to errata RP2040-E1, the timer is decremented twice per tick
+// errata RP2040-E1: 박자 하나에 카운터가 두 번 줄어든다. 이 보정은 이 파일에만 둔다.
+const DECREMENTS_PER_TICK = 2;
 
 export class RPWatchdog extends BasePeripheral implements Peripheral {
   readonly timer;
@@ -65,7 +66,8 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
   // User provided
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
-    this.timer = new Timer32(rp2040.clock, TICK_FREQUENCY);
+    const { tickGenerator } = rp2040;
+    this.timer = new Timer32(rp2040.clock, tickGenerator.frequency * DECREMENTS_PER_TICK);
     this.timer.mode = TimerMode.Decrement;
     this.timer.enable = false;
     this.alarm = new Timer32PeriodicAlarm(this.timer, () => {
@@ -74,8 +76,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     });
     this.alarm.target = 0;
     this.alarm.enable = false;
-    // 박자 생성기가 정지(ENABLE=0)하거나 재개하면 카운터를 멈추거나 돌린다
-    rp2040.tickGenerator.onChange(() => this.updateRunning());
+    tickGenerator.onChange(() => this.updateTick());
   }
 
   /** 전원 인가 상태로 돌린다. 카운터와 알람을 멈추고 SCRATCH·REASON도 지운다. */
@@ -89,6 +90,18 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
     this.timer.enable = false;
     this.alarm.enable = false;
     this.timer.set(0);
+  }
+
+  /**
+   * 박자 생성기의 주파수가 바뀌면 카운터 속도를 따라가고 돌릴지 다시 정한다.
+   * 박자가 정지(0 Hz)하면 속도는 마지막 값으로 두고 카운터만 멈춘다.
+   */
+  private updateTick() {
+    const { frequency } = this.rp2040.tickGenerator;
+    if (frequency > 0) {
+      this.timer.frequency = frequency * DECREMENTS_PER_TICK;
+    }
+    this.updateRunning();
   }
 
   /**
@@ -164,6 +177,7 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
         break;
 
       case TICK:
+        // 박자 생성기가 바뀐 박자를 알리면 updateTick()이 카운터를 맞춘다
         this.rp2040.tickGenerator.writeTick(value);
         break;
 
