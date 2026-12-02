@@ -73,13 +73,13 @@
 
 소스가 꺼졌다:
 
-- PWR.PD나 PWR.VCOPD가 켜진 PLL을 소스로 쓰는 클록. PLL 리셋 상태가 이 경우다. [클록 소스](15-clock-sources.md)가 PLL의 꺼짐을 정한다.
+- PWR.PD가 켜졌거나, PWR.VCOPD가 켜지고 BYPASS가 꺼진 PLL을 소스로 쓰는 클록. PLL 리셋 상태가 이 경우다. [클록 소스](15-clock-sources.md)가 PLL의 꺼짐을 정한다.
 - BYPASS가 꺼지고 `FBDIV_INT`가 0인 PLL을 소스로 쓰는 클록.
 - 이 경우 실물은 클록이 멈춘다. 에뮬레이터는 마지막 값을 유지한다.
 
 이유: 소비자가 주파수로 나눈다. 예: `Simulator`의 명령 주기 `1e9 / frequency('sys')`.
 
-XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz가 아니다. `running`은 LOCK·STABLE·FC0 판정에만 쓴다.
+XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz가 아니다. `running`은 STABLE·FC0 판정과 PLL의 출력 여부에만 쓴다.
 
 ## 알림 순서
 

@@ -89,7 +89,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
 - XOSC·ROSC·PLL은 클록 소스로 동작한다. 규칙은 [클록 소스 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/15-clock-sources.md)에 있다.
-  - PLL은 `PWR.PD`나 `PWR.VCOPD`가 1이면 꺼진다. 이때 `CS.LOCK`은 0이고 `pllSys.frequency`·`pllUsb.frequency`는 0이다. 리셋 직후 PLL은 꺼져 있다. `PWR`을 0으로 쓰면 지연 없이 `LOCK`이 1이 된다.
+  - PLL은 `PWR.PD`가 1이거나 `PWR.VCOPD`가 1이고 `CS.BYPASS`가 0이면 꺼진다. 이때 `CS.LOCK`은 0이고 `pllSys.frequency`·`pllUsb.frequency`는 0이다. `BYPASS=1`이면 `VCOPD=1`이어도 기준 클록을 내고 `LOCK`은 0이다(데이터시트가 정하지 않아 둔 가정). 리셋 직후 PLL은 꺼져 있다. `PWR`을 0으로 쓰면 지연 없이 `LOCK`이 1이 된다.
   - XOSC의 `STABLE`과 PLL의 `LOCK`은 지연 없이 바뀐다. 시작 지연은 모델링하지 않는다.
   - 소스가 0 Hz이거나 XOSC·ROSC가 멈춰도 클록은 마지막 주파수를 유지한다. 실물은 클록이 멈춘다.
   - `rp2040.roscFreq`는 ROSC `DIV`가 리셋값(div=16)일 때의 주파수다. `DIV`를 바꾸면 ROSC 출력과 clk_ref가 따라간다.

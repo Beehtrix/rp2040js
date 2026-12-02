@@ -22,7 +22,7 @@
 | `onChange(listener)` | `running`이나 `frequency`가 바뀔 때 부른다. 해제 함수를 돌려준다. 칩 리셋 중에는 부르지 않는다. |
 
 - `ClockSource`는 공개 진입점에서 내보내지 않는다.
-- `running`은 LOCK·STABLE·FC0 판정에만 쓴다. 클록 트리의 주파수 계산은 `frequency`만 읽는다.
+- `running`은 STABLE·FC0 판정과 PLL의 출력 여부에만 쓴다. PLL의 LOCK은 `running`이 아니라 VCO 동작(PD=0, VCOPD=0)을 따른다. 클록 트리의 주파수 계산은 `frequency`만 읽는다.
 
 ## 소스별 규칙
 
@@ -45,8 +45,18 @@
 
 ### PLL
 
-- `running`: PWR.PD(bit 0)와 PWR.VCOPD(bit 5)가 모두 0이다.
-- 꺼져 있으면 CS.LOCK은 0이고 `frequency`는 0이다. 켜져 있으면 즉시 LOCK이 1이고 `frequency`는 분주 레지스터로 계산한다.
+- `running`: PWR.PD(bit 0)가 0이고, PWR.VCOPD(bit 5)가 0이거나 CS.BYPASS(bit 8)가 1이다. 출력이 나오는지를 뜻한다.
+- `running`이 거짓이면 `frequency`는 0이다. 참이면 BYPASS=1일 때 기준 클록(`xoscFreq ÷ REFDIV`)이고 아니면 분주 레지스터로 계산한 값이다.
+- CS.LOCK은 PD=0이고 VCOPD=0일 때 즉시 1이다. 그 밖에는 0이다.
+
+| PD  | VCOPD    | BYPASS   | `running` | `frequency`  | LOCK |
+| --- | -------- | -------- | --------- | ------------ | ---- |
+| 0   | 0        | 0        | 참        | 분주 계산 값 | 1    |
+| 0   | 0        | 1        | 참        | 기준 클록    | 1    |
+| 0   | 1        | 1        | 참        | 기준 클록    | 0    |
+| 0   | 1        | 0        | 거짓      | 0            | 0    |
+| 1   | 0 또는 1 | 0 또는 1 | 거짓      | 0            | 0    |
+
 - 리셋값 PWR은 0x2d(꺼짐)라 리셋 직후 LOCK은 0이다(표 276·277).
 - 기준 주파수는 `RP2040.xoscFreq`다. XOSC가 꺼져 있어도 `xoscFreq`로 계산한다.
 - CS·PWR·FBDIV_INT·PRIM 쓰기는 `onChange`를 부르고, `RPClocks`가 다시 계산한다.
@@ -107,7 +117,7 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 데이터시트 원문과 대조하지 못한 것은 아래 가정이다.
 
 - XOSC·PLL의 STABLE·LOCK은 지연 없이 즉시 바뀐다. §2.16.2·§2.16.3의 STARTUP 지연과 PLL의 LOCK 대기 시간은 모델링하지 않는다.
-- PWR.PD나 PWR.VCOPD가 1이면 PLL이 꺼진 것으로 본다. BYPASS=1이고 VCOPD=1이며 PD=0인 조합은 표 277이 "VCOPD를 올려 전력을 아낀다(bypass=1일 때)"고 쓴다. 이 조합에서 실물 출력이 기준 클록인지 확인하지 못했다. 에뮬레이터는 꺼진 것으로 보고 0 Hz를 낸다. POSTDIVPD와 DSMPD는 주파수와 LOCK에 영향이 없다.
+- BYPASS=1이고 VCOPD=1이며 PD=0인 PLL은 기준 클록을 낸다. 표 277이 VCOPD·POSTDIVPD를 "PLL 출력이 필요 없거나 bypass=1일 때" 올린다고 쓰고, BYPASS가 VCO 대신 기준 클록을 출력으로 낸다는 서술에 근거한다. 이 조합의 CS.LOCK은 표 277이 정하지 않아 0으로 둔 가정이다(VCO가 꺼져 있다). PD=1이면 BYPASS와 관계없이 꺼진 것으로 본다. POSTDIVPD와 DSMPD는 주파수와 LOCK에 영향이 없다.
 - FBDIV 범위, VCO 범위, REFDIV=0일 때의 LOCK 동작을 데이터시트가 정하지 않아 검사하지 않는다.
 - FC0 결과의 FRAC 단위를 데이터시트가 정하지 않아 0으로 둔다.
 - FC0_SRC=0(NULL)을 DIED로 처리한다. 표 245는 NULL의 결과를 정하지 않는다.
