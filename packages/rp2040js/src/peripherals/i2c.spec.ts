@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
+import { DREQChannel } from './dma.js';
 
 const I2C0_BASE = 0x40044000;
 const IC_INTR_STAT = I2C0_BASE + 0x2c;
@@ -1394,5 +1395,91 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, 0x12 | CMD_STOP);
     expect(events[0]).toBe('connect 42 w');
+  });
+});
+
+describe('RPI2C: IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR와 DMA 요청(DREQ)', () => {
+  const IC_DMA_CR = I2C0_BASE + 0x88;
+  const IC_DMA_TDLR = I2C0_BASE + 0x8c;
+  const IC_DMA_RDLR = I2C0_BASE + 0x90;
+  const RDMAE = 1 << 0;
+  const TDMAE = 1 << 1;
+  const TX_CMD_BLOCK = 1 << 2;
+  const CMD_READ_STOP = (1 << 8) | (1 << 9);
+  const txDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_I2C0_TX];
+  const rxDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_I2C0_RX];
+
+  // RX FIFO에 바이트를 채운다. 대상은 항상 ACK하고 읽기 값은 0xff다.
+  function readBytes(rp2040: RP2040, count: number) {
+    const i2c = rp2040.i2c[0];
+    i2c.onConnect = () => i2c.completeConnect(true);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    for (let i = 0; i < count; i++) {
+      rp2040.writeUint32(IC_DATA_CMD, CMD_READ_STOP);
+    }
+  }
+
+  // 데이터시트 §4.3.17 IC_DMA_CR: 리셋값 0, TDMAE(bit 1)·RDMAE(bit 0). IC_DMA_TDLR·IC_DMA_RDLR: 리셋값 0, 4비트
+  it('리셋값은 0이고 쓴 값은 각 필드 폭으로 읽힌다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(IC_DMA_CR)).toBe(0);
+    expect(rp2040.readUint32(IC_DMA_TDLR)).toBe(0);
+    expect(rp2040.readUint32(IC_DMA_RDLR)).toBe(0);
+    rp2040.writeUint32(IC_DMA_CR, 0xff);
+    rp2040.writeUint32(IC_DMA_TDLR, 0xff);
+    rp2040.writeUint32(IC_DMA_RDLR, 0xff);
+    expect(rp2040.readUint32(IC_DMA_CR)).toBe(0b11);
+    expect(rp2040.readUint32(IC_DMA_TDLR)).toBe(0xf);
+    expect(rp2040.readUint32(IC_DMA_RDLR)).toBe(0xf);
+    rp2040.reset();
+    expect(rp2040.readUint32(IC_DMA_CR)).toBe(0);
+    expect(rp2040.readUint32(IC_DMA_TDLR)).toBe(0);
+    expect(rp2040.readUint32(IC_DMA_RDLR)).toBe(0);
+  });
+
+  it('TDMAE가 꺼져 있으면 TX FIFO가 비어 있어도 TX DMA 요청을 내지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(txDreq(rp2040)).toBe(false);
+    rp2040.writeUint32(IC_DMA_CR, TDMAE);
+    expect(txDreq(rp2040)).toBe(true);
+    rp2040.writeUint32(IC_DMA_CR, 0);
+    expect(txDreq(rp2040)).toBe(false);
+  });
+
+  it('TX DMA 요청은 TX FIFO 수준이 DMATDL 이하인 동안 켜져 있다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    // 명령을 FIFO에 쌓아 두려고 TX_CMD_BLOCK을 켠다
+    rp2040.writeUint32(IC_ENABLE, 1 | TX_CMD_BLOCK);
+    rp2040.writeUint32(IC_DMA_CR, TDMAE);
+    rp2040.writeUint32(IC_DMA_TDLR, 1);
+    expect(txDreq(rp2040)).toBe(true); // 수준 0
+    rp2040.writeUint32(IC_DATA_CMD, 0x01);
+    expect(txDreq(rp2040)).toBe(true); // 수준 1: 마지막 유효값
+    rp2040.writeUint32(IC_DATA_CMD, 0x02);
+    expect(txDreq(rp2040)).toBe(false); // 수준 2: 첫 무효값
+    rp2040.writeUint32(IC_DMA_TDLR, 2);
+    expect(txDreq(rp2040)).toBe(true);
+  });
+
+  it('RX DMA 요청은 RX FIFO 수준이 DMARDL+1 이상인 동안 켜져 있다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_DMA_CR, RDMAE);
+    rp2040.writeUint32(IC_DMA_RDLR, 1);
+    readBytes(rp2040, 1);
+    expect(rp2040.readUint32(I2C0_BASE + 0x78)).toBe(1); // IC_RXFLR
+    expect(rxDreq(rp2040)).toBe(false); // 수준 1: 첫 무효값
+    readBytes(rp2040, 1);
+    expect(rp2040.readUint32(I2C0_BASE + 0x78)).toBe(2);
+    expect(rxDreq(rp2040)).toBe(true); // 수준 2: 첫 유효값
+    rp2040.readUint32(IC_DATA_CMD);
+    expect(rxDreq(rp2040)).toBe(false);
+  });
+
+  it('RDMAE가 꺼져 있으면 RX FIFO에 데이터가 있어도 RX DMA 요청을 내지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    readBytes(rp2040, 1);
+    expect(rxDreq(rp2040)).toBe(false);
+    rp2040.writeUint32(IC_DMA_CR, RDMAE);
+    expect(rxDreq(rp2040)).toBe(true);
   });
 });

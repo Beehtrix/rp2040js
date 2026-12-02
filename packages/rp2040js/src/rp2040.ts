@@ -148,7 +148,16 @@ export class RP2040 {
       tx: DREQChannel.DREQ_UART1_TX,
     }),
   ];
-  readonly i2c = [new RPI2C(this, 'I2C0', IRQ.I2C0), new RPI2C(this, 'I2C1', IRQ.I2C1)];
+  readonly i2c = [
+    new RPI2C(this, 'I2C0', IRQ.I2C0, {
+      rx: DREQChannel.DREQ_I2C0_RX,
+      tx: DREQChannel.DREQ_I2C0_TX,
+    }),
+    new RPI2C(this, 'I2C1', IRQ.I2C1, {
+      rx: DREQChannel.DREQ_I2C1_RX,
+      tx: DREQChannel.DREQ_I2C1_TX,
+    }),
+  ];
   readonly pwm = new RPPWM(this, 'PWM_BASE');
   readonly adc = new RPADC(this, 'ADC');
 

@@ -1,5 +1,6 @@
 import { RP2040 } from '../rp2040.js';
 import { FIFO } from '../utils/fifo.js';
+import { DREQChannel } from './dma.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 
 const IC_CON = 0x00; // I2C Control Register
@@ -35,7 +36,7 @@ const IC_TX_ABRT_SOURCE = 0x80; // I2C Transmit Abort Source Register
 const IC_SLV_DATA_NACK_ONLY = 0x84; // Generate Slave Data NACK Register
 const IC_DMA_CR = 0x88; // DMA Control Register
 const IC_DMA_TDLR = 0x8c; // DMA Transmit Data Level Register
-const IC_DMA_RDLR = 0x90; // DMA Transmit Data Level Register
+const IC_DMA_RDLR = 0x90; // DMA Receive Data Level Register
 const IC_SDA_SETUP = 0x94; // I2C SDA Setup Register
 const IC_ACK_GENERAL_CALL = 0x98; // I2C ACK General Call Register
 const IC_ENABLE_STATUS = 0x9c; // I2C Enable Status Register
@@ -57,6 +58,11 @@ const IC_10BITADDR_SLAVE = 1 << 3;
 const SPEED_SHIFT = 1;
 const SPEED_MASK = 0x3;
 const MASTER_MODE = 1 << 0;
+
+// IC_DMA_CR bits:
+const TDMAE = 1 << 1;
+const RDMAE = 1 << 0;
+const DMA_LEVEL_MASK = 0xf; // IC_DMA_TDLR.DMATDL, IC_DMA_RDLR.DMARDL
 
 // IC_TAR bits:
 const SPECIAL = 1 << 11;
@@ -201,6 +207,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   enable = 0;
   rxThreshold = 0;
   txThreshold = 0;
+  dmaControl = 0;
+  dmaTxLevel = 0;
+  dmaRxLevel = 0;
   control = IC_SLAVE_DISABLE | IC_RESTART_EN | (I2CSpeed.FastMode << SPEED_SHIFT) | MASTER_MODE;
   ssClockHighPeriod = 0x0028;
   ssClockLowPeriod = 0x002f;
@@ -262,6 +271,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     rp2040: RP2040,
     name: string,
     readonly irq: number,
+    private readonly dreq: { tx: DREQChannel; rx: DREQChannel },
   ) {
     super(rp2040, name);
   }
@@ -278,6 +288,9 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.enable = 0;
     this.rxThreshold = 0;
     this.txThreshold = 0;
+    this.dmaControl = 0;
+    this.dmaTxLevel = 0;
+    this.dmaRxLevel = 0;
     this.control =
       IC_SLAVE_DISABLE | IC_RESTART_EN | (I2CSpeed.FastMode << SPEED_SHIFT) | MASTER_MODE;
     this.ssClockHighPeriod = 0x0028;
@@ -313,7 +326,28 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     return value;
   }
 
+  /**
+   * 데이터시트 §4.3.17 IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR의 DMA 요청 조건이다.
+   * - TX: TDMAE가 켜져 있고 TX FIFO 수준이 DMATDL 이하이다.
+   * - RX: RDMAE가 켜져 있고 RX FIFO 수준이 DMARDL+1 이상이다.
+   * IC_ENABLE은 보지 않는다. FIFO 수준이 바뀌는 곳은 모두 checkInterrupts()를 부른다.
+   */
+  private updateDMA() {
+    const { dma } = this.rp2040;
+    if (this.dmaControl & TDMAE && this.txFIFO.itemCount <= this.dmaTxLevel) {
+      dma.setDREQ(this.dreq.tx);
+    } else {
+      dma.clearDREQ(this.dreq.tx);
+    }
+    if (this.dmaControl & RDMAE && this.rxFIFO.itemCount > this.dmaRxLevel) {
+      dma.setDREQ(this.dreq.rx);
+    } else {
+      dma.clearDREQ(this.dreq.rx);
+    }
+  }
+
   checkInterrupts() {
+    this.updateDMA();
     this.rp2040.setInterrupt(this.irq, !!this.intStatus);
   }
 
@@ -605,6 +639,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return this.txFIFO.itemCount;
       case IC_RXFLR:
         return this.rxFIFO.itemCount;
+      case IC_DMA_CR:
+        return this.dmaControl;
+      case IC_DMA_TDLR:
+        return this.dmaTxLevel;
+      case IC_DMA_RDLR:
+        return this.dmaRxLevel;
       case IC_SDA_HOLD:
         return this.sdaHold;
       case IC_SDA_SETUP:
@@ -728,6 +768,21 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (this.txThreshold > this.txFIFO.size) {
           this.txThreshold = this.txFIFO.size;
         }
+        this.checkInterrupts();
+        return;
+
+      case IC_DMA_CR:
+        this.dmaControl = value & (TDMAE | RDMAE);
+        this.checkInterrupts();
+        return;
+
+      case IC_DMA_TDLR:
+        this.dmaTxLevel = value & DMA_LEVEL_MASK;
+        this.checkInterrupts();
+        return;
+
+      case IC_DMA_RDLR:
+        this.dmaRxLevel = value & DMA_LEVEL_MASK;
         this.checkInterrupts();
         return;
 
