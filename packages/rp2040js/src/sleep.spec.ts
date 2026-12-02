@@ -15,6 +15,7 @@ const STACK_TOP = 0x20041000;
 const VTOR = 0xe000ed08;
 const ICSR = 0xe000ed04;
 const SCR = 0xe000ed10;
+const SHPR3 = 0xe000ed20;
 const SYST_CSR = 0xe000e010;
 const SYST_RVR = 0xe000e014;
 const SYST_CVR = 0xe000e018;
@@ -151,6 +152,32 @@ describe('WFI 대기를 푸는 예외', () => {
     expect(core.IPSR).toBe(16 + IRQ_OTHER);
   });
 
+  it('NVIC IPR 쓰기로 pending IRQ가 활성 예외를 선점하게 되면 WFI 대기가 풀린다', () => {
+    const { rp2040, core } = createChip();
+    // IRQ 5 처리기(우선순위 1) 안의 WFI. pending인 IRQ 6은 우선순위 2라 선점하지 못한다.
+    rp2040.writeUint32(NVIC_IPR1, (1 << 14) | (2 << 22));
+    rp2040.writeUint32(NVIC_ISER, (1 << IRQ) | (1 << IRQ_OTHER));
+    core.IPSR = 16 + IRQ;
+    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ_OTHER);
+    rp2040.step(); // WFI
+    expect(core.waiting).toBe(true);
+    rp2040.writeUint32(NVIC_IPR1, (1 << 14) | (0 << 22));
+    expect(core.waiting).toBe(false);
+  });
+
+  it('SHPR3 쓰기로 pending SysTick이 활성 예외를 선점하게 되면 WFI 대기가 풀린다', () => {
+    const { rp2040, core } = createChip();
+    // IRQ 5 처리기(우선순위 1) 안의 WFI. pending인 SysTick은 우선순위 3이라 선점하지 못한다.
+    rp2040.writeUint32(NVIC_IPR1, 1 << 14);
+    rp2040.writeUint32(SHPR3, 3 << 30);
+    core.IPSR = 16 + IRQ;
+    rp2040.writeUint32(ICSR, PENDSTSET);
+    rp2040.step(); // WFI
+    expect(core.waiting).toBe(true);
+    rp2040.writeUint32(SHPR3, 0);
+    expect(core.waiting).toBe(false);
+  });
+
   it('PRIMASK=1이면 WFI를 깨운 IRQ를 받지 않고 다음 명령을 이어 실행한다', () => {
     const { rp2040, core } = createChip();
     core.PM = true;
@@ -222,6 +249,18 @@ describe('SCR과 WFE', () => {
     expect(core.PC).toBe(CODE + 2);
     // WFE가 이벤트 레지스터를 지운다(§2.4.2.8.2)
     expect(core.eventRegistered).toBe(false);
+  });
+
+  it('core.reset()은 SCR과 이벤트 레지스터를 지워 다음 WFE가 잠든다', () => {
+    const { rp2040, core } = createChip(WFE);
+    rp2040.writeUint32(SCR, SCR_SEVONPEND);
+    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ); // SEVONPEND로 이벤트 레지스터가 선다
+    core.reset();
+    expect(rp2040.readUint32(SCR)).toBe(0);
+    core.SP = STACK_TOP;
+    core.PC = CODE;
+    rp2040.step(); // WFE
+    expect(core.waiting).toBe(true);
   });
 
   it('PRIMASK=1이면 enable된 IRQ의 pending도 SEVONPEND 없이는 WFE를 깨우지 않는다', () => {
