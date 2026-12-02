@@ -135,6 +135,10 @@ const R_TX_OVER = 1 << 3;
 const R_RX_FULL = 1 << 2;
 const R_RX_OVER = 1 << 1;
 const R_RX_UNDER = 1 << 0;
+// FIFO 수준으로 계산하는 레벨 비트(표 484). intRaw에 저장하지 않는다.
+const LEVEL_INTERRUPTS = R_TX_EMPTY | R_RX_FULL;
+// IC_ENABLE=0이 지우는 상태 비트(표 484). 비활성 중 남은 전송 활동은 모델링하지 않아 바로 지운다.
+const DISABLE_CLEARED_INTERRUPTS = R_TX_OVER | R_RX_OVER | R_RX_UNDER | R_ACTIVITY | R_GEN_CALL;
 
 // FIFO entry bits
 const FIRST_DATA_BYTE = 1 << 10;
@@ -173,12 +177,34 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   targetAddress = 0x55;
   slaveAddress = 0x55;
   abortSource = 0;
+  /** 저장한 사건 비트. TX_EMPTY·RX_FULL은 `rawStatus`가 FIFO 수준으로 계산한다. */
   intRaw = 0;
   intEnable = INTR_MASK_RESET;
   private spikelen = 0x07;
 
+  /**
+   * IC_RAW_INTR_STAT 값(표 484). 저장한 사건 비트에 FIFO 수준으로 계산한 레벨 비트를 더한다.
+   * - TX_EMPTY: I2C가 켜져 있고 TX FIFO 수준이 IC_TX_TL 이하이다.
+   *   IC_CON.TX_EMPTY_CTRL이 켜져 있으면 마지막으로 꺼낸 명령의 전송(busy)도 끝나야 한다.
+   * - RX_FULL: I2C가 켜져 있고 RX FIFO 수준이 IC_RX_TL보다 크다.
+   * - 한계: 꺼진 동안의 상태 머신 활동은 보지 않는다. 꺼지면 TX_EMPTY는 바로 0이다.
+   */
+  get rawStatus() {
+    let status = this.intRaw & ~LEVEL_INTERRUPTS;
+    if (this.enable & ENABLE) {
+      const shiftDone = !(this.control & TX_EMPTY_CTRL) || !this.busy;
+      if (this.txFIFO.itemCount <= this.txThreshold && shiftDone) {
+        status |= R_TX_EMPTY;
+      }
+      if (this.rxFIFO.itemCount > this.rxThreshold) {
+        status |= R_RX_FULL;
+      }
+    }
+    return status;
+  }
+
   get intStatus() {
-    return this.intRaw & this.intEnable;
+    return this.rawStatus & this.intEnable;
   }
 
   get speed() {
@@ -258,6 +284,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.abortSource |= reason | (this.txFIFO.itemCount << TX_FLUSH_CNT_SHIFT);
     this.txFIFO.reset();
     this.setInterrupts(R_TX_ABRT);
+    // TX FIFO를 비웠다. setInterrupts는 TX_ABRT가 이미 서 있으면 다시 계산하지 않는다.
+    this.checkInterrupts();
   }
 
   protected nextCommand() {
@@ -267,6 +295,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       return;
     }
     this.busy = true;
+    this.checkInterrupts();
     const restart = !!(this.txFIFO.peek() & RESTART) && !this.pendingRestart && !this.stop;
     if (this.state === I2CState.Idle || restart) {
       this.pendingRestart = restart;
@@ -284,9 +313,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     } else {
       this.onWriteByte(cmd & 0xff);
     }
-    if (this.txFIFO.itemCount <= this.txThreshold) {
-      this.setInterrupts(R_TX_EMPTY);
-    }
+    // TX FIFO 수준이 바뀌었다. TX_EMPTY는 rawStatus가 계산한다.
+    this.checkInterrupts();
   }
 
   protected pushRX(value: number) {
@@ -295,9 +323,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       return;
     }
     this.rxFIFO.push(value);
-    if (this.rxFIFO.itemCount > this.rxThreshold) {
-      this.setInterrupts(R_RX_FULL);
-    }
+    // RX_FULL은 rawStatus가 FIFO 수준으로 계산한다
+    this.checkInterrupts();
   }
 
   completeStart() {
@@ -330,6 +357,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
 
     this.state = I2CState.Connected;
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.firstByte = true;
     this.nextCommand();
   }
@@ -345,6 +374,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
 
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.nextCommand();
   }
 
@@ -357,6 +388,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     }
     this.firstByte = false;
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.nextCommand();
   }
 
@@ -364,6 +397,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.state = I2CState.Idle;
     this.setInterrupts(R_STOP_DET);
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.pendingRestart = false;
     if (this.enable & ABORT) {
       this.enable &= ~ABORT;
@@ -375,6 +410,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   arbitrationLost() {
     this.state = I2CState.Idle;
     this.busy = false;
+    // TX_EMPTY_CTRL이 켜져 있으면 전송 완료로 TX_EMPTY가 바뀐다
+    this.checkInterrupts();
     this.abort(ARB_LOST);
   }
 
@@ -391,8 +428,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
           this.setInterrupts(R_RX_UNDER);
           return 0;
         }
-        this.clearInterrupts(R_RX_FULL);
-        return this.rxFIFO.pull();
+        {
+          const value = this.rxFIFO.pull();
+          // RX_FULL은 rawStatus가 FIFO 수준으로 계산한다
+          this.checkInterrupts();
+          return value;
+        }
       case IC_SS_SCL_HCNT:
         return this.ssClockHighPeriod;
       case IC_SS_SCL_LCNT:
@@ -406,7 +447,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
       case IC_INTR_MASK:
         return this.intEnable;
       case IC_RAW_INTR_STAT:
-        return this.intRaw;
+        return this.rawStatus;
       case IC_RX_TL:
         return this.rxThreshold;
       case IC_TX_TL:
@@ -492,6 +533,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
           value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.HighSpeedMode << SPEED_SHIFT);
         }
         this.control = value;
+        // TX_EMPTY_CTRL이 바뀌면 TX_EMPTY가 바뀔 수 있다
+        this.checkInterrupts();
         return;
 
       case IC_TAR:
@@ -507,7 +550,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
           this.setInterrupts(R_TX_OVER);
         } else {
           this.txFIFO.push(value);
-          this.clearInterrupts(R_TX_EMPTY);
+          this.checkInterrupts();
           this.nextCommand();
         }
         return;
@@ -547,6 +590,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (this.rxThreshold > this.rxFIFO.size) {
           this.rxThreshold = this.rxFIFO.size;
         }
+        this.checkInterrupts();
         return;
 
       case IC_TX_TL:
@@ -554,6 +598,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (this.txThreshold > this.txFIFO.size) {
           this.txThreshold = this.txFIFO.size;
         }
+        this.checkInterrupts();
         return;
 
       case IC_ENABLE:
@@ -570,8 +615,12 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (!(value & ENABLE)) {
           this.txFIFO.reset();
           this.rxFIFO.reset();
+          // 표 484: 꺼지면 FIFO가 비워지고 상태 비트가 지워진다
+          this.intRaw &= ~DISABLE_CLEARED_INTERRUPTS;
         }
         this.enable = value;
+        // TX_EMPTY·RX_FULL은 enable과 FIFO 수준을 따른다
+        this.checkInterrupts();
         this.nextCommand(); // TX_CMD_BLOCK may have changed
         return;
 
