@@ -4,15 +4,15 @@
 
 ## 진입 조건
 
-| 원인                                                | 판단                                                                                   |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 정의되지 않은 16·32비트 인코딩                      | `executeInstruction()`의 마지막 `else`. ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
-| UDF(T1 `0xdexx`, T2 `UDF.W`)                        | 정의되지 않은 명령과 같은 경로다. `onBreak`를 부르지 않는다.                           |
-| 코어 명령이 낸 버스 폴트 접근                       | 명령 시작과 끝의 `RP2040.busFaults`가 다르면 그 명령이 낸 폴트다.                      |
-| 32비트 접근(LDR·STR·LDM·STM·POP·PUSH)의 비정렬 주소 | 코어의 `readUint32`·`writeUint32`가 접근하지 않고 `busFaults`를 올린다.                |
-| LDRH·LDRSH·STRH의 홀수 주소 접근                    | 코어가 접근하지 않고 `busFaults`를 올린다. ARMv6-M은 비정렬 접근이 항상 폴트다.        |
-| SVC를 받을 수 없는 실행 우선순위                    | 실행 우선순위가 SVCall 우선순위보다 높거나 같으면 pending 대신 HardFault로 올린다.     |
-| 예외 진입 중 벡터 읽기·스택 프레임 쓰기 폴트        | `exceptionEntry()`가 같은 카운터를 본다. 승격 규칙은 아래 lockup 절에 있다.            |
+| 원인                                           | 판단                                                                                   |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 정의되지 않은 16·32비트 인코딩                 | `executeInstruction()`의 마지막 `else`. ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
+| UDF(T1 `0xdexx`, T2 `UDF.W`)                   | 정의되지 않은 명령과 같은 경로다. `onBreak`를 부르지 않는다.                           |
+| 코어 명령이 낸 버스 폴트 접근                  | 명령 시작과 끝의 `RP2040.busFaults`가 다르면 그 명령이 낸 폴트다.                      |
+| 32비트 접근(LDR·STR·LDMIA·STMIA)의 비정렬 주소 | 코어의 `readUint32`·`writeUint32`가 접근하지 않고 `busFaults`를 올린다.                |
+| LDRH·LDRSH·STRH의 홀수 주소 접근               | 코어가 접근하지 않고 `busFaults`를 올린다. ARMv6-M은 비정렬 접근이 항상 폴트다.        |
+| SVC를 받을 수 없는 실행 우선순위               | 실행 우선순위가 SVCall 우선순위보다 높거나 같으면 pending 대신 HardFault로 올린다.     |
+| 예외 진입 중 벡터 읽기·스택 프레임 쓰기 폴트   | `exceptionEntry()`가 같은 카운터를 본다. 승격 규칙은 아래 lockup 절에 있다.            |
 
 - SVC 승격은 `executionPriority(true) <= SVCall 우선순위`이다. PRIMASK=1, 같은 우선순위 처리기 안, SVCall보다 높은 우선순위 처리기 안이 해당한다. HardFault·NMI 처리기 안은 lockup이다. 스레드 모드에서 PRIMASK가 0이면 승격하지 않는다.
 - 승격한 SVC의 ReturnAddress는 SVC 명령 자신이다. 폴트로 보고 `raiseHardFault(opcodePC, …)`를 쓴다.
@@ -22,7 +22,8 @@
 - 버스 폴트 접근은 [버스](02-bus.md)가 센다. 미매핑 주소 읽기·쓰기, 32비트 비정렬 접근, XIP 미러 쓰기(XIP_CTRL `CTRL.ERR_BADWRITE`가 1일 때)가 해당한다. 하드웨어에 있지만 모델이 없는 XIP 캐시 SRAM·XIP_AUX 창은 폴트가 아니다.
 - 16비트 비정렬 폴트는 버스가 아니라 코어의 LDRH·LDRSH·STRH가 판단한다. 버스의 16비트 접근은 명령 페치·DMA·GDB도 지나므로 바꾸지 않는다.
 - 32비트 비정렬 폴트도 코어가 먼저 판단한다. 폴트 접근은 읽지도 쓰지도 않고 `busFaults`만 올린다. 버스(`RP2040.readUint32`·`writeUint32`)는 DMA·GDB용으로 내림 정렬한 워드에 접근하는 동작을 그대로 둔다.
-- 폴트 난 LDR·LDRH·LDRSH는 Rt를 바꾸지 않는다. 폴트 난 STR·STRH·STMIA는 메모리를 바꾸지 않는다. 폴트 난 LDMIA·POP의 해당 워드는 0으로 읽는다.
+- 비정렬 폴트가 난 LDR·LDRH·LDRSH는 Rt를 바꾸지 않는다. 비정렬 STR·STRH·STMIA는 메모리를 바꾸지 않는다. 비정렬 LDMIA는 해당 워드를 0으로 읽는다. 미매핑 주소 폴트는 버스가 값을 돌려주므로 아래 한계 절을 따른다.
+- SP는 항상 4바이트 정렬이다(`SP` 쓰기가 하위 2비트를 지운다). 그래서 PUSH·POP과 예외 진입·반환의 스택 접근은 비정렬 폴트를 내지 않는다.
 - 코어는 폴트를 throw로 전달하지 않는다. 명령 끝에서 `busFaults` 카운터를 비교한다.
 - DMA·GDB·테스트가 `rp2040.readUint32` 같은 메서드로 낸 폴트 접근도 `busFaults`를 올리지만 코어는 자기 명령 전후만 비교하므로 폴트를 내지 않는다. DMA 전송은 시계 알람에서 실행되어 명령 중간에 끼지 않는다.
 
@@ -69,10 +70,12 @@
 
 ## 가정과 한계
 
-가정: 데이터시트가 쓰지 않았고 ARM 문서를 근거로 삼은 규칙이다. 로컬에서 ARMv6-M ARM(DDI0419)·Cortex-M0+ TRM(DDI0484) 원문을 확인하지 못했다. 공개 자료로 확인한 것은 두 가지다.
+데이터시트에 있는 것: 다음 두 가지는 데이터시트가 쓰고, ARM 공개 자료도 같다.
 
-- Cortex-M0+의 인터럽트 지연이 대기 상태 없는 메모리에서 15사이클이다(Arm 커뮤니티 블로그의 인터럽트 지연 비교표).
-- Cortex-M0+는 비정렬 접근을 지원하지 않고 HardFault를 낸다(Cortex-M0+ Devices Generic User Guide, DUI0662).
+- 인터럽트 지연은 대기 상태 없는 메모리에서 최악 15사이클이다(§2.4.3.6.1. Arm 커뮤니티 블로그의 인터럽트 지연 비교표도 같다).
+- 비정렬 접근은 모두 HardFault를 낸다(표 110 `CCR.UNALIGN_TRP`. Cortex-M0+ Devices Generic User Guide, DUI0662도 같다).
+
+가정: 데이터시트가 쓰지 않았고 ARM 문서를 근거로 삼은 규칙이다. 로컬에서 ARMv6-M ARM(DDI0419)·Cortex-M0+ TRM(DDI0484) 원문을 확인하지 못했다.
 
 가정 목록:
 
@@ -85,7 +88,7 @@
 - SIO 나눗셈기의 8사이클은 `core.cycles`에만 더하고 시계에 반영하지 않는다([멀티코어](06-multicore.md)).
 - `cyclesIO`의 주소 범위표는 버스의 주소 창 표와 따로 있다.
 - 예외 반환 비용. 데이터시트가 쓰지 않는다.
-- 미매핑 주소 LDR의 Rt는 `0xffffffff`가 아니라 버스가 돌려준 값이다.
+- 미매핑 주소를 읽은 LDR·LDMIA·POP은 대상 레지스터를 그대로 두지 않고 버스가 돌려준 `0xffffffff`를 쓴다.
 - 폴트 난 LDM·STM·PUSH·POP의 베이스 레지스터와 앞쪽 워드 부수 효과. HardFault 스택의 R0~R3·SP가 실보드와 다를 수 있다.
 - tail-chaining. Cortex-M0+는 구현하지만 이 모델은 반환과 진입을 따로 하므로 연속 예외가 실제보다 비싸다.
 - 8사이클 READY 지연 모델과 CPU·DMA 버스 경합.
