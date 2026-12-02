@@ -36,6 +36,7 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - `rp2040.flash`는 XIP 주소 `0x10000000`에서 읽는 바이트 배열이다. 펌웨어 이미지는 이 배열에 복사한다.
 - 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
 - `rp2040.loadBootrom()`과 `rp2040.reset()`은 `rp2040.flash`를 지우지 않는다. flash는 생성할 때 지운 상태(0xff)다.
+- 같은 인스턴스에 다른 이미지를 넣을 때는 먼저 `rp2040.flash.fill(0xff)`로 지운다. 지우지 않으면 새 이미지가 덮지 않은 영역에 이전 이미지와 파일시스템 내용이 남는다.
 - `rp2040.reset()`은 코어, PWM, UART, XIP_CTRL, SSI, IO_QSPI, PADS_QSPI를 리셋한다. PWM의 INTR·INTE·INTF는 리셋하지 않는다. 다른 주변장치도 리셋하지 않는다.
 - `rp2040.reset()`은 flash 칩의 WEL을 끈다. CS가 내려간 구간에서 받던 명령은 확정하지 않고 버린다.
 - 부트 ROM을 리셋부터 실행하면 flash 앞 256바이트를 표준 SPI 읽기(`0x03`)로 SRAM5 끝 256바이트(`0x20041f00`)에 복사한다. CRC32가 맞으면 부트 2단계로 들어간다. 맞지 않으면 약 0.5초 동안 다시 시도한 뒤 USB 부팅으로 넘어간다(§2.8.1.3.1).
@@ -107,6 +108,8 @@ import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 ```
 
 부트 ROM 없이 `rp2040.core.PC = 0x10000000`으로 부트 2단계가 있는 펌웨어를 시작하던 코드는 `rp2040.bootFromFlash()`로 바꾼다. 리셋 상태에서는 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.
+
+`loadBootrom()`이나 `reset()`이 flash를 지운다고 보고 같은 인스턴스에 이미지를 다시 넣던 코드는 이미지를 넣기 전에 `rp2040.flash.fill(0xff)`를 부른다.
 
 레지스터·메모리·실행 시간 동작이 데이터시트 기준으로 바뀌었다. 바뀐 동작과 확인 범위는 [하드웨어 정확도 검토](https://github.com/cp949/rp2040js/blob/main/docs/rp2040-hardware-audit.md)에 있다.
 

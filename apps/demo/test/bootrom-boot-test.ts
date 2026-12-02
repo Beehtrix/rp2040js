@@ -3,6 +3,7 @@
 // - QSPI SS를 외부에서 low로 구동하면(BOOTSEL 버튼) flash 부팅을 건너뛴다.
 // - flag가 없고 SS가 high면 flash 부팅을 한다. 03h 읽기로 부트 2단계 256바이트를
 //   SRAM5 끝 256바이트(0x20041f00)에 복사하고 CRC32가 맞으면 그 주소로 들어간다(§2.8.1.2, §2.8.1.3.1).
+// - 같은 인스턴스에서 reset()하면 flash를 지우지 않으므로 같은 명령 수로 부트 2단계에 다시 들어간다.
 import { ConsoleLogger, LogLevel, RP2040, Simulator } from '@cp949/rp2040js';
 import { bootromB1 } from '../bootrom.js';
 
@@ -99,26 +100,50 @@ const BOOTSEL_STEPS = 1_000_000;
   }
 }
 
-// 전원 인가 리셋 뒤에는 flash의 부트 2단계를 SRAM5로 복사해 들어간다.
-{
-  const { simulator, mcu } = createBootedChip();
-  const boot2 = createBoot2();
-  mcu.flash.set(boot2);
+/** 부트 2단계 진입까지 실행하고 명령 수를 돌려준다. SRAM5에 복사한 내용도 확인한다. */
+function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
+  const mcu = simulator.rp2040;
   let steps = 0;
   while (mcu.core.PC !== BOOT2_ENTRY) {
     if (steps++ >= MAX_STEPS) {
       fail(
-        `${MAX_STEPS}개 명령 안에 부트 2단계에 들어가지 않았다 (PC 0x${mcu.core.PC.toString(16)})`,
+        `${label}: ${MAX_STEPS}개 명령 안에 부트 2단계에 들어가지 않았다 (PC 0x${mcu.core.PC.toString(16)})`,
       );
     }
     step(simulator);
   }
   for (let index = 0; index < BOOT2_SIZE; index++) {
     if (mcu.readUint8(BOOT2_ENTRY + index) !== boot2[index]) {
-      fail(`SRAM5에 복사한 부트 2단계가 flash와 다르다 (오프셋 ${index})`);
+      fail(`${label}: SRAM5에 복사한 부트 2단계가 flash와 다르다 (오프셋 ${index})`);
     }
   }
-  console.log(`BOOTROM BOOT TEST PASSED. (부트 2단계 진입까지 ${steps}개 명령)`);
+  return steps;
+}
+
+// 전원 인가 리셋 뒤에는 flash의 부트 2단계를 SRAM5로 복사해 들어간다.
+// 같은 인스턴스에서 reset()하면 bootrom이 같은 명령 수로 다시 들어간다. reset()은 flash를 지우지 않는다.
+{
+  const { simulator, mcu } = createBootedChip();
+  const boot2 = createBoot2();
+  mcu.flash.set(boot2);
+  const steps = runToBoot2(simulator, boot2, '전원 인가 리셋');
+  // 리셋을 반복해도 같은 결과인지 두 번 확인한다
+  for (let round = 1; round <= 2; round++) {
+    // SRAM5의 복사본을 지워 다시 진입한 것이 새로 복사한 결과인지 확인한다
+    for (let offset = 0; offset < BOOT2_SIZE; offset += 4) {
+      mcu.writeUint32(BOOT2_ENTRY + offset, 0);
+    }
+    mcu.reset();
+    const stepsAfterReset = runToBoot2(simulator, boot2, `reset() ${round}회 뒤`);
+    if (stepsAfterReset !== steps) {
+      fail(
+        `reset() ${round}회 뒤 부트 2단계 진입 명령 수가 다르다 (${steps}개, 리셋 뒤 ${stepsAfterReset}개)`,
+      );
+    }
+  }
+  console.log(
+    `BOOTROM BOOT TEST PASSED. (부트 2단계 진입까지 ${steps}개 명령, reset() 뒤에도 같음)`,
+  );
 }
 
 process.exit(0);
