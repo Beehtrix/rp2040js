@@ -13,7 +13,7 @@ function createServer() {
   const rp2040 = new RP2040();
   const server = new GDBServer({
     executing: false,
-    rp2040,
+    debug: rp2040.debug,
     execute() {},
     stop() {},
   });
@@ -381,7 +381,7 @@ describe('GDBServer 계속 실행(c)', () => {
     const rp2040 = new RP2040();
     const target = {
       executing: false,
-      rp2040,
+      debug: rp2040.debug,
       execute() {
         target.executing = true;
       },
@@ -517,7 +517,7 @@ describe('GDBServer 연결과 onBreak', () => {
   function createServerWithStop() {
     const rp2040 = new RP2040();
     const stop = vi.fn();
-    const server = new GDBServer({ executing: false, rp2040, execute() {}, stop });
+    const server = new GDBServer({ executing: false, debug: rp2040.debug, execute() {}, stop });
     return { rp2040, server, stop };
   }
   const connection = () => ({ onBreakpoint() {} }) as unknown as GDBConnection;

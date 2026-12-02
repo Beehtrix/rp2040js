@@ -3,6 +3,7 @@ import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
 import { CoreScheduler } from './core-scheduler.js';
 import { CortexM0Core } from './cortex-m0-core.js';
+import { DebugControl } from './debug-control.js';
 import { DREQLines } from './dreq.js';
 import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
@@ -94,6 +95,8 @@ export class RP2040 {
   currentCore: CortexM0Core = this.core;
   /** 두 코어의 실행 순서. `Simulator.execute()`와 `step()`이 쓴다. */
   readonly scheduler = new CoreScheduler(this);
+  /** 디버거(GDB 서버)가 칩을 다루는 접점. 계약은 `docs/design/10-debug.md`. */
+  readonly debug = new DebugControl(this);
 
   // 발진기 주파수(Hz). clocks보다 먼저 초기화해야 RPClocks 생성자가 읽을 수 있다.
   private xoscHz = 12 * MHz;

@@ -48,6 +48,10 @@ export class Simulator implements IGDBTarget {
     }
   }
 
+  get debug() {
+    return this.rp2040.debug;
+  }
+
   get executing() {
     return !this.stopped;
   }
