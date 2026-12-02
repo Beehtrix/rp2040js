@@ -245,11 +245,10 @@ export class RPBus {
         }
         break;
       case WINDOW_XIP:
-        if (address + 3 < this.xipEnd) {
-          this.flashView.setUint32(address - FLASH_START_ADDRESS, value, true);
-          return;
-        }
-        break;
+        // 0x10 창 쓰기는 캐시 항목 삭제로만 동작하고 flash를 바꾸지 않는다(데이터시트 §2.6.3.2 표 156, §2.6.3).
+        // 경고와 버스 폴트 없이 버린다. 폭과 CTRL.EN 상태에 관계없이 같다(가정). 창은 flash 크기와 같은 16MB다.
+        // pico-sdk xip_cache_invalidate_range()가 이 창에 0을 쓴다.
+        return;
       case WINDOW_XIP_MIRROR:
         // 미러 쓰기는 flash에 반영되지 않는다. XIP CTRL.ERR_BADWRITE가 1(리셋 값)이면
         // 버스 폴트를 내고 0이면 조용히 무시한다(데이터시트 §2.6.3.6 표 156).

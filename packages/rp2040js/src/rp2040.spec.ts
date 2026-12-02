@@ -13,6 +13,17 @@ const NVIC_ICER = 0xe000e180;
 const NVIC_ISPR = 0xe000e200;
 const NVIC_ICPR = 0xe000e280;
 
+/**
+ * 0x10 창 쓰기는 flash를 바꾸지 않으므로(데이터시트 §2.6.3.2) 벡터 테이블과 처리기 코드는 flash 배열에 직접 쓴다.
+ */
+function writeFlash32(rp2040: RP2040, address: number, value: number) {
+  rp2040.flashView.setUint32(address - 0x10000000, value, true);
+}
+
+function writeFlash16(rp2040: RP2040, address: number, value: number) {
+  rp2040.flashView.setUint16(address - 0x10000000, value, true);
+}
+
 describe('RP2040', () => {
   it(`should initialize PC and SP according to bootrom's vector table`, () => {
     const rp2040 = new RP2040();
@@ -64,18 +75,30 @@ describe('RP2040', () => {
       return rp2040;
     }
 
-    it('should split an unaligned halfword write across two words', () => {
+    it('비정렬 하프워드 쓰기를 두 워드로 나눠도 0x10 창은 flash를 바꾸지 않는다', () => {
       const rp2040 = createRP2040();
       rp2040.writeUint16(0x10000003, 0xbeef);
-      expect(rp2040.flash[3]).toEqual(0xef);
-      expect(rp2040.flash[4]).toEqual(0xbe);
+      expect(rp2040.flash[3]).toEqual(0xff);
+      expect(rp2040.flash[4]).toEqual(0xff);
+      expect(rp2040.busFaults).toBe(0);
     });
 
-    it.each(regions)('should access the last word of $name', ({ end }) => {
+    it.each(regions.filter(({ name }) => name !== 'flash'))(
+      'should access the last word of $name',
+      ({ end }) => {
+        const rp2040 = createRP2040();
+        rp2040.writeUint32(end - 4, 0x12345678);
+        expect(rp2040.readUint32(end - 4)).toEqual(0x12345678);
+        expect(rp2040.readUint16(end - 2)).toEqual(0x1234);
+      },
+    );
+
+    it('flash 마지막 워드는 읽을 수 있고 0x10 창 쓰기는 바꾸지 않는다', () => {
       const rp2040 = createRP2040();
-      rp2040.writeUint32(end - 4, 0x12345678);
-      expect(rp2040.readUint32(end - 4)).toEqual(0x12345678);
-      expect(rp2040.readUint16(end - 2)).toEqual(0x1234);
+      rp2040.flashView.setUint32(0xfffffc, 0x12345678, true);
+      rp2040.writeUint32(0x10fffffc, 0xdeadbeef);
+      expect(rp2040.readUint32(0x10fffffc)).toEqual(0x12345678);
+      expect(rp2040.readUint16(0x10fffffe)).toEqual(0x1234);
     });
 
     it.each(regions)('should not throw on accesses running past the end of $name', ({ end }) => {
@@ -178,9 +201,9 @@ describe('RP2040', () => {
       rp2040.core.nvic.enable(INT1);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
-      rp2040.writeUint16(INT1_HANDLER, opcodeMOVS(r0, 0x55));
-      rp2040.writeUint16(INT1_HANDLER + 2, opcodeBX(lr));
+      writeFlash32(rp2040, 0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
+      writeFlash16(rp2040, INT1_HANDLER, opcodeMOVS(r0, 0x55));
+      writeFlash16(rp2040, INT1_HANDLER + 2, opcodeBX(lr));
       // Exception handler should start at this point.
       rp2040.step(); // MOVS r0, 0x55
       expect(rp2040.core.IPSR).toEqual(EXC_INT1);
@@ -205,10 +228,10 @@ describe('RP2040', () => {
       rp2040.core.nvic.enable(INT1);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
-      rp2040.writeUint16(INT1_HANDLER, opcodePUSH(true, 0b01110000));
-      rp2040.writeUint16(INT1_HANDLER + 2, opcodeMOVS(r4, 42));
-      rp2040.writeUint16(INT1_HANDLER + 4, opcodePOP(true, 0b01110000));
+      writeFlash32(rp2040, 0x10000000 + EXC_INT1 * 4, INT1_HANDLER);
+      writeFlash16(rp2040, INT1_HANDLER, opcodePUSH(true, 0b01110000));
+      writeFlash16(rp2040, INT1_HANDLER + 2, opcodeMOVS(r4, 42));
+      writeFlash16(rp2040, INT1_HANDLER + 4, opcodePOP(true, 0b01110000));
       // Exception handler should start at this point.
       rp2040.step(); // push {r4, r5, r6, lr}
       expect(rp2040.core.IPSR).toEqual(EXC_INT1);
@@ -233,8 +256,8 @@ describe('RP2040', () => {
       rp2040.core.nvic.enable(INT31);
       rp2040.core.interruptsUpdated = true;
       rp2040.writeUint32(VTOR, 0x10000000);
-      rp2040.writeUint32(0x10000000 + EXC_INT31 * 4, INT31_HANDLER);
-      rp2040.writeUint16(INT31_HANDLER, opcodeNOP());
+      writeFlash32(rp2040, 0x10000000 + EXC_INT31 * 4, INT31_HANDLER);
+      writeFlash16(rp2040, INT31_HANDLER, opcodeNOP());
       expect(rp2040.core.nvic.pending).toEqual(INT31);
       // Exception handler should start at this point.
       rp2040.step(); // nop

@@ -1,3 +1,4 @@
+import { FLASH_START_ADDRESS } from './bus.js';
 import type { CortexM0Core } from './cortex-m0-core.js';
 import type { RP2040 } from './rp2040.js';
 
@@ -24,7 +25,10 @@ export interface DebugPort {
   attach(listener: BreakpointListener): () => void;
   /** `core`의 관점으로 메모리를 읽는다. SIO·PPB는 코어마다 다르기 때문이다. */
   readMemory(core: CortexM0Core, address: number, length: number): Uint8Array;
-  /** `core`의 관점으로 메모리를 쓴다. 정렬된 4바이트는 32비트 쓰기 하나로 보낸다. */
+  /**
+   * `core`의 관점으로 메모리를 쓴다. 정렬된 4바이트는 32비트 쓰기 하나로 보낸다.
+   * 0x10 창의 flash 범위는 flash 배열에 직접 쓴다(디버거 전용, 하드웨어와 다르다).
+   */
   writeMemory(core: CortexM0Core, address: number, data: Uint8Array): void;
 }
 
@@ -114,13 +118,27 @@ export class DebugControl implements DebugPort {
     return result;
   }
 
+  /**
+   * 메모리에 쓴다. 0x10 XIP 창의 flash 범위는 버스를 거치지 않고 `rp2040.flash`에 직접 쓴다.
+   * 버스의 0x10 창 쓰기는 flash를 바꾸지 않으므로(데이터시트 §2.6.3.2) 디버거가 중단점이나 코드를 넣으려면 이 길이 필요하다.
+   * 실제 디버거는 flash 쓰기 알고리즘을 쓰므로 이 직접 쓰기는 하드웨어와 다른 디버거 전용 편의다.
+   * 0x11~0x13 미러는 직접 쓰지 않고 버스 규칙을 따른다.
+   */
   writeMemory(core: CortexM0Core, address: number, data: Uint8Array) {
+    const { flash } = this.rp2040;
     // SIO·PPB는 워드 접근만 받고(§2.4.3.4), 주변장치는 바이트 쓰기를 32비트로 복제해 받는다(§2.1.4).
     // 그래서 정렬된 4바이트는 32비트 쓰기 하나로 보낸다.
     this.withCurrentCore(core, () => {
       let i = 0;
       while (i < data.length) {
         const target = (address + i) >>> 0;
+        const flashOffset = target - FLASH_START_ADDRESS;
+        if (flashOffset >= 0 && flashOffset < flash.length) {
+          const run = Math.min(data.length - i, flash.length - flashOffset);
+          flash.set(data.subarray(i, i + run), flashOffset);
+          i += run;
+          continue;
+        }
         if ((target & 3) === 0 && i + 4 <= data.length) {
           const value =
             (data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) >>> 0;

@@ -45,6 +45,20 @@ describe('GDBServer 메모리 쓰기(M)', () => {
   });
 });
 
+// 디버거의 flash 쓰기는 하드웨어와 다른 편의 기능이다. M 패킷은 0x10 창의 flash 배열에 직접 쓴다.
+describe('GDBServer 메모리 쓰기(M): flash', () => {
+  it('flash 주소에 쓰면 flash 배열이 바뀌고 읽기·명령 페치가 새 값을 본다', () => {
+    const { rp2040, server } = createServer();
+    expect(server.processGDBMessage('M10000200,4:55200020')).toBe(gdbMessage('OK'));
+    expect(rp2040.flashView.getUint32(0x200, true)).toBe(0x20002055);
+    expect(server.processGDBMessage('m10000200,4')).toBe(gdbMessage('55200020'));
+    rp2040.core.PC = 0x10000200;
+    rp2040.step(); // MOVS r0, #0x55
+    expect(rp2040.core.registers[0]).toBe(0x55);
+    expect(rp2040.busFaults).toBe(0);
+  });
+});
+
 describe('GDBServer 정지', () => {
   it('core1의 BKPT는 core1 PC만 되돌린다', () => {
     const { rp2040, server } = createServer();

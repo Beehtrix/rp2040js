@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BasePeripheral } from './peripherals/peripheral.js';
 import { RP2040 } from './rp2040.js';
+import { opcodeSTR, opcodeSTRB, opcodeSTRH } from './utils/assembler.js';
 
 /** 창마다 미리 넣어 두는 워드. 바이트 0~3은 0x11, 0x22, 0x33, 0x34다. */
 const WORD = 0x34332211;
@@ -166,7 +167,7 @@ const windowCases: WindowCase[] = [
     write: 'ignore',
     writeWarning: false,
   },
-  { name: 'flash XIP', address: 0x10000100, ...flashWord, write: 'store', writeWarning: false },
+  { name: 'flash XIP', address: 0x10000100, ...flashWord, write: 'ignore', writeWarning: false },
   {
     name: 'XIP_NOALLOC 미러',
     address: 0x11000100,
@@ -538,7 +539,6 @@ describe('32비트 비정렬 접근', () => {
   });
 
   it.each([
-    { name: 'flash XIP', address: 0x10000101, view: (rp2040: RP2040) => rp2040.flashView },
     { name: 'SRAM', address: 0x20000103, view: (rp2040: RP2040) => rp2040.sramView },
     { name: 'USB DPRAM', address: 0x50100102, view: (rp2040: RP2040) => rp2040.usbDPRAMView },
   ])('$name 쓰기는 내림 정렬한 워드에 쓴다', ({ address, view }) => {
@@ -553,14 +553,31 @@ describe('32비트 비정렬 접근', () => {
     expect(rp2040.logger.warn).not.toHaveBeenCalled();
   });
 
+  // 0x10 창 쓰기는 flash를 바꾸지 않는다. 비정렬 오류 로그와 그 폴트 1회만 남고 창 쓰기 경고는 없다.
+  it('flash XIP 쓰기는 정렬 오류 로그만 남기고 flash를 바꾸지 않는다', () => {
+    const rp2040 = createRP2040();
+    fillPair(rp2040.flashView, 0x100);
+    rp2040.writeUint32(0x10000101, VALUE32);
+    expect(rp2040.flashView.getUint32(0x100, true)).toEqual(WORD);
+    expect(rp2040.flashView.getUint32(0x104, true)).toEqual(0x55);
+    expect(vi.mocked(rp2040.logger.error).mock.calls).toEqual([
+      alignmentError('write to', 0x10000101),
+    ]);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    expect(rp2040.busFaults).toBe(1);
+  });
+
+  it('flash 끝 3바이트 안의 읽기는 마지막 워드를 읽고 쓰기는 flash를 바꾸지 않는다', () => {
+    const rp2040 = createRP2040();
+    fillPair(rp2040.flashView, 0xfffff8);
+    expect(rp2040.readUint32(0x10fffffd)).toEqual(0x55);
+    rp2040.writeUint32(0x10fffffd, VALUE32);
+    expect(rp2040.flashView.getUint32(0xfffff8, true)).toEqual(WORD);
+    expect(rp2040.flashView.getUint32(0xfffffc, true)).toEqual(0x55);
+    expect(busWarnings(rp2040)).toEqual([]);
+  });
+
   it.each([
-    {
-      name: 'flash',
-      address: 0x10fffffd,
-      view: (rp2040: RP2040) => rp2040.flashView,
-      base: 0xfffff8,
-      notified: false,
-    },
     {
       name: 'SRAM',
       address: 0x20041ffd,
@@ -674,11 +691,12 @@ describe('16비트 홀수 주소 접근', () => {
     expect(rp2040.sramView.getUint32(0x100, true)).toEqual(0x341a2b11);
   });
 
-  it('flash +1 쓰기는 주소부터 2바이트를 바꾼다', () => {
+  it('flash +1 쓰기는 flash를 바꾸지 않는다', () => {
     const rp2040 = createRP2040();
     rp2040.flashView.setUint32(0x100, WORD, true);
     rp2040.writeUint16(0x10000101, VALUE16);
-    expect(rp2040.flashView.getUint32(0x100, true)).toEqual(0x341a2b11);
+    expect(rp2040.flashView.getUint32(0x100, true)).toEqual(WORD);
+    expect(rp2040.busFaults).toBe(0);
   });
 
   it('SRAM +3 쓰기는 다음 워드의 첫 바이트까지 쓴다', () => {
@@ -717,10 +735,10 @@ describe('16비트 홀수 주소 접근', () => {
     },
   );
 
-  it('flash 마지막 바이트 쓰기는 바이트 둘로 나뉘고 넘친 바이트는 XIP 미러 쓰기 경고를 남긴다', () => {
+  it('flash 마지막 바이트 쓰기는 바이트 둘로 나뉘고 flash는 그대로이며 넘친 바이트만 XIP 미러 쓰기 경고를 남긴다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint16(0x10ffffff, VALUE16);
-    expect(rp2040.flash[0xffffff]).toEqual(0x2b);
+    expect(rp2040.flash[0xffffff]).toEqual(0xff);
     expect(rp2040.flash[0]).toEqual(0xff);
     expect(busWarnings(rp2040)).toEqual([xipMirrorWriteWarning(0x11000000)]);
   });
@@ -955,5 +973,152 @@ describe('고정 창과 겹친 맵 키', () => {
     expect(peripheral.reads).toEqual([]);
     expect(peripheral.writes).toEqual([[0x100, VALUE32]]);
     expect(rp2040.sramView.getUint32(0x100, true)).toEqual(0x1a2b3c11);
+  });
+});
+
+// 0x10 XIP 창 쓰기는 하드웨어에서 캐시 항목 삭제로만 동작한다(데이터시트 §2.6.3.2 표 156).
+// flash는 이 창에서 읽기 전용으로 보인다(§2.6.3). "flash가 바뀌지 않는다"를 직접 쓴 문장은 없고 이는 해석이다.
+// 폭과 CTRL.EN 상태에 관계없이 같다는 것은 가정이다. 캐시가 없어 무효화 효과는 모델하지 않는다.
+describe('0x10 XIP 창 쓰기', () => {
+  const XIP_CTRL = 0x14000000;
+  const CTRL_EN = 1 << 0;
+  const CTRL_ERR_BADWRITE = 1 << 1;
+  const CTRL_POWER_DOWN = 1 << 3;
+
+  /** 0x00~0x1ff를 서로 다른 바이트로 채워 쓰기가 닿으면 보이게 한다. */
+  function createFilled() {
+    const rp2040 = createRP2040();
+    for (let i = 0; i < 0x200; i++) {
+      rp2040.flash[i] = (i * 7 + 3) & 0xff;
+    }
+    return rp2040;
+  }
+
+  const flashHead = (rp2040: RP2040) => Array.from(rp2040.flash.subarray(0, 0x200));
+
+  it.each([
+    { name: '32비트', write: (rp2040: RP2040) => rp2040.writeUint32(0x10000100, VALUE32) },
+    { name: '16비트', write: (rp2040: RP2040) => rp2040.writeUint16(0x10000102, VALUE16) },
+    {
+      name: '16비트 홀수 주소',
+      write: (rp2040: RP2040) => rp2040.writeUint16(0x10000101, VALUE16),
+    },
+    {
+      name: '16비트 워드 경계에 걸침',
+      write: (rp2040: RP2040) => rp2040.writeUint16(0x10000103, VALUE16),
+    },
+    { name: '8비트', write: (rp2040: RP2040) => rp2040.writeUint8(0x10000101, VALUE8) },
+  ])('$name 쓰기는 flash를 바꾸지 않고 경고와 버스 폴트를 내지 않는다', ({ write }) => {
+    const rp2040 = createFilled();
+    const before = flashHead(rp2040);
+    write(rp2040);
+    expect(flashHead(rp2040)).toEqual(before);
+    expect(rp2040.busFaults).toBe(0);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    expect(rp2040.logger.error).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('창의 첫 워드와 마지막 워드 쓰기도 flash를 바꾸지 않는다', () => {
+    const rp2040 = createFilled();
+    rp2040.flashView.setUint32(0xfffffc, WORD, true);
+    const before = flashHead(rp2040);
+    rp2040.writeUint32(0x10000000, VALUE32);
+    rp2040.writeUint32(0x10fffffc, VALUE32);
+    rp2040.writeUint8(0x10fffffd, VALUE8);
+    expect(flashHead(rp2040)).toEqual(before);
+    expect(rp2040.flashView.getUint32(0xfffffc, true)).toEqual(WORD);
+    expect(rp2040.busFaults).toBe(0);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('쓴 뒤에도 창 읽기는 flash 내용을 돌려준다', () => {
+    const rp2040 = createFilled();
+    const word = rp2040.flashView.getUint32(0x100, true);
+    rp2040.writeUint32(0x10000100, VALUE32);
+    expect(rp2040.readUint32(0x10000100)).toEqual(word);
+    expect(rp2040.readUint8(0x10000100)).toEqual(word & 0xff);
+  });
+
+  it.each([
+    { name: '리셋 값(EN 1, ERR_BADWRITE 1)', ctrl: undefined },
+    { name: 'EN 0', ctrl: CTRL_ERR_BADWRITE },
+    { name: 'ERR_BADWRITE 0', ctrl: CTRL_EN },
+    { name: 'POWER_DOWN 1', ctrl: CTRL_POWER_DOWN | CTRL_ERR_BADWRITE },
+    { name: '모두 0', ctrl: 0 },
+  ])('XIP CTRL이 $name 상태여도 같다', ({ ctrl }) => {
+    const rp2040 = createFilled();
+    if (ctrl !== undefined) {
+      rp2040.writeUint32(XIP_CTRL, ctrl);
+    }
+    const before = flashHead(rp2040);
+    rp2040.writeUint32(0x10000100, VALUE32);
+    rp2040.writeUint16(0x10000102, VALUE16);
+    rp2040.writeUint8(0x10000101, VALUE8);
+    expect(flashHead(rp2040)).toEqual(before);
+    expect(rp2040.busFaults).toBe(0);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+  });
+
+  // pico-sdk xip_cache_invalidate_range()는 XIP_BASE+offset에 0을 써 캐시 항목을 지운다(xip_cache.c).
+  it('pico-sdk 캐시 무효화 패턴(범위의 모든 워드에 0 쓰기)은 flash를 바꾸지 않는다', () => {
+    const rp2040 = createFilled();
+    const before = flashHead(rp2040);
+    for (let offset = 0; offset < 0x200; offset += 4) {
+      rp2040.writeUint32(0x10000000 + offset, 0);
+    }
+    expect(flashHead(rp2040)).toEqual(before);
+    expect(rp2040.busFaults).toBe(0);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+  });
+
+  describe('0x11~0x13 미러는 ERR_BADWRITE 규칙을 그대로 따른다', () => {
+    const mirrors = [
+      { name: '0x11 미러', address: 0x11000100 },
+      { name: '0x12 미러', address: 0x12000100 },
+      { name: '0x13 미러', address: 0x13000100 },
+    ];
+
+    it.each(mirrors)(
+      'ERR_BADWRITE 1이면 $name 쓰기가 버스 폴트를 올리고 flash는 그대로다',
+      ({ address }) => {
+        const rp2040 = createFilled();
+        const before = flashHead(rp2040);
+        rp2040.writeUint32(address, VALUE32);
+        expect(flashHead(rp2040)).toEqual(before);
+        expect(rp2040.busFaults).toBe(1);
+        expect(busWarnings(rp2040)).toEqual([xipMirrorWriteWarning(address)]);
+      },
+    );
+
+    it.each(mirrors)('ERR_BADWRITE 0이면 $name 쓰기는 조용히 무시한다', ({ address }) => {
+      const rp2040 = createFilled();
+      rp2040.writeUint32(XIP_CTRL, CTRL_EN);
+      const before = flashHead(rp2040);
+      rp2040.writeUint32(address, VALUE32);
+      expect(flashHead(rp2040)).toEqual(before);
+      expect(rp2040.busFaults).toBe(0);
+      expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('코어 명령', () => {
+    it.each([
+      { name: 'STR', opcode: opcodeSTR(0, 1, 0) },
+      { name: 'STRH', opcode: opcodeSTRH(0, 1, 0) },
+      { name: 'STRB', opcode: opcodeSTRB(0, 1, 0) },
+    ])('$name 의 0x10 창 쓰기는 폴트 없이 끝나고 flash를 바꾸지 않는다', ({ opcode }) => {
+      const rp2040 = createFilled();
+      const before = flashHead(rp2040);
+      rp2040.writeUint16(0x20000000, opcode);
+      rp2040.core.PC = 0x20000000;
+      rp2040.core.registers[0] = VALUE32;
+      rp2040.core.registers[1] = 0x10000100;
+      rp2040.step();
+      expect(rp2040.core.PC).toBe(0x20000002);
+      expect(rp2040.core.IPSR).toBe(0);
+      expect(rp2040.busFaults).toBe(0);
+      expect(flashHead(rp2040)).toEqual(before);
+    });
   });
 });

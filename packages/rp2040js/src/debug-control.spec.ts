@@ -224,3 +224,72 @@ describe('DebugControl 메모리 접근', () => {
     expect(rp2040.currentCore).toBe(rp2040.cores[0]);
   });
 });
+
+// 디버거의 flash 쓰기는 하드웨어와 다르다. 실제 SWD 디버거는 flash 쓰기 알고리즘을 쓰지만
+// 에뮬레이터 디버거는 flash 배열에 직접 쓴다(편의 기능). 0x10 창만 직접 쓰고 0x11~0x13 미러는 버스 규칙을 따른다.
+describe('DebugControl flash 쓰기', () => {
+  it('정렬된 워드를 flash 배열에 직접 쓰고 창 읽기가 새 값을 본다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    debug.writeMemory(core0, 0x10000100, Uint8Array.from([0x78, 0x56, 0x34, 0x12]));
+    expect(rp2040.flashView.getUint32(0x100, true)).toBe(0x12345678);
+    expect(rp2040.readUint32(0x10000100)).toBe(0x12345678);
+  });
+
+  it('정렬되지 않은 바이트는 쓴 바이트만 바꾸고 이웃 바이트는 그대로 둔다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    rp2040.flash.fill(0x77, 0x100, 0x110);
+    debug.writeMemory(core0, 0x10000103, Uint8Array.from([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
+    expect(Array.from(rp2040.flash.subarray(0x100, 0x10a))).toEqual([
+      0x77, 0x77, 0x77, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x77,
+    ]);
+  });
+
+  it('버스 폴트와 경고를 내지 않는다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    rp2040.logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    debug.writeMemory(core0, 0x10000101, Uint8Array.from([1, 2, 3, 4, 5]));
+    expect(rp2040.busFaults).toBe(0);
+    expect(rp2040.logger.warn).not.toHaveBeenCalled();
+    expect(rp2040.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('flash 끝을 넘는 부분은 flash에 쓰지 않고 넘친 바이트는 0x11 미러의 버스 규칙을 따른다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    rp2040.logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    debug.writeMemory(core0, 0x10fffffe, Uint8Array.from([0x11, 0x22, 0x33, 0x44]));
+    expect(rp2040.flash[0xfffffe]).toBe(0x11);
+    expect(rp2040.flash[0xffffff]).toBe(0x22);
+    expect(rp2040.flash[0]).toBe(0xff);
+    expect(rp2040.flash[1]).toBe(0xff);
+    // 넘친 두 바이트는 0x11000000 워드에 대한 미러 쓰기이므로 ERR_BADWRITE 규칙대로 폴트가 오른다
+    expect(rp2040.busFaults).toBeGreaterThan(0);
+  });
+
+  it('0x11~0x13 미러 쓰기는 flash를 바꾸지 않는다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    rp2040.logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    debug.writeMemory(core0, 0x11000100, Uint8Array.from([1, 2, 3, 4]));
+    expect(rp2040.flashView.getUint32(0x100, true)).toBe(0xffffffff);
+  });
+
+  it('flash 시작을 걸친 쓰기는 예외 없이 flash 안쪽 바이트만 flash에 쓴다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    rp2040.logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    expect(() =>
+      debug.writeMemory(core0, 0x0ffffffc, Uint8Array.from([1, 2, 3, 4, 5, 6])),
+    ).not.toThrow();
+    // 앞 4바이트는 매핑 안 된 주소 0x0ffffffc 워드이고 뒤 2바이트가 flash 첫 두 바이트다
+    expect(rp2040.flash[0]).toBe(5);
+    expect(rp2040.flash[1]).toBe(6);
+    expect(rp2040.flash[2]).toBe(0xff);
+  });
+
+  it('쓴 명령을 다음 명령 페치가 새 값으로 실행한다', () => {
+    const { rp2040, debug, core0 } = createChip();
+    debug.writeMemory(core0, 0x10000200, Uint8Array.from([0x55, 0x20])); // MOVS r0, #0x55
+    core0.PC = 0x10000200;
+    debug.step(core0, true);
+    expect(core0.registers[0]).toBe(0x55);
+    expect(rp2040.busFaults).toBe(0);
+  });
+});

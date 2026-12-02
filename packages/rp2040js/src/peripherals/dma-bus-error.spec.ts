@@ -436,3 +436,41 @@ describe('DMA 버스 오류 정지: 비정렬 주소', () => {
     expect(cpu.readUint32(reg(0, READ_ADDR))).toBe(SRC + 1 + 12);
   });
 });
+
+// DMA의 0x10 XIP 창 쓰기도 코어와 같이 flash를 바꾸지 않고 버스 오류를 내지 않는다(데이터시트 §2.6.3.2).
+// flash 불변은 해석이고 폭과 CTRL.EN에 관계없다는 것은 가정이다.
+describe('DMA 쓰기: 0x10 XIP 창', () => {
+  const XIP_WINDOW = 0x10001000;
+
+  it.each([
+    { name: '바이트', sizeCode: 0, bytes: 1 },
+    { name: '하프워드', sizeCode: 1, bytes: 2 },
+    { name: '워드', sizeCode: 2, bytes: 4 },
+  ])('$name 전송은 flash를 바꾸지 않고 오류 없이 끝난다', ({ sizeCode, bytes }) => {
+    const { clock, cpu } = setup();
+    for (let i = 0; i < 16; i++) {
+      cpu.flash[0x1000 + i] = 0xa0 + i;
+      cpu.writeUint8(SRC + i, i + 1);
+    }
+    const before = Array.from(cpu.flash.subarray(0x1000, 0x1010));
+    copy(cpu, 0, { read: SRC, write: XIP_WINDOW, count: 16 / bytes, sizeCode });
+    clock.advance(1);
+    const value = ctrl(cpu);
+    expect(value & (WRITE_ERROR | READ_ERROR | AHB_ERROR)).toBe(0);
+    expect(value & BUSY).toBe(0);
+    expect(count(cpu)).toBe(0);
+    expect(cpu.busFaults).toBe(0);
+    expect(Array.from(cpu.flash.subarray(0x1000, 0x1010))).toEqual(before);
+  });
+
+  it('EN이 0이어도 같다', () => {
+    const { clock, cpu } = setup();
+    cpu.flash.fill(0xa5, 0x1000, 0x1010);
+    cpu.writeUint32(0x14000000, 1 << 1);
+    cpu.writeUint32(SRC, 0x11223344);
+    copy(cpu, 0, { read: SRC, write: XIP_WINDOW, count: 1 });
+    clock.advance(1);
+    expect(cpu.busFaults).toBe(0);
+    expect(cpu.flashView.getUint32(0x1000, true)).toBe(0xa5a5a5a5);
+  });
+});
