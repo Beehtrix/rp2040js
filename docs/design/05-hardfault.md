@@ -32,7 +32,7 @@
 - 조건: HardFault·NMI 처리 중 시작한 예외 진입(HardFault를 선점한 NMI)의 벡터 읽기·스택 쓰기가 폴트를 낸다. HardFault로 다시 들어가지 않는다. 데이터시트 §2.4.3.6.1은 "Exceptions on stacking from HardFault to NMI lockup at NMI priority."라고 쓴다.
 - 그 밖의 예외 진입에서 난 폴트는 HardFault로 승격한다.
 - 상태: `core.lockedUp`이 켜지고 `Lockup:` 오류 로그를 남긴다. PC는 폴트 명령 주소에 둔다.
-- 동작: `executeInstruction()`은 1사이클만 쓰고 아무것도 실행하지 않는다. 명령 시작의 예외 진입이 lockup으로 끝난 step도 명령을 실행하지 않는다. 인터럽트·NMI를 받지 않는다. `Simulator`는 WFI처럼 다음 알람까지 시계를 진행하므로 타이머·주변장치는 계속 돈다.
+- 동작: `executeInstruction()`은 1사이클만 쓰고 아무것도 실행하지 않는다. 명령 시작의 예외 진입이 lockup으로 끝난 step도 명령을 실행하지 않는다. 인터럽트·NMI를 받지 않는다. `Simulator`는 WFI처럼 다음 알람까지 시계를 진행하므로 타이머·주변장치는 계속 돈다. 알람이 없으면 시계를 진행하지 않고 `setTimeout`으로 기다린다.
 - 해제: `core.reset()`만 푼다. `rp2040.reset()`도 이 메서드를 부른다. 워치독은 리셋하지 않고 `onWatchdogTrigger` 훅을 부른다.
 - `core.reset()`은 IPSR, 스레드 모드, PRIMASK, CONTROL도 리셋 값으로 돌린다. HardFault 처리 중 값이 남으면 리셋 뒤 첫 fault가 바로 lockup이 된다.
 - 가정: NMI 처리 중 fault를 lockup으로 본다. 이 저장소의 데이터시트 발췌에는 근거 절이 없다. ARMv6-M은 우선순위 -2 이하 처리 중 fault를 lockup으로 둔다.

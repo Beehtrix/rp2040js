@@ -96,6 +96,11 @@ export class SimulationClock implements IClock {
     this.nanosCounter = targetNanos;
   }
 
+  /** 예약된 알람이 있는지 알려준다. `nanosToNextAlarm`은 알람이 없을 때와 지금 울릴 알람이 있을 때 모두 0이다. */
+  get hasAlarm() {
+    return this.nextAlarm !== null;
+  }
+
   get nanosToNextAlarm() {
     if (this.nextAlarm) {
       return this.nextAlarm.nanos - this.nanos;

@@ -57,7 +57,7 @@ export class CortexM0Core {
   eventRegistered = false;
   waiting = false;
   // chip dormant 상태(§2.11.3). WFI 대기(waiting)와 별개이고 인터럽트로 풀리지 않는다.
-  // 바꾸는 쪽은 RPClocks뿐이고 다른 코드는 읽기만 한다. waiting처럼 reset()은 지우지 않는다.
+  // 바꾸는 쪽은 RPClocks뿐이고 다른 코드는 읽기만 한다. waiting과 달리 reset()은 지우지 않는다.
   dormant = false;
 
   // lockup 상태. HardFault·NMI 처리 중 fault가 나면 켜지고, 리셋(reset())만 푼다. 인터럽트로 풀리지 않는다.
@@ -127,6 +127,8 @@ export class CortexM0Core {
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
     this.lockedUp = false;
+    // 리셋은 WFI·WFE 대기도 끝낸다. dormant는 클록 상태라 RPClocks가 푼다.
+    this.waiting = false;
   }
 
   get SP() {

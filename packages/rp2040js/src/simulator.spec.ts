@@ -133,3 +133,98 @@ describe('Simulator dormant 대기', () => {
     expect(sim.executing).toEqual(false);
   });
 });
+
+// 알람이 없고 코어가 진행할 수 없으면(WFI 대기, lockup) 시계를 진행할 수 없다.
+// execute()는 dormant처럼 루프를 끝내고 setTimeout으로만 기다린다. 외부 입력이 코어를 풀면 다음 타이머 실행이 이어 간다.
+// 가짜 타이머로 호스트 시간을 진행하므로 결과가 결정적이다.
+describe('Simulator 알람 없는 대기', () => {
+  const NVIC_ISER = 0xe000e100;
+  const IO_BANK0_PROC0_INTE0 = 0x40014100;
+  // GPIO0 EDGE_HIGH는 PROC0_INTE0의 bit 3이다(표 315).
+  const GPIO0_EDGE_HIGH = 1 << 3;
+  const IO_IRQ_BANK0 = 13;
+  const HANDLER = 0x20000200;
+  const BKPT = 0xbe00;
+  const BRANCH_SELF = 0xe7fe; // b .
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * BKPT 처리기를 두고 리셋 벡터와 IO_BANK0 인터럽트 벡터가 처리기를 가리키게 한다.
+   * 주 프로그램은 NOP 4개 뒤 `b .`에 머물러 처리기로 미끄러지지 않는다. 실행이 멈추면 처리기를 실행한 것이다.
+   * 벡터 표는 VTOR 리셋값 0의 bootrom에 둔다.
+   */
+  function createIdleSimulator() {
+    const created = createSimulator();
+    const { rp2040 } = created;
+    const vectors = new Uint32Array(16 + IO_IRQ_BANK0 + 1);
+    vectors[0] = 0x20041f00; // 초기 SP
+    vectors[1] = HANDLER | 1; // 리셋
+    vectors[16 + IO_IRQ_BANK0] = HANDLER | 1;
+    // loadBootrom()은 rp2040.reset()으로 리셋 벡터를 읽으므로 PC는 뒤에서 다시 둔다.
+    rp2040.loadBootrom(vectors);
+    rp2040.writeUint16(HANDLER, BKPT);
+    rp2040.writeUint16(0x20000008, BRANCH_SELF);
+    rp2040.core.PC = 0x20000000;
+    return { ...created, tick: vi.spyOn(created.clock, 'tick') };
+  }
+
+  it.each(['WFI 대기', 'lockup'] as const)(
+    '%s 중 알람이 없으면 시계를 진행하지 않고 타이머로 양보한다',
+    (state) => {
+      vi.useFakeTimers();
+      const { sim, rp2040, clock, tick } = createIdleSimulator();
+      if (state === 'WFI 대기') {
+        rp2040.core.waiting = true;
+      } else {
+        rp2040.core.lockedUp = true;
+      }
+      sim.execute();
+      vi.advanceTimersByTime(10);
+      // 바쁜 루프는 타이머 실행 한 번에 시계 진행을 100만 번 불렀다.
+      expect(tick).not.toHaveBeenCalled();
+      expect(clock.nanos).toEqual(0);
+      expect(sim.executing).toEqual(true);
+      expect(vi.getTimerCount()).toEqual(1);
+      sim.stop();
+    },
+  );
+
+  it('WFI 대기 중 GPIO 인터럽트가 들어오면 다음 타이머 실행에서 처리기를 실행한다', () => {
+    vi.useFakeTimers();
+    const { sim, rp2040 } = createIdleSimulator();
+    rp2040.writeUint32(IO_BANK0_PROC0_INTE0, GPIO0_EDGE_HIGH);
+    rp2040.writeUint32(NVIC_ISER, 1 << IO_IRQ_BANK0);
+    rp2040.core.waiting = true;
+    sim.execute();
+    vi.advanceTimersByTime(10);
+    expect(sim.executing).toEqual(true);
+    rp2040.gpio[0].setInputValue(true);
+    vi.advanceTimersByTime(10);
+    // 처리기의 BKPT가 실행을 멈춘다.
+    expect(sim.executing).toEqual(false);
+    expect(rp2040.core.IPSR).toEqual(16 + IO_IRQ_BANK0);
+  });
+
+  it.each(['WFI 대기', 'lockup'] as const)(
+    '%s 중 core.reset()을 부르면 다음 타이머 실행에서 리셋 벡터부터 실행한다',
+    (state) => {
+      vi.useFakeTimers();
+      const { sim, rp2040 } = createIdleSimulator();
+      if (state === 'WFI 대기') {
+        rp2040.core.waiting = true;
+      } else {
+        rp2040.core.lockedUp = true;
+      }
+      sim.execute();
+      vi.advanceTimersByTime(10);
+      expect(sim.executing).toEqual(true);
+      rp2040.core.reset();
+      vi.advanceTimersByTime(10);
+      // 리셋 벡터의 BKPT가 실행을 멈춘다.
+      expect(sim.executing).toEqual(false);
+    },
+  );
+});
