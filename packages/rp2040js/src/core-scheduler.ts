@@ -36,8 +36,18 @@ export class CoreScheduler {
     } else {
       return null;
     }
+    this.run(core, cycleNanos);
+    return core;
+  }
+
+  /**
+   * `core`가 명령 하나를 실행하고 그 코어 시각을 늘린다. 실행 대상인지는 부르는 쪽이 본다.
+   * `runNext`와 GDB의 한 코어 단계 실행(`rp2040.stepAlone`)이 쓴다.
+   */
+  run(core: CortexM0Core, cycleNanos: number) {
+    const [core0, core1] = this.rp2040.cores;
     const other = core === core0 ? core1 : core0;
-    const otherWasRunnable = core === core0 ? run1 : run0;
+    const otherWasRunnable = this.isRunnable(other);
     const cycles = core.executeInstruction();
     core.aheadNanos += cycles * cycleNanos;
     // 이 명령(SEV, FIFO 쓰기, PSM 해제 등)이 다른 코어를 깨웠으면 그 코어는 이 명령이 끝난 시각부터 실행한다.
@@ -45,7 +55,6 @@ export class CoreScheduler {
     if (!otherWasRunnable && this.isRunnable(other)) {
       other.aheadNanos = Math.max(other.aheadNanos, core.aheadNanos);
     }
-    return core;
   }
 
   /**

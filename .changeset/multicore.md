@@ -12,3 +12,5 @@ core1과 SIO 코어 간 FIFO를 구현한다. pico_multicore로 core1을 띄우�
 - IO_BANK0 `PROC1_INTE`·`PROC1_INTF`·`PROC1_INTS`가 core1의 IO_IRQ_BANK0 라인을 정한다. SYSCFG `PROC0_NMI_MASK`·`PROC1_NMI_MASK`가 고른 IRQ가 각 코어의 NMI가 된다. 전에는 값만 저장했다.
 - 동작 변경: bootrom을 실은 칩에서 core1이 bootrom 코드를 실행한다. 가짜 bootrom을 싣고 `step()`·`execute()`를 쓰는 테스트는 core1을 PSM `FRCE_OFF.PROC1`로 꺼야 이전과 같다.
 - GDB 서버: 단계 실행(`vCont;s`) 중에 `BKPT`를 실행하면 정지 응답을 두 번 보내던 문제를 고친다. 이제 단계 응답 하나만 보낸다.
+- GDB 서버: 코어를 스레드로 보인다. core0이 스레드 1, core1이 스레드 2다. `qfThreadInfo`·`qC`·`Hg`·`T`와 `vCont;s:N`을 처리한다. 정지 응답이 `S05`·`S02` 대신 `T05thread:N;`·`T02thread:N;`이다. core1이 실행하는 코드의 중단점도 건너뛰어 계속 실행할 수 있다.
+- `RP2040.step(core)`가 단계 실행할 코어를 받는다. 기본값은 core0이다. `RP2040.stepAlone(core)`는 다른 코어를 멈춰 둔 채 `core`만 명령 하나를 실행한다.

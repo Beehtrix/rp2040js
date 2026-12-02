@@ -89,3 +89,210 @@ describe('GDBServer 정지', () => {
     expect(core0.PC).toBe(0x20000002);
   });
 });
+
+/** 가짜 bootrom을 실어 core1을 실행 대상으로 만든다. 두 코어는 NOP과 BKPT를 실행할 수 있다. */
+function createDualCoreServer() {
+  const { rp2040, server } = createServer();
+  const rom = new Uint32Array(64);
+  rom[0] = 0x20041000;
+  rom[1] = 0x101;
+  rp2040.loadBootrom(rom);
+  const replies: string[] = [];
+  new GDBConnection(server, (reply) => replies.push(reply));
+  replies.length = 0;
+  return { rp2040, server, replies };
+}
+
+const NOP = 0xbf00;
+const BKPT = 0xbe00;
+const SIO_CPUID = 0xd0000000;
+
+describe('GDBServer 스레드(코어)', () => {
+  it('스레드 목록은 core0을 1, core1을 2로 알린다', () => {
+    const { server } = createDualCoreServer();
+    expect(server.processGDBMessage('qfThreadInfo')).toBe(gdbMessage('m1,2'));
+    expect(server.processGDBMessage('qsThreadInfo')).toBe(gdbMessage('l'));
+    expect(server.processGDBMessage('T2')).toBe(gdbMessage('OK'));
+    expect(server.processGDBMessage('T3')).toBe(gdbMessage('E01'));
+  });
+
+  it('Hg2 뒤의 레지스터 읽기와 쓰기는 core1 레지스터를 쓴다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    core0.registers[0] = 0x11111111;
+    core1.registers[0] = 0x22222222;
+    expect(server.processGDBMessage('Hg2')).toBe(gdbMessage('OK'));
+    expect(server.processGDBMessage('p0')).toBe(gdbMessage('22222222'));
+    expect(server.processGDBMessage('g')?.slice(1, 9)).toBe('22222222');
+    server.processGDBMessage('P1=78563412');
+    expect(core1.registers[1]).toBe(0x12345678);
+    expect(core0.registers[1]).not.toBe(0x12345678);
+    expect(server.processGDBMessage('Hg1')).toBe(gdbMessage('OK'));
+    expect(server.processGDBMessage('p0')).toBe(gdbMessage('11111111'));
+  });
+
+  it('없는 스레드를 고르면 오류로 답하고 선택을 바꾸지 않는다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    rp2040.cores[1].registers[0] = 0x22222222;
+    server.processGDBMessage('Hg2');
+    expect(server.processGDBMessage('Hg3')).toBe(gdbMessage('E01'));
+    expect(server.processGDBMessage('p0')).toBe(gdbMessage('22222222'));
+  });
+
+  it('Hg2 뒤의 메모리 읽기는 core1 관점으로 SIO를 읽는다', () => {
+    const { server } = createDualCoreServer();
+    expect(server.processGDBMessage(`m${SIO_CPUID.toString(16)},4`)).toBe(gdbMessage('00000000'));
+    server.processGDBMessage('Hg2');
+    expect(server.processGDBMessage(`m${SIO_CPUID.toString(16)},4`)).toBe(gdbMessage('01000000'));
+  });
+
+  it('core1의 BKPT 정지는 스레드 2로 알리고 Hg0 레지스터는 core1 것이다', () => {
+    const { rp2040, server, replies } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, BKPT);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.executeInstruction();
+    expect(replies).toEqual([gdbMessage('T05thread:2;')]);
+    expect(server.processGDBMessage('?')).toBe(gdbMessage('T05thread:2;'));
+    expect(server.processGDBMessage('qC')).toBe(gdbMessage('QC2'));
+    server.processGDBMessage('Hg0');
+    expect(server.processGDBMessage('pf')).toBe(gdbMessage('00100020'));
+  });
+
+  it('처음 정지 상태는 스레드 1이다', () => {
+    const { server } = createDualCoreServer();
+    expect(server.processGDBMessage('?')).toBe(gdbMessage('T05thread:1;'));
+    expect(server.processGDBMessage('qC')).toBe(gdbMessage('QC1'));
+  });
+
+  it('vCont;s:2;c는 core1을 한 명령 진행하고 core1 레지스터로 단계 응답을 낸다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    // core1이 반 명령만큼 앞서 있어 core0이 한 번 실행한 뒤 core1 차례가 온다
+    core1.aheadNanos = 4;
+    const reply = server.processGDBMessage('vCont;s:2;c');
+    expect(core1.PC).toBe(0x20001002);
+    expect(core0.PC).toBe(0x20000002);
+    expect(reply).toContain('0f:02100020;');
+    expect(reply).toContain('thread:2;reason:trace;');
+    expect(server.processGDBMessage('qC')).toBe(gdbMessage('QC2'));
+  });
+
+  it('스레드를 적지 않은 vCont;s는 마지막으로 정지한 스레드를 단계 실행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, BKPT);
+    core1.PC = 0x20001000;
+    core1.executeInstruction();
+    rp2040.writeUint16(0x20001000, NOP);
+    rp2040.writeUint16(0x20000000, NOP);
+    core0.PC = 0x20000000;
+    const reply = server.processGDBMessage('vCont;s');
+    expect(core1.PC).toBe(0x20001002);
+    expect(reply).toContain('thread:2;reason:trace;');
+  });
+
+  it('vCont;s:2;c 중 core0이 BKPT를 실행하면 스레드 1의 정지로 알린다', () => {
+    const { rp2040, server, replies } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, BKPT);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    // core1이 앞서 있어 core0 차례가 먼저 온다
+    core1.aheadNanos = 8;
+    const reply = server.processGDBMessage('vCont;s:2;c');
+    expect(core0.PC).toBe(0x20000000);
+    expect(reply).toContain('thread:1;');
+    expect(reply).not.toContain('reason:trace');
+    expect(replies).toEqual([]);
+    expect(server.processGDBMessage('qC')).toBe(gdbMessage('QC1'));
+  });
+
+  it('vCont;s:2는 core1만 실행하고 core0은 멈춰 둔다', () => {
+    const { rp2040, server, replies } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, BKPT);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    // core1이 앞서 있어도 core0은 실행하지 않는다
+    core1.aheadNanos = 8;
+    const reply = server.processGDBMessage('vCont;s:2');
+    expect(core1.PC).toBe(0x20001002);
+    expect(core0.PC).toBe(0x20000000);
+    expect(reply).toContain('thread:2;reason:trace;');
+    expect(replies).toEqual([]);
+  });
+
+  it('vCont;S05:2;c는 신호를 무시하고 core1을 단계 실행한다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    const reply = server.processGDBMessage('vCont;S05:2;c');
+    expect(core1.PC).toBe(0x20001002);
+    expect(reply).toContain('thread:2;reason:trace;');
+  });
+
+  it('Hg1을 고른 뒤에도 core1의 정지 알림 뒤 레지스터 읽기는 core1 것이다', () => {
+    // GDB는 thread:N 정지 응답을 받으면 서버의 현재 스레드가 N이 됐다고 보고 Hg를 다시 보내지 않는다
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, BKPT);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    server.processGDBMessage('Hg1');
+    core1.executeInstruction();
+    expect(server.processGDBMessage('pf')).toBe(gdbMessage('00100020'));
+  });
+
+  it('Hg1을 고른 뒤에도 vCont;s:2 단계 응답 뒤 레지스터 읽기는 core1 것이다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    server.processGDBMessage('Hg1');
+    server.processGDBMessage('vCont;s:2');
+    expect(server.processGDBMessage('pf')).toBe(gdbMessage('02100020'));
+  });
+
+  it('Ctrl-C 정지는 마지막으로 정지한 스레드를 알리고 레지스터 읽기도 그 코어로 맞춘다', () => {
+    const { rp2040, server, replies } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, BKPT);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.executeInstruction();
+    server.processGDBMessage('Hg1');
+    replies.length = 0;
+    const connection = new GDBConnection(server, (reply) => replies.push(reply));
+    replies.length = 0;
+    connection.feedData('\x03');
+    expect(replies).toEqual([gdbMessage('T02thread:2;')]);
+    expect(server.processGDBMessage('pf')).toBe(gdbMessage('00100020'));
+  });
+
+  it('core1의 중단점은 지우고 단계 실행한 뒤 다시 넣으면 건너뛴다', () => {
+    const { rp2040, server } = createDualCoreServer();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20000000, NOP);
+    rp2040.writeUint16(0x20001000, BKPT);
+    rp2040.writeUint16(0x20001002, NOP);
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.executeInstruction();
+    // GDB가 중단점을 지우고(원래 명령 NOP) 정지한 스레드를 단계 실행한다
+    server.processGDBMessage('M20001000,2:00bf');
+    server.processGDBMessage('vCont;s:2');
+    expect(core1.PC).toBe(0x20001002);
+  });
+});

@@ -146,6 +146,8 @@ export class GDBClient {
     if (!response.startsWith('T') && !response.startsWith('S')) {
       throw new Error(`Invalid singleStep response: ${response}`);
     }
+    // 단계 중 core1이 BKPT로 멈추면 서버의 레지스터 대상이 스레드 2로 바뀐다. 이 클라이언트는 core0만 본다.
+    await this.sendCommand('Hg1');
   }
 
   async readMemory(address: number, length: number) {

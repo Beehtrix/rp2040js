@@ -257,6 +257,70 @@ describe('CoreScheduler', () => {
     expect(core1.PC).toBe(CODE[1]);
   });
 
+  it('step(core1)은 core1이 명령 하나를 실행할 때까지 돌고 사이에 core0도 실행한다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    // 같은 시각이면 core0 차례가 먼저 온다
+    rp2040.step(core1);
+    expect(core1.PC).toBe(CODE[1] + 2);
+    expect(core0.PC).toBe(CODE[0] + 2);
+    expect(rp2040.clock.nanos).toBe(0);
+  });
+
+  it('core1이 잠들어 있으면 step(core1)은 core1의 executeInstruction 한 번이다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    core1.waiting = true;
+    rp2040.step(core1);
+    expect(core1.PC).toBe(CODE[1] + 2);
+    expect(core0.PC).toBe(CODE[0]);
+  });
+
+  it('core1이 잡혀 있으면 step(core1)은 아무 명령도 실행하지 않는다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    holdCore1(rp2040);
+    const core1PC = core1.PC;
+    rp2040.step(core1);
+    expect(core1.PC).toBe(core1PC);
+    expect(core0.PC).toBe(CODE[0]);
+  });
+
+  it('step(core1) 중 core0이 core1을 리셋으로 잡으면 step은 끝난다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    // str r1, [r0] 로 PSM FRCE_OFF.PROC1을 켜고 b . 로 제자리를 돈다
+    rp2040.writeUint16(CODE[0], 0x6001);
+    rp2040.writeUint16(CODE[0] + 2, 0xe7fe);
+    core0.registers[0] = 0x40010004;
+    core0.registers[1] = 1 << 16;
+    core1.aheadNanos = 8;
+    rp2040.step(core1);
+    expect(rp2040.core1Held).toBe(true);
+    expect(core0.PC).toBe(CODE[0] + 2);
+  });
+
+  it('stepAlone(core1)은 core1만 명령 하나를 실행하고 core1 시각을 늘린다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    core1.aheadNanos = 8;
+    rp2040.stepAlone(core1);
+    expect(core1.PC).toBe(CODE[1] + 2);
+    expect(core0.PC).toBe(CODE[0]);
+    expect(core1.aheadNanos).toBeGreaterThan(8);
+    expect(rp2040.clock.nanos).toBe(0);
+  });
+
+  it('core1이 잡혀 있으면 stepAlone(core1)은 아무 명령도 실행하지 않는다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    holdCore1(rp2040);
+    const core1PC = core1.PC;
+    rp2040.stepAlone(core1);
+    expect(core1.PC).toBe(core1PC);
+    expect(core0.PC).toBe(CODE[0]);
+  });
+
   it('시계 알람 콜백 안의 SIO 접근은 core0으로 본다', () => {
     const sim = new Simulator(new MockClock());
     setupBothCores(sim.rp2040);

@@ -4,7 +4,7 @@
  * Copyright (C) 2021, Uri Shaked
  */
 
-import { SYSM_CONTROL, SYSM_MSP, SYSM_PRIMASK, SYSM_PSP } from '../cortex-m0-core.js';
+import { CortexM0Core, SYSM_CONTROL, SYSM_MSP, SYSM_PRIMASK, SYSM_PSP } from '../cortex-m0-core.js';
 import { ConsoleLogger, LogLevel, Logger } from '../utils/logging.js';
 import { GDBConnection } from './gdb-connection.js';
 import { IGDBTarget } from './gdb-target.js';
@@ -16,8 +16,8 @@ import {
   gdbMessage,
 } from './gdb-utils.js';
 
-export const STOP_REPLY_SIGINT = 'S02';
-export const STOP_REPLY_TRAP = 'S05';
+/** GDB 스레드 번호. core0이 1, core1이 2다. OpenOCD의 RP2040 설정도 코어를 이 번호로 보인다. */
+const THREAD_IDS = [1, 2] as const;
 
 /* string value: armv6m-none-unknown-eabi */
 const lldbTriple = '61726d76366d2d6e6f6e652d756e6b6e6f776e2d65616269';
@@ -83,19 +83,38 @@ export class GDBServer {
   private readonly connections = new Set<GDBConnection>();
   // vCont;s 처리 중이면 true다. 그동안 BKPT 정지는 단계 응답으로만 알린다.
   private stepping = false;
+  // 단계 실행 중인 스레드와, 그동안 BKPT를 실행한 다른 스레드(없으면 0)
+  private stepThread = 0;
+  private stepBreakThread = 0;
+  // 마지막으로 정지한 스레드. 정지 응답과 qC가 알린다.
+  private stopThread = 1;
+  // Hg로 고른 스레드. 0이면 정지한 스레드다. 레지스터와 메모리 접근이 이 코어를 쓴다.
+  private registerThread = 0;
 
   constructor(readonly target: IGDBTarget) {}
 
   processGDBMessage(cmd: string) {
     const { rp2040 } = this.target;
-    const { core } = rp2040;
-    if (cmd === 'Hg0') {
-      return gdbMessage('OK');
-    }
+    const core = this.registerCore;
 
     switch (cmd[0]) {
       case '?':
-        return gdbMessage(STOP_REPLY_TRAP);
+        return gdbMessage(this.stopReply());
+
+      case 'H': {
+        // Hg는 레지스터·메모리 접근 대상, Hc는 c·s 패킷 대상을 고른다. -1(전체)과 0(아무거나)은 정지한 스레드다.
+        const threadId = this.parseThreadId(cmd.substring(2));
+        if (threadId === null) {
+          return gdbMessage('E01');
+        }
+        if (cmd[1] === 'g') {
+          this.registerThread = threadId;
+        }
+        return gdbMessage('OK');
+      }
+
+      case 'T':
+        return gdbMessage(this.coreOf(parseInt(cmd.substring(1), 16)) ? 'OK' : 'E01');
 
       case 'q':
         // Query things
@@ -104,6 +123,15 @@ export class GDBServer {
         }
         if (cmd === 'qAttached') {
           return gdbMessage('1');
+        }
+        if (cmd === 'qfThreadInfo') {
+          return gdbMessage('m' + THREAD_IDS.join(','));
+        }
+        if (cmd === 'qsThreadInfo') {
+          return gdbMessage('l');
+        }
+        if (cmd === 'qC') {
+          return gdbMessage(`QC${this.stopThread.toString(16)}`);
         }
         if (cmd.startsWith('qXfer:features:read:target.xml')) {
           return gdbMessage('l' + targetXML);
@@ -129,26 +157,32 @@ export class GDBServer {
         if (cmd === 'vCont?') {
           return gdbMessage('vCont;c;C;s;S');
         }
-        if (cmd.startsWith('vCont;c')) {
-          if (!this.target.executing) {
-            this.target.execute();
+        if (cmd.startsWith('vCont;')) {
+          // 예: vCont;s:2;c 는 스레드 2를 단계 실행하고 나머지는 계속한다.
+          // 단계 실행 중에는 다른 코어도 실행 순서대로 함께 진행한다. 다른 코어만 멈추는 실행은 지원하지 않는다.
+          // 신호를 실은 S·C 액션은 신호를 무시하고 s·c로 처리한다.
+          const actions = cmd.substring(6).split(';');
+          const stepAction = actions.find((action) => action[0].toLowerCase() === 's');
+          const othersContinue = actions.some(
+            (action) => action[0].toLowerCase() === 'c' && !action.includes(':'),
+          );
+          if (stepAction) {
+            const target = stepAction.split(':')[1];
+            const threadId = this.parseThreadId(target ?? '0');
+            if (threadId === null) {
+              return gdbMessage('E01');
+            }
+            // 스레드를 적은 단계 실행에 나머지 스레드의 계속(c)이 없으면 다른 코어는 멈춰 있어야 한다.
+            // GDB는 중단점을 건너뛸 때 이렇게 보내고, 그 사이 다른 스레드의 정지를 받으면 내부 오류를 낸다.
+            const alone = target !== undefined && !othersContinue;
+            return gdbMessage(this.stepThreadOnce(threadId || this.stopThread, alone));
           }
-          return;
-        }
-        if (cmd.startsWith('vCont;s')) {
-          // 단계 실행 중의 BKPT는 아래 단계 응답이 정지를 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다.
-          this.stepping = true;
-          try {
-            rp2040.step();
-          } finally {
-            this.stepping = false;
+          if (actions.some((action) => action[0].toLowerCase() === 'c')) {
+            if (!this.target.executing) {
+              this.target.execute();
+            }
+            return;
           }
-          const registerStatus = [];
-          for (let i = 0; i < 17; i++) {
-            const value = i === 16 ? core.xPSR : core.registers[i];
-            registerStatus.push(`${encodeHexByte(i)}:${encodeHexUint32(value)}`);
-          }
-          return gdbMessage(`T05${registerStatus.join(';')};reason:trace;`);
         }
         break;
 
@@ -243,9 +277,11 @@ export class GDBServer {
         const address = parseInt(params[0], 16);
         const length = parseInt(params[1], 16);
         let result = '';
-        for (let i = 0; i < length; i++) {
-          result += encodeHexByte(rp2040.readUint8(address + i));
-        }
+        this.withCurrentCore(core, () => {
+          for (let i = 0; i < length; i++) {
+            result += encodeHexByte(rp2040.readUint8(address + i));
+          }
+        });
         return gdbMessage(result);
       }
 
@@ -258,20 +294,22 @@ export class GDBServer {
         // 정렬된 4바이트는 32비트 쓰기 하나로 보낸다. SIO·PPB는 워드 접근만 받고(§2.4.3.4),
         // 주변장치는 바이트 쓰기를 32비트로 복제해 받기 때문이다(§2.1.4).
         let i = 0;
-        while (i < data.length) {
-          const target = (address + i) >>> 0;
-          if ((target & 3) === 0 && i + 4 <= data.length) {
-            const value =
-              (data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) >>> 0;
-            this.debug(`Write ${value.toString(16)} to ${target.toString(16)}`);
-            rp2040.writeUint32(target, value);
-            i += 4;
-          } else {
-            this.debug(`Write ${data[i].toString(16)} to ${target.toString(16)}`);
-            rp2040.writeUint8(target, data[i]);
-            i++;
+        this.withCurrentCore(core, () => {
+          while (i < data.length) {
+            const target = (address + i) >>> 0;
+            if ((target & 3) === 0 && i + 4 <= data.length) {
+              const value =
+                (data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24)) >>> 0;
+              this.debug(`Write ${value.toString(16)} to ${target.toString(16)}`);
+              rp2040.writeUint32(target, value);
+              i += 4;
+            } else {
+              this.debug(`Write ${data[i].toString(16)} to ${target.toString(16)}`);
+              rp2040.writeUint8(target, data[i]);
+              i++;
+            }
           }
-        }
+        });
         return gdbMessage('OK');
       }
     }
@@ -284,16 +322,102 @@ export class GDBServer {
     this.connections.add(connection);
     rp2040.onBreak = () => {
       this.target.stop();
-      // BKPT를 실행한 코어의 PC만 되돌린다. GDB가 보여 주는 레지스터는 core0 것이다.
+      // BKPT를 실행한 코어의 PC만 되돌린다
       const core = rp2040.currentCore;
       core.PC -= core.breakRewind;
+      const threadId = THREAD_IDS[rp2040.cores.indexOf(core)];
       if (this.stepping) {
+        // 단계 실행한 스레드가 아니면 단계 응답 대신 이 스레드의 정지로 알린다
+        if (threadId !== this.stepThread) {
+          this.stepBreakThread = threadId;
+        }
         return;
       }
+      this.setStopThread(threadId);
       for (const connection of this.connections) {
-        connection.onBreakpoint();
+        connection.onBreakpoint(threadId);
       }
     };
+  }
+
+  /** Ctrl-C로 멈췄다. 정지 응답을 돌려준다. 정지 스레드는 마지막으로 정지한 스레드 그대로다. */
+  interruptStopReply() {
+    this.setStopThread(this.stopThread);
+    return `T02thread:${this.stopThread.toString(16)};`;
+  }
+
+  /**
+   * all-stop 모드의 GDB는 thread:N 정지 응답을 받으면 서버의 현재 스레드(Hg)도 N이 됐다고 보고
+   * Hg를 다시 보내지 않는다(gdb remote.c record_currthread). 그래서 정지를 알릴 때마다 Hg 선택도 맞춘다.
+   */
+  private setStopThread(threadId: number) {
+    this.stopThread = threadId;
+    this.registerThread = threadId;
+  }
+
+  /** 스레드 하나를 한 명령 진행하고 정지 응답을 돌려준다. `alone`이면 다른 코어는 실행하지 않는다. */
+  private stepThreadOnce(threadId: number, alone: boolean) {
+    const { rp2040 } = this.target;
+    const core = this.coreOf(threadId)!;
+    // 단계 실행 중의 BKPT는 이 응답이 정지를 알린다. 따로 알리면 GDB가 정지 응답을 두 번 받는다.
+    this.stepping = true;
+    this.stepThread = threadId;
+    this.stepBreakThread = 0;
+    try {
+      if (alone) {
+        rp2040.stepAlone(core);
+      } else {
+        rp2040.step(core);
+      }
+    } finally {
+      this.stepping = false;
+    }
+    if (this.stepBreakThread) {
+      this.setStopThread(this.stepBreakThread);
+      return this.stopReply();
+    }
+    this.setStopThread(threadId);
+    const registerStatus = [];
+    for (let i = 0; i < 17; i++) {
+      const value = i === 16 ? core.xPSR : core.registers[i];
+      registerStatus.push(`${encodeHexByte(i)}:${encodeHexUint32(value)}`);
+    }
+    return `T05${registerStatus.join(';')};thread:${threadId.toString(16)};reason:trace;`;
+  }
+
+  private stopReply() {
+    return `T05thread:${this.stopThread.toString(16)};`;
+  }
+
+  private coreOf(threadId: number): CortexM0Core | undefined {
+    const index = THREAD_IDS.indexOf(threadId as (typeof THREAD_IDS)[number]);
+    return index < 0 ? undefined : this.target.rp2040.cores[index];
+  }
+
+  /** Hg로 고른 코어. 고르지 않았으면(0) 마지막으로 정지한 코어다. */
+  private get registerCore() {
+    return this.coreOf(this.registerThread || this.stopThread)!;
+  }
+
+  /** -1과 0은 0으로 돌려준다. 없는 스레드면 null이다. */
+  private parseThreadId(text: string) {
+    if (text === '-1' || text === '0') {
+      return 0;
+    }
+    const threadId = parseInt(text, 16);
+    return this.coreOf(threadId) ? threadId : null;
+  }
+
+  /** SIO·PPB가 코어별로 다르므로 메모리 접근은 고른 코어의 관점으로 한다. */
+  private withCurrentCore(core: CortexM0Core, access: () => void) {
+    const { rp2040 } = this.target;
+    const previous = rp2040.currentCore;
+    rp2040.currentCore = core;
+    try {
+      access();
+    } finally {
+      rp2040.currentCore = previous;
+    }
   }
 
   removeConnection(connection: GDBConnection) {

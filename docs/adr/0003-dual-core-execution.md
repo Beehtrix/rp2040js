@@ -18,7 +18,7 @@ RP2040에는 Cortex-M0+ 코어가 둘 있다. rp2040js는 두 코어를 모두 `
 
 ## 범위 밖
 
-- GDB 서버의 core1 지원. GDB는 core0만 본다.
+- GDB 서버의 core1 지원. 이 결정 당시에는 GDB가 core0만 봤다. 이후 코어를 GDB 스레드로 보이게 했다. 계약은 [멀티코어](../design/06-multicore.md)의 "공개 API" 절에 있다.
 - 두 코어가 같은 SRAM 뱅크에 동시에 접근할 때 생기는 버스 경합 지연.
 - PSM으로 core0 전원을 끄는 동작.
 - RP2350.

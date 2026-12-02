@@ -465,18 +465,22 @@ export class RP2040 {
   }
 
   /**
-   * core0이 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 core1의 차례가 오면 core1도 실행한다.
-   * 시계는 진행하지 않는다. GDB 단일 단계 실행이 한 번에 core0 PC가 한 명령 진행한다고 가정한다.
-   * core0이 실행 대상이 아니면(WFI·WFE·lockup) core0의 `executeInstruction()`을 한 번 부른다.
+   * `core`가 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 다른 코어의 차례가 오면 그 코어도 실행한다.
+   * 시계는 진행하지 않는다. GDB 단일 단계 실행이 한 번에 고른 코어의 PC가 한 명령 진행한다고 가정한다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   * 리셋으로 잡혀 있는 core1은 실행하지 않는다.
    */
-  step() {
+  step(core: CortexM0Core = this.core) {
     // dormant 중에는 클록이 멈춰 있다. 명령을 실행하지 않는다.
     if (this.core.dormant) {
       return;
     }
+    if (core !== this.core && this.core1Held) {
+      return;
+    }
     const { scheduler } = this;
-    if (!scheduler.isRunnable(this.core)) {
-      this.core.executeInstruction();
+    if (!scheduler.isRunnable(core)) {
+      core.executeInstruction();
       return;
     }
     const cycleNanos = 1e9 / this.clocks.frequency('sys');
@@ -484,9 +488,32 @@ export class RP2040 {
       const ran = scheduler.runNext(cycleNanos);
       // 시계 대신 코어 시각만 줄여 두 코어의 앞선 정도를 유지한다
       scheduler.advance(scheduler.clockLead);
-      if (ran === this.core || ran === null) {
+      // 다른 코어가 core를 재우거나 잡았으면(예: PSM FRCE_OFF.PROC1) 더 기다리지 않는다
+      if (ran === core || ran === null || !scheduler.isRunnable(core)) {
         return;
       }
     }
+  }
+
+  /**
+   * `core`만 명령 하나를 실행한다. 다른 코어는 멈춰 있다. 시계는 진행하지 않는다.
+   * GDB가 한 스레드만 단계 실행할 때(`vCont;s:N`) 쓴다. 실행한 코어는 그만큼 다른 코어보다 앞선다.
+   * `core`가 실행 대상이 아니면(WFI·WFE·lockup) 그 코어의 `executeInstruction()`을 한 번 부른다.
+   * 리셋으로 잡혀 있는 core1은 실행하지 않는다.
+   */
+  stepAlone(core: CortexM0Core) {
+    if (this.core.dormant) {
+      return;
+    }
+    if (core !== this.core && this.core1Held) {
+      return;
+    }
+    const { scheduler } = this;
+    if (!scheduler.isRunnable(core)) {
+      core.executeInstruction();
+      return;
+    }
+    scheduler.run(core, 1e9 / this.clocks.frequency('sys'));
+    scheduler.advance(scheduler.clockLead);
   }
 }
