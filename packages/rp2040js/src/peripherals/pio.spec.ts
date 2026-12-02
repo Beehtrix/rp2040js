@@ -16,6 +16,7 @@ import {
   PIO_DEST_EXEC,
   PIO_DEST_NULL,
   PIO_DEST_PC,
+  PIO_DEST_PINDIRS,
   PIO_DEST_PINS,
   PIO_DEST_X,
   PIO_DEST_Y,
@@ -114,6 +115,7 @@ const FDEBUG_TXOVER = 1 << 16;
 const FDEBUG_RXUNDER = 1 << 8;
 
 const DBG_PADOUT = 0x5020003c;
+const DBG_PADOE = 0x50200040;
 
 const SET_COUNT_SHIFT = 26;
 const SET_COUNT_BASE = 5;
@@ -171,6 +173,48 @@ describe('PIO', () => {
     await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_X, 8));
     await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_DEST_PINS, PIO_OP_NONE, PIO_SRC_X));
     expect(await cpu.readUint32(DBG_PADOUT)).toBe(8);
+  });
+
+  describe('핀 범위가 GPIO31을 넘을 때 (§3.5.6.1)', () => {
+    it('SET PINS가 GPIO31 다음 GPIO0으로 이어진다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_PINCTRL, (5 << SET_COUNT_SHIFT) | (30 << SET_COUNT_BASE));
+      await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b11111));
+      // 데이터 비트 0~4는 GPIO30, 31, 0, 1, 2에 간다. GPIO30·31은 칩에 없어 값이 남지 않는다.
+      expect(await cpu.readUint32(DBG_PADOUT)).toBe(0b00111);
+    });
+
+    it('SET PINS의 하위 비트만 GPIO31에 가고 나머지는 GPIO0으로 이어진다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_PINCTRL, (2 << SET_COUNT_SHIFT) | (31 << SET_COUNT_BASE));
+      await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b10));
+      expect(await cpu.readUint32(DBG_PADOUT)).toBe(0b1);
+    });
+
+    it('SET PINDIRS가 GPIO31 다음 GPIO0으로 이어진다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_PINCTRL, (5 << SET_COUNT_SHIFT) | (30 << SET_COUNT_BASE));
+      await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0b11111));
+      expect(await cpu.readUint32(DBG_PADOE)).toBe(0b00111);
+    });
+
+    it('OUT_COUNT가 32이고 OUT_BASE가 0이 아니면 데이터가 OUT_BASE만큼 회전해 GPIO에 간다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_PINCTRL, (32 << OUT_COUNT_SHIFT) | 4);
+      await cpu.writeUint32(SM0_INSTR, pioSET(PIO_DEST_X, 0xf));
+      await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_DEST_PINS, PIO_OP_NONE, PIO_SRC_X));
+      // 데이터 비트 0~3이 GPIO4~7에 간다
+      expect(await cpu.readUint32(DBG_PADOUT)).toBe(0xf0);
+    });
+
+    it('OUT_COUNT가 32이면 데이터 비트 28~31이 GPIO0~3으로 이어진다', async () => {
+      await resetStateMachines();
+      await cpu.writeUint32(SM0_PINCTRL, (32 << OUT_COUNT_SHIFT) | 4);
+      await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_DEST_X, PIO_OP_INVERT, PIO_SRC_NULL));
+      await cpu.writeUint32(SM0_INSTR, pioMOV(PIO_DEST_PINS, PIO_OP_NONE, PIO_SRC_X));
+      // X = 0xffffffff. 모든 GPIO가 켜진다.
+      expect(await cpu.readUint32(DBG_PADOUT)).toBe(VALID_PINS_MASK);
+    });
   });
 
   it('should execute a `MOV PINS, ~X` instruction', async () => {

@@ -90,6 +90,17 @@ function irqIndex(irq: number, machineIndex: number): number {
   return rel ? (irq & 0x4) | (((irq & 0x3) + machineIndex) & 0x3) : irq & 0x7;
 }
 
+/**
+ * `firstPin`에서 시작해 `count`개 핀에 쓰는 마스크와, 그 위치로 돌린 `value`를 만든다.
+ * 핀 번호는 GPIO31 다음에 GPIO0으로 이어진다(§3.5.6.1). `count`가 32 이상이면 32핀 전체다.
+ */
+function pinWindow(value: number, firstPin: number, count: number) {
+  const base = count >= 32 ? 0xffffffff : (1 << count) - 1;
+  const rotate = (x: number) => (firstPin ? (x << firstPin) | (x >>> (32 - firstPin)) : x);
+  const mask = rotate(base);
+  return { mask, shifted: rotate(value) & mask };
+}
+
 const dreqRx0 = [
   DREQChannel.DREQ_PIO0_RX0,
   DREQChannel.DREQ_PIO0_RX1,
@@ -1386,17 +1397,13 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   }
 
   pinValuesChanged(value: number, firstPin: number, count: number) {
-    // TODO: wrapping after pin 31
-    const mask = count > 31 ? 0xffffffff : ((1 << count) - 1) << firstPin;
-    const newValue = ((this.pinValues & ~mask) | ((value << firstPin) & mask)) & 0x3fffffff;
-    this.pinValues = newValue;
+    const { mask, shifted } = pinWindow(value, firstPin, count);
+    this.pinValues = ((this.pinValues & ~mask) | shifted) & 0x3fffffff;
   }
 
   pinDirectionsChanged(value: number, firstPin: number, count: number) {
-    // TODO: wrapping after pin 31
-    const mask = count > 31 ? 0xffffffff : ((1 << count) - 1) << firstPin;
-    const newValue = ((this.pinDirections & ~mask) | ((value << firstPin) & mask)) & 0x3fffffff;
-    this.pinDirections = newValue;
+    const { mask, shifted } = pinWindow(value, firstPin, count);
+    this.pinDirections = ((this.pinDirections & ~mask) | shifted) & 0x3fffffff;
   }
 
   irqUpdated() {
