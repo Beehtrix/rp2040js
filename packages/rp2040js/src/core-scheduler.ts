@@ -21,11 +21,11 @@ export class CoreScheduler {
     return this.halted;
   }
 
-  /** `core`를 디버거 정지 상태로 두거나 푼다. watchdog의 `PAUSE_DBG0`·`PAUSE_DBG1`이 이 상태를 따른다. */
+  /** `core`를 디버거 정지 상태로 두거나 푼다. watchdog의 `PAUSE_DBG0`·`PAUSE_DBG1`과 TIMER의 `DBGPAUSE`가 이 상태를 따른다. */
   setDebugHalted(core: CortexM0Core, halted: boolean) {
     if (this.halted[core.index] !== halted) {
       this.halted[core.index] = halted;
-      this.rp2040.watchdog.updateRunning();
+      this.rp2040.debugHaltChanged();
     }
   }
 

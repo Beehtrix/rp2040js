@@ -253,3 +253,26 @@ describe('Simulator 알람 없는 대기', () => {
     },
   );
 });
+
+describe('Simulator 실행 중 예외', () => {
+  it('실행 루프에서 예외가 나면 멈춘 상태로 남고 다음 execute()로 다시 실행할 수 있다', () => {
+    const { sim, rp2040 } = createSimulator();
+    // NOP 4개 뒤에 제자리 분기(b .)를 두어 빈 메모리를 실행하지 않게 한다
+    rp2040.writeUint16(0x20000008, 0xe7fe);
+    let fail = true;
+    sim.clock
+      .createAlarm(() => {
+        if (fail) {
+          throw new Error('알람 처리 실패');
+        }
+      })
+      .schedule(1000);
+    expect(() => sim.execute()).toThrow('알람 처리 실패');
+    expect(sim.executing).toBe(false);
+    expect(sim.executeTimer).toBe(null);
+    fail = false;
+    sim.execute();
+    expect(sim.executing).toBe(true);
+    sim.stop();
+  });
+});

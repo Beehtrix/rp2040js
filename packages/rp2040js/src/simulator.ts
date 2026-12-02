@@ -13,10 +13,23 @@ export class Simulator implements IGDBTarget {
   }
 
   execute() {
-    const { rp2040, clock } = this;
-
     this.executeTimer = null;
     this.stopped = false;
+    try {
+      this.runLoop();
+    } catch (e) {
+      // 다음 실행을 예약하지 못했으므로 멈춘 상태로 둔다. 실행 중으로 남으면 GDB 서버가 execute()를 다시 부르지 않는다.
+      this.stopped = true;
+      throw e;
+    }
+    if (!this.stopped) {
+      this.executeTimer = setTimeout(() => this.execute(), 0);
+    }
+  }
+
+  /** 명령을 최대 1,000,000개 실행한다. 멈추거나 실행할 것이 없으면 일찍 끝난다. */
+  private runLoop() {
+    const { rp2040, clock } = this;
     // dormant 동안은 명령을 실행하지 않고 시계도 진행하지 않는다(§2.11.3). 루프를 끝내고 아래 타이머로 양보한다.
     // GPIO 입력 같은 외부 쓰기가 core.dormant를 풀면 다음 타이머 실행이 이어서 달린다.
     const { scheduler } = rp2040;
@@ -57,9 +70,6 @@ export class Simulator implements IGDBTarget {
         clock.tick(nanosToNextAlarm);
         i += nanosToNextAlarm / cycleNanos;
       }
-    }
-    if (!this.stopped) {
-      this.executeTimer = setTimeout(() => this.execute(), 0);
     }
   }
 

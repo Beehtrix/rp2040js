@@ -14,7 +14,14 @@ const ALARM1 = 0x14;
 const ALARM2 = 0x18;
 const ALARM3 = 0x1c;
 const ARMED = 0x20;
+const DBGPAUSE = 0x2c;
 const PAUSE = 0x30;
+
+// DBGPAUSE 비트. 리셋값 0x7, 쓸 수 있는 비트는 1·2다(pico-sdk TIMER_DBGPAUSE_RESET·TIMER_DBGPAUSE_BITS).
+const DBGPAUSE_DBG0 = 1 << 1;
+const DBGPAUSE_DBG1 = 1 << 2;
+const DBGPAUSE_WRITABLE = DBGPAUSE_DBG0 | DBGPAUSE_DBG1;
+const DBGPAUSE_RESET = 0x7;
 const INTR = 0x34;
 const INTE = 0x38;
 const INTF = 0x3c;
@@ -44,7 +51,11 @@ export class RPTimer extends BasePeripheral implements Peripheral {
   private intRaw = 0;
   private intEnable = 0;
   private intForce = 0;
+  // 카운터가 멈춰 있는지. PAUSE 레지스터와 디버거 정지(DBGPAUSE) 중 하나라도 멈추라고 하면 멈춘다.
   private paused = false;
+  // PAUSE 레지스터에 쓴 값
+  private pauseRequested = false;
+  private dbgPause = DBGPAUSE_RESET;
   // 타이머 카운터(µs)는 시계(clock)와 분리해 관리한다. PAUSE로 멈출 수 있어야 하기 때문이다.
   // 실행 중: 카운터 = timeBaseMicros + (시계 µs - clockBaseMicros)
   // 정지 중: 카운터 = timeBaseMicros
@@ -86,10 +97,13 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     this.intRaw = 0;
     this.intEnable = 0;
     this.intForce = 0;
-    this.paused = false;
+    this.pauseRequested = false;
+    this.dbgPause = DBGPAUSE_RESET;
     this.pendingTimeLow = 0;
     this.timeBaseMicros = 0;
     this.clockBaseMicros = this.clockMicros;
+    // 디버거 정지는 칩 리셋으로 풀리지 않으므로 리셋 직후에도 따른다
+    this.paused = this.shouldPause();
     this.checkInterrupts();
   }
 
@@ -135,7 +149,10 @@ export class RPTimer extends BasePeripheral implements Peripheral {
         return this.alarms[3].targetMicros;
 
       case PAUSE:
-        return this.paused ? 1 : 0;
+        return this.pauseRequested ? 1 : 0;
+
+      case DBGPAUSE:
+        return this.dbgPause;
 
       case INTR:
         return this.intRaw;
@@ -184,7 +201,12 @@ export class RPTimer extends BasePeripheral implements Peripheral {
         }
         break;
       case PAUSE:
-        this.setPaused(!!(value & 1));
+        this.pauseRequested = !!(value & 1);
+        this.setPaused(this.shouldPause());
+        break;
+      case DBGPAUSE:
+        this.dbgPause = (this.dbgPause & ~DBGPAUSE_WRITABLE) | (value & DBGPAUSE_WRITABLE);
+        this.setPaused(this.shouldPause());
         break;
       case INTR:
         this.intRaw &= ~this.rawWriteValue;
@@ -209,6 +231,24 @@ export class RPTimer extends BasePeripheral implements Peripheral {
     this.timeBaseMicros = micros;
     this.clockBaseMicros = this.clockMicros;
     this.rescheduleAlarms();
+  }
+
+  /** 내부용. 코어의 디버거 정지가 바뀌면 `RP2040`이 부른다. */
+  updateDebugPause() {
+    this.setPaused(this.shouldPause());
+  }
+
+  /**
+   * 데이터시트 §4.6.5 DBGPAUSE: DBG0·DBG1이 켜져 있으면 해당 코어가 디버그 모드인 동안 카운터를 멈춘다.
+   * 디버그 모드는 디버거가 멈춘 코어(`scheduler.debugHalted`)로 본다.
+   */
+  private shouldPause() {
+    const [halted0, halted1] = this.rp2040.scheduler.debugHalted;
+    return (
+      this.pauseRequested ||
+      (!!(this.dbgPause & DBGPAUSE_DBG0) && halted0) ||
+      (!!(this.dbgPause & DBGPAUSE_DBG1) && halted1)
+    );
   }
 
   private setPaused(paused: boolean) {

@@ -19,6 +19,7 @@ const INTS = 0x40054040;
 const TIMERAWH = 0x40054024;
 const TIMERAWL = 0x40054028;
 const PAUSE = 0x40054030;
+const DBGPAUSE = 0x4005402c;
 
 function createTimerTest() {
   const clock = new MockClock();
@@ -77,6 +78,61 @@ describe('RPTimer', () => {
       rp2040.writeUint32(INTF, 0x4);
       // The corresponding interrupt bit should be 1
       expect(rp2040.readUint32(INTS)).toEqual(0x4);
+    });
+  });
+
+  // 데이터시트 §4.6.5 DBGPAUSE: DBG0·DBG1이 켜져 있으면 해당 코어가 디버그 모드(디버거 정지)인 동안 카운터를 멈춘다.
+  // 리셋값은 0x7이다(pico-sdk TIMER_DBGPAUSE_RESET). 쓸 수 있는 비트는 1·2다(TIMER_DBGPAUSE_BITS 0x6).
+  describe('DBGPAUSE', () => {
+    it('리셋값은 0x7이고 쓰기는 DBG0·DBG1 비트만 바꾼다', () => {
+      const { rp2040 } = createTimerTest();
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x7);
+      rp2040.writeUint32(DBGPAUSE, 0);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x1);
+      rp2040.writeUint32(DBGPAUSE, 0x4);
+      expect(rp2040.readUint32(DBGPAUSE)).toBe(0x5);
+    });
+
+    it('core0이 디버거로 멈춘 동안 카운터와 알람이 멈추고 풀리면 이어 센다', () => {
+      const { rp2040, advanceMicros } = createTimerTest();
+      advanceMicros(12);
+      rp2040.writeUint32(ALARM0, 20);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[0], true);
+      advanceMicros(17);
+      expect([rp2040.readUint32(TIMERAWL), rp2040.readUint32(INTR)]).toEqual([12, 0]);
+      // PAUSE 레지스터는 펌웨어가 쓴 값만 보인다
+      expect(rp2040.readUint32(PAUSE)).toBe(0);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[0], false);
+      advanceMicros(8);
+      expect([rp2040.readUint32(TIMERAWL), rp2040.readUint32(INTR)]).toEqual([20, 0x1]);
+    });
+
+    it('DBG1만 켜 두면 core0이 멈춰도 카운터가 진행하고 core1이 멈추면 멈춘다', () => {
+      const { rp2040, advanceMicros } = createTimerTest();
+      rp2040.writeUint32(DBGPAUSE, 0x4);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[0], true);
+      advanceMicros(10);
+      expect(rp2040.readUint32(TIMERAWL)).toBe(10);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[1], true);
+      advanceMicros(10);
+      expect(rp2040.readUint32(TIMERAWL)).toBe(10);
+    });
+
+    it('PAUSE를 풀어도 디버거 정지가 남아 있으면 멈춘 채다', () => {
+      const { rp2040, advanceMicros } = createTimerTest();
+      rp2040.writeUint32(PAUSE, 1);
+      rp2040.scheduler.setDebugHalted(rp2040.cores[1], true);
+      rp2040.writeUint32(PAUSE, 0);
+      advanceMicros(10);
+      expect(rp2040.readUint32(TIMERAWL)).toBe(0);
+    });
+
+    it('칩 리셋 뒤에도 디버거 정지가 남아 있으면 카운터가 멈춰 있다', () => {
+      const { rp2040, advanceMicros } = createTimerTest();
+      rp2040.scheduler.setDebugHalted(rp2040.cores[1], true);
+      rp2040.reset();
+      advanceMicros(10);
+      expect(rp2040.readUint32(TIMERAWL)).toBe(0);
     });
   });
 

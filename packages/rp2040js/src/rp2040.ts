@@ -392,6 +392,12 @@ export class RP2040 {
     }
   }
 
+  /** 내부용. `CoreScheduler.setDebugHalted()`가 부른다. 디버그 모드를 따르는 watchdog·TIMER에 알린다. */
+  debugHaltChanged() {
+    this.watchdog.updateRunning();
+    this.timer.updateDebugPause();
+  }
+
   /**
    * 내부용. RESETS.RESET 쓰기가 부른다. 직접 부르면 RESET·RESET_DONE은 바뀌지 않는다.
    * `mask`(표 203 비트)의 블록을 리셋값으로 돌린다(§2.14).
