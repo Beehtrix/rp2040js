@@ -75,12 +75,25 @@ describe('RP2040.reset(): 주변장치 레지스터', () => {
     ['BUSCTRL PERFSEL0', 0x4003000c, 0x1f, 0],
     ['PLL_SYS PWR', 0x40028004, 0x2d, 0],
     ['I2C0 IC_CON', 0x40044000, 0x65, 0x63],
-    ['DMA CH1_CTRL_TRIG(CHAIN_TO 1)', 0x5000004c, 1 << 11, 0],
+    // 표 125: CHAIN_TO 리셋값은 채널과 관계없이 0이다
+    ['DMA CH1_CTRL_TRIG(CHAIN_TO 0)', 0x5000004c, 0, 5 << 11],
+    ['USB NAK_POLL(표 432)', 0x5011006c, 0x00100010, 0],
+    ['SIO DIV_UDIVISOR(표 42)', 0xd0000064, 0, 7],
   ])('%s의 데이터시트 리셋값으로 돌아간다', (_name, address, resetValue, written) => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(address, written);
     rp2040.reset();
     expect(rp2040.readUint32(address)).toBe(resetValue);
+  });
+
+  // 표 47: DIV_CSR은 READY=1, DIRTY=0으로 시작한다. 나눗셈을 한 번 하면 DIRTY가 선다.
+  it('SIO DIV_CSR을 READY만 선 리셋값으로 돌린다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(0xd0000060, 10); // DIV_UDIVIDEND
+    rp2040.writeUint32(0xd0000064, 3); // DIV_UDIVISOR
+    expect(rp2040.readUint32(0xd0000078)).toBe(0x3);
+    rp2040.reset();
+    expect(rp2040.readUint32(0xd0000078)).toBe(0x1);
   });
 
   it('SIO spinlock을 모두 푼다', () => {
@@ -190,6 +203,102 @@ describe('RP2040.reset(): 예약한 알람', () => {
     rp2040.reset();
     clock.advance(10);
     expect(rp2040.readUint32(0x20000100)).toBe(0);
+  });
+});
+
+// 블록마다 시계 알람을 하나 예약한다. 리셋은 모두 취소하고, 리셋 뒤 다시 예약할 수 있어야 한다.
+const ALARM_SOURCES: Array<[string, (rp2040: RP2040) => void]> = [
+  ['TIMER ALARM0', (rp2040) => rp2040.writeUint32(0x40054010, 100)],
+  [
+    'WATCHDOG 카운터',
+    (rp2040) => {
+      rp2040.writeUint32(0x40058004, 1000); // LOAD
+      rp2040.writeUint32(0x40058000, 1 << 30); // CTRL.ENABLE
+    },
+  ],
+  [
+    'RTC 알람',
+    (rp2040) => {
+      rp2040.writeUint32(0x4005c00c, 1); // CTRL.RTC_ENABLE
+      rp2040.writeUint32(0x4005c014, (1 << 28) | 1); // IRQ_SETUP_1: SEC_ENA, sec=1
+      rp2040.writeUint32(0x4005c010, 1 << 28); // IRQ_SETUP_0: MATCH_ENA
+    },
+  ],
+  [
+    'PIO0 상태 머신',
+    (rp2040) => {
+      rp2040.writeUint32(0x50200048, 0x0040); // INSTR_MEM0: jmp x--, 0
+      rp2040.writeUint32(0x50200000, 1); // CTRL: SM0 켜기
+    },
+  ],
+  [
+    'PIO1 상태 머신',
+    (rp2040) => {
+      rp2040.writeUint32(0x50300048, 0x0040);
+      rp2040.writeUint32(0x50300000, 1);
+    },
+  ],
+  [
+    'DMA 전송',
+    (rp2040) => {
+      rp2040.writeUint32(0x50000000, 0x20000000); // CH0_READ_ADDR
+      rp2040.writeUint32(0x50000004, 0x20000100); // CH0_WRITE_ADDR
+      rp2040.writeUint32(0x50000008, 1); // CH0_TRANS_COUNT
+      rp2040.writeUint32(0x5000000c, 1 | (2 << 2) | (0x3f << 15)); // EN, 32비트, TREQ Permanent
+    },
+  ],
+  ['PWM 카운터', (rp2040) => rp2040.writeUint32(0x40050000, 1)], // CH0_CSR.EN
+  [
+    'SysTick',
+    (rp2040) => {
+      rp2040.writeUint32(0xe000e014, 1000); // SYST_RVR
+      rp2040.writeUint32(0xe000e010, 0x5); // SYST_CSR: ENABLE, CLKSOURCE
+    },
+  ],
+  [
+    'UART0 전송',
+    (rp2040) => {
+      rp2040.writeUint32(0x40034024, 1); // UARTIBRD
+      rp2040.writeUint32(0x4003402c, 0x60); // UARTLCR_H: 8비트
+      rp2040.writeUint32(0x40034030, 0x301); // UARTCR: UARTEN, TXE, RXE
+      rp2040.writeUint32(0x40034000, 0x41); // UARTDR
+    },
+  ],
+  ['ADC 연속 변환', (rp2040) => rp2040.writeUint32(0x4004c000, 0x9)], // CS: EN, START_MANY
+  ['USB 버스 리셋', (rp2040) => rp2040.usbCtrl.resetDevice()],
+  ['USB 엔드포인트 읽기', (rp2040) => rp2040.usbCtrl.endpointReadDone(1, new Uint8Array(4))],
+];
+
+describe('RP2040.reset(): 시계 알람 정리', () => {
+  it.each(ALARM_SOURCES)('%s의 알람을 취소하고 리셋 뒤 다시 예약할 수 있다', (_name, arm) => {
+    const rp2040 = createRP2040();
+    rp2040.logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const clock = rp2040.clock as MockClock;
+    expect(clock.hasAlarm).toBe(false);
+    arm(rp2040);
+    expect(clock.hasAlarm).toBe(true);
+    rp2040.reset();
+    expect(clock.hasAlarm).toBe(false);
+    arm(rp2040);
+    expect(clock.hasAlarm).toBe(true);
+  });
+
+  it('두 번 연달아 리셋해도 알람이 남지 않고 한 번 리셋한 칩과 같은 레지스터 값을 읽는다', () => {
+    const once = createRP2040();
+    const twice = createRP2040();
+    for (const rp2040 of [once, twice]) {
+      rp2040.logger = { debug() {}, info() {}, warn() {}, error() {} };
+      for (const [, arm] of ALARM_SOURCES) {
+        arm(rp2040);
+      }
+    }
+    once.reset();
+    twice.reset();
+    twice.reset();
+    expect((twice.clock as MockClock).hasAlarm).toBe(false);
+    for (const [, address] of REGISTERS) {
+      expect(twice.readUint32(address)).toBe(once.readUint32(address));
+    }
   });
 });
 

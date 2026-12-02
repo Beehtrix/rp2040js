@@ -213,7 +213,21 @@ describe('USBCDC 재열거', () => {
     expect(setups[0][6]).toBe(9);
     usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
     usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors));
+    // 전체 디스크립터를 다시 받은 뒤에만 SET_CONFIGURATION을 한 번 보낸다(bRequest 9)
+    expect(setups.map((setup) => setup[1])).toEqual([6, 6, 9]);
     usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
     expect(connected).toHaveBeenCalledTimes(2);
+  });
+
+  it('USB를 다시 켜면 이전 열거의 OUT 대기와 IN 엔드포인트를 다시 열거할 때까지 쓰지 않는다', () => {
+    const { cdc, usb, reads } = createEnumeratedCDC();
+    const serial = vi.fn();
+    cdc.onSerialData = serial;
+    usb.onEndpointRead!(2, 64); // 보낼 데이터가 없어 대기한다
+    usb.onUSBEnabled!();
+    cdc.sendSerialByte(0x41);
+    usb.onEndpointWrite!(2, new Uint8Array([0x42]));
+    expect(reads).toEqual([]);
+    expect(serial).not.toHaveBeenCalled();
   });
 });

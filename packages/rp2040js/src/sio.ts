@@ -82,10 +82,11 @@ export class RPSIO {
   qspiGpioValue = 0;
   qspiGpioOutputEnable = 0;
   divDividend = 0;
-  divDivisor = 1;
+  divDivisor = 0;
   divQuotient = 0;
   divRemainder = 0;
-  divCSR = 0;
+  // 리셋값(표 47): READY=1, DIRTY=0
+  divCSR = 0b01;
   spinLock = 0;
   interp0 = new Interpolator(0);
   interp1 = new Interpolator(1);
@@ -99,10 +100,10 @@ export class RPSIO {
     this.qspiGpioValue = 0;
     this.qspiGpioOutputEnable = 0;
     this.divDividend = 0;
-    this.divDivisor = 1;
+    this.divDivisor = 0;
     this.divQuotient = 0;
     this.divRemainder = 0;
-    this.divCSR = 0;
+    this.divCSR = 0b01;
     this.spinLock = 0;
     this.interp0 = new Interpolator(0);
     this.interp1 = new Interpolator(1);

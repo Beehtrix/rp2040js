@@ -67,6 +67,8 @@ const EP_ABORT = 0x60;
 const EP_ABORT_DONE = 0x64;
 const EP_STALL_ARM = 0x68;
 const NAK_POLL = 0x6c;
+// NAK_POLL 리셋값(표 432): DELAY_FS·DELAY_LS 모두 0x10
+const NAK_POLL_RESET = 0x00100010;
 const EP_STATUS_STALL_NAK = 0x70;
 const USB_MUXING = 0x74;
 const USB_PWR = 0x78;
@@ -218,7 +220,7 @@ export class RPUSBController extends BasePeripheral {
   private intEpAddrCtrl: number[] = new Array(USB_HOST_INTERRUPT_ENDPOINTS).fill(0);
   private intEpCtrl = 0; // Interrupt endpoint control (enable bits)
   private usbPwr = 0;
-  private nakPoll = 0;
+  private nakPoll = NAK_POLL_RESET;
   private epAbort = 0;
   private epAbortDone = 0;
   private epStallArm = 0;
@@ -278,7 +280,7 @@ export class RPUSBController extends BasePeripheral {
     this.intEpAddrCtrl.fill(0);
     this.intEpCtrl = 0;
     this.usbPwr = 0;
-    this.nakPoll = 0;
+    this.nakPoll = NAK_POLL_RESET;
     this.epAbort = 0;
     this.epAbortDone = 0;
     this.epStallArm = 0;

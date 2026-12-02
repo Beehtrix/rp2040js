@@ -426,7 +426,7 @@ export class RPDMAChannel {
     }
   }
 
-  /** 채널을 리셋값으로 돌린다. 예약한 전송도 취소한다. CTRL의 CHAIN_TO 리셋값은 자기 채널 번호다. */
+  /** 채널을 리셋값으로 돌린다. 예약한 전송도 취소한다. CTRL의 CHAIN_TO 리셋값은 채널과 관계없이 0이다(표 125). */
   reset() {
     this.transferAlarm.cancel();
     this.ctrl = 0;
@@ -435,7 +435,7 @@ export class RPDMAChannel {
     this.transCount = 0;
     this.dreqCounter = 0;
     this.transCountReload = 0;
-    this.writeUint32(CHn_CTRL_TRIG, this.index << CHAIN_TO_SHIFT);
+    this.writeUint32(CHn_CTRL_TRIG, 0);
   }
 }
 

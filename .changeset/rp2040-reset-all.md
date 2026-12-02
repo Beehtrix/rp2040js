@@ -18,3 +18,4 @@
 - 수정: DMA DREQ를 모두 내린 뒤 주변장치가 자기 DREQ를 다시 정한다. PWM wrap DREQ처럼 주변장치가 내리지 않던 DREQ가 리셋 뒤 남지 않는다.
 - 수정: watchdog `CTRL`에 TRIGGER와 다른 필드를 함께 쓰면 필드를 먼저 반영하고 TRIGGER를 마지막에 처리한다. SET 별칭으로 TRIGGER를 쓸 때 리셋 뒤 ENABLE이 되살아나 두 번째 리셋이 일어나지 않는다.
 - 수정: 리셋 도중 클록·GPIO 리스너가 예외를 던져도 나머지 블록과 코어를 끝까지 리셋하고 첫 예외를 다시 던진다.
+- 수정: 리셋값을 데이터시트에 맞춘다. DMA `CHn_CTRL_TRIG`의 CHAIN_TO는 자기 채널 번호 대신 0이다(표 125). USB `NAK_POLL`은 0 대신 0x00100010이다(표 432). SIO `DIV_UDIVISOR`는 1 대신 0이고 `DIV_CSR`은 READY=1로 시작한다(표 42, 표 47).
