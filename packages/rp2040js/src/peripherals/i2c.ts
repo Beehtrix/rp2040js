@@ -143,6 +143,23 @@ const DISABLE_CLEARED_INTERRUPTS = R_TX_OVER | R_RX_OVER | R_RX_UNDER | R_ACTIVI
 // IC_CON에서 쓸 수 있는 비트(표 474). bit 10은 RO, bit 31:11은 Reserved다.
 const IC_CON_WRITE_MASK = 0x3ff;
 
+// IC_ENABLE[0]=0일 때만 쓸 수 있는 설정 레지스터(표 474·475·476·478~481·511).
+// IC_TAR는 표 475 설명과 §4.3.6.3 Note를 따른다. 켜진 동안 쓰기를 무시하는 것은 가정이다.
+const DISABLED_ONLY_REGISTERS = new Set([
+  IC_CON,
+  IC_TAR,
+  IC_SAR,
+  IC_SS_SCL_HCNT,
+  IC_SS_SCL_LCNT,
+  IC_FS_SCL_HCNT,
+  IC_FS_SCL_LCNT,
+  IC_FS_SPKLEN,
+]);
+// 하드웨어가 보정하는 최솟값(표 478~481, 511)
+const SCL_HCNT_MIN = 6;
+const SCL_LCNT_MIN = 8;
+const FS_SPKLEN_MIN = 1;
+
 // FIFO entry bits
 const FIRST_DATA_BYTE = 1 << 10;
 const RESTART = 1 << 10;
@@ -553,15 +570,19 @@ export class RPI2C extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
+    // 켜져 있을 때 쓰기는 효과가 없다(IC_TAR는 가정)
+    if (DISABLED_ONLY_REGISTERS.has(offset) && this.enable & ENABLE) {
+      return;
+    }
     switch (offset) {
       case IC_CON:
-        // 표 474: IC_ENABLE[0]=0일 때만 쓸 수 있다. 다른 때 쓰기는 효과가 없다.
-        if (this.enable & ENABLE) {
-          return;
-        }
         value &= IC_CON_WRITE_MASK;
-        if (((value >> SPEED_SHIFT) & SPEED_MASK) === I2CSpeed.Invalid) {
-          value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.HighSpeedMode << SPEED_SHIFT);
+        {
+          // 표 474·513: 1~IC_MAX_SPEED_MODE(FAST) 밖의 값은 FAST가 된다
+          const speed = (value >> SPEED_SHIFT) & SPEED_MASK;
+          if (speed === I2CSpeed.Invalid || speed > I2CSpeed.FastMode) {
+            value = (value & ~(SPEED_MASK << SPEED_SHIFT)) | (I2CSpeed.FastMode << SPEED_SHIFT);
+          }
         }
         this.control = value;
         // TX_EMPTY_CTRL이 바뀌면 TX_EMPTY가 바뀔 수 있다
@@ -587,19 +608,19 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_SS_SCL_HCNT:
-        this.ssClockHighPeriod = value & 0xffff;
+        this.ssClockHighPeriod = Math.max(value & 0xffff, SCL_HCNT_MIN);
         return;
 
       case IC_SS_SCL_LCNT:
-        this.ssClockLowPeriod = value & 0xffff;
+        this.ssClockLowPeriod = Math.max(value & 0xffff, SCL_LCNT_MIN);
         return;
 
       case IC_FS_SCL_HCNT:
-        this.fsClockHighPeriod = value & 0xffff;
+        this.fsClockHighPeriod = Math.max(value & 0xffff, SCL_HCNT_MIN);
         return;
 
       case IC_FS_SCL_LCNT:
-        this.fsClockLowPeriod = value & 0xffff;
+        this.fsClockLowPeriod = Math.max(value & 0xffff, SCL_LCNT_MIN);
         return;
 
       case IC_SDA_HOLD:
@@ -656,9 +677,7 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         return;
 
       case IC_FS_SPKLEN:
-        if (!(value & ENABLE) && value > 0) {
-          this.spikelen = value;
-        }
+        this.spikelen = Math.max(value & 0xff, FS_SPKLEN_MIN);
         return;
 
       default:

@@ -424,3 +424,103 @@ describe('RPI2C: raw ACTIVITY', () => {
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(0);
   });
 });
+
+const IC_TAR = I2C0_BASE + 0x04;
+const IC_SAR = I2C0_BASE + 0x08;
+const IC_SS_SCL_HCNT = I2C0_BASE + 0x14;
+const IC_SS_SCL_LCNT = I2C0_BASE + 0x18;
+const IC_FS_SCL_HCNT = I2C0_BASE + 0x1c;
+const IC_FS_SCL_LCNT = I2C0_BASE + 0x20;
+const IC_FS_SPKLEN = I2C0_BASE + 0xa0;
+const SPEED_SHIFT = 1;
+const SPEED_MASK = 0x3 << SPEED_SHIFT;
+
+// 표 475·476·478~481·511: IC_ENABLE[0]=0일 때만 쓸 수 있다.
+// IC_TAR는 표 475 설명과 §4.3.6.3 Note를 따른다. 켜진 동안 쓰기를 무시하는 것은 가정이다.
+describe('RPI2C: 설정 레지스터 쓰기 보호', () => {
+  it.each([
+    { name: 'IC_TAR', address: IC_TAR, reset: 0x55 },
+    { name: 'IC_SAR', address: IC_SAR, reset: 0x55 },
+    { name: 'IC_SS_SCL_HCNT', address: IC_SS_SCL_HCNT, reset: 0x28 },
+    { name: 'IC_SS_SCL_LCNT', address: IC_SS_SCL_LCNT, reset: 0x2f },
+    { name: 'IC_FS_SCL_HCNT', address: IC_FS_SCL_HCNT, reset: 0x06 },
+    { name: 'IC_FS_SCL_LCNT', address: IC_FS_SCL_LCNT, reset: 0x0d },
+    { name: 'IC_FS_SPKLEN', address: IC_FS_SPKLEN, reset: 0x07 },
+  ])(
+    '$name 레지스터는 IC_ENABLE=1이면 쓰기를 무시하고 IC_ENABLE=0이면 반영한다',
+    ({ address, reset }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(IC_ENABLE, 1);
+      rp2040.writeUint32(address, 0x21);
+      expect(rp2040.readUint32(address)).toBe(reset);
+      // TX_CMD_BLOCK만 켜져 있으면 IC_ENABLE[0]=0이라 쓸 수 있다
+      rp2040.writeUint32(IC_ENABLE, IC_ENABLE_TX_CMD_BLOCK);
+      rp2040.writeUint32(address, 0x21);
+      expect(rp2040.readUint32(address)).toBe(0x21);
+    },
+  );
+});
+
+// 표 478~481, 511: 최솟값보다 작은 값을 쓰면 하드웨어가 최솟값으로 바꾼다
+describe('RPI2C: 설정 레지스터 최솟값과 비트 폭', () => {
+  it.each([
+    { name: 'IC_SS_SCL_HCNT', address: IC_SS_SCL_HCNT, min: 6, bits: 0xffff },
+    { name: 'IC_SS_SCL_LCNT', address: IC_SS_SCL_LCNT, min: 8, bits: 0xffff },
+    { name: 'IC_FS_SCL_HCNT', address: IC_FS_SCL_HCNT, min: 6, bits: 0xffff },
+    { name: 'IC_FS_SCL_LCNT', address: IC_FS_SCL_LCNT, min: 8, bits: 0xffff },
+    { name: 'IC_FS_SPKLEN', address: IC_FS_SPKLEN, min: 1, bits: 0xff },
+  ])(
+    '$name 레지스터는 최솟값 미만을 최솟값으로 저장하고 정의된 비트만 저장한다',
+    ({ address, min, bits }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(address, 0);
+      expect(rp2040.readUint32(address)).toBe(min);
+      rp2040.writeUint32(address, min - 1);
+      expect(rp2040.readUint32(address)).toBe(min);
+      rp2040.writeUint32(address, min);
+      expect(rp2040.readUint32(address)).toBe(min);
+      rp2040.writeUint32(address, 0xffffffff);
+      expect(rp2040.readUint32(address)).toBe(bits);
+      // 필드 밖 비트를 먼저 버리고 최솟값을 적용한다
+      rp2040.writeUint32(address, bits + 1);
+      expect(rp2040.readUint32(address)).toBe(min);
+    },
+  );
+
+  it('IC_FS_SPKLEN은 홀수 값도 저장한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_FS_SPKLEN, 11);
+    expect(rp2040.readUint32(IC_FS_SPKLEN)).toBe(11);
+  });
+
+  // pico-sdk i2c_init()·i2c_set_baudrate() 순서. 125 MHz, 400 kHz면 period 313, lcnt 187, hcnt 126, spklen 11이다.
+  it('pico-sdk i2c_set_baudrate 순서로 쓴 FS 타이밍 값이 그대로 저장된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_CON, 0x165); // FAST, MASTER, SLAVE_DISABLE, RESTART_EN, TX_EMPTY_CTRL
+    rp2040.writeUint32(IC_FS_SCL_HCNT, 126);
+    rp2040.writeUint32(IC_FS_SCL_LCNT, 187);
+    rp2040.writeUint32(IC_FS_SPKLEN, 11);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    expect(rp2040.readUint32(IC_CON)).toBe(0x165);
+    expect(rp2040.readUint32(IC_FS_SCL_HCNT)).toBe(126);
+    expect(rp2040.readUint32(IC_FS_SCL_LCNT)).toBe(187);
+    expect(rp2040.readUint32(IC_FS_SPKLEN)).toBe(11);
+  });
+});
+
+// 표 474 SPEED: 1~IC_MAX_SPEED_MODE 밖의 값은 IC_MAX_SPEED_MODE가 된다. 표 513: MAX_SPEED_MODE는 FAST(2)다.
+describe('RPI2C: IC_CON.SPEED 보정', () => {
+  it.each([
+    { speed: 0, expected: 2 },
+    { speed: 1, expected: 1 },
+    { speed: 2, expected: 2 },
+    { speed: 3, expected: 2 },
+  ])('SPEED 값 $speed 쓰기는 $expected 값으로 저장한다', ({ speed, expected }) => {
+    const rp2040 = new RP2040(new MockClock());
+    const base = rp2040.readUint32(IC_CON) & ~SPEED_MASK;
+    rp2040.writeUint32(IC_CON, base | (speed << SPEED_SHIFT));
+    expect((rp2040.readUint32(IC_CON) & SPEED_MASK) >> SPEED_SHIFT).toBe(expected);
+    expect(rp2040.i2c[0].speed).toBe(expected);
+  });
+});
