@@ -115,6 +115,7 @@ describe('ClockResus: 멈춤 감지와 발동', () => {
     clock.advance(5);
     state.stopped = false;
     resus.evaluate();
+    expect(clock.hasAlarm).toBe(false);
     clock.advance(100);
     expect(resus.resussed).toBe(false);
     state.stopped = true;
@@ -122,6 +123,21 @@ describe('ClockResus: 멈춤 감지와 발동', () => {
     clock.advance(5.9);
     expect(resus.resussed).toBe(false);
     clock.advance(0.1);
+    expect(resus.resussed).toBe(true);
+  });
+
+  it('소스가 잠깐 살아났다 다시 멈추면 윈도우를 새로 센다', () => {
+    const { clock, resus, state } = setup({ stopped: true });
+    resus.write(ENABLE | 6);
+    clock.advance(5);
+    state.stopped = false;
+    resus.evaluate();
+    state.stopped = true;
+    resus.evaluate();
+    // 처음 윈도우의 마감(6 µs)이 지나도 발동하지 않는다. 새 마감은 11 µs다.
+    clock.advance(5.9);
+    expect(resus.resussed).toBe(false);
+    clock.advance(5);
     expect(resus.resussed).toBe(true);
   });
 
@@ -139,6 +155,7 @@ describe('ClockResus: 멈춤 감지와 발동', () => {
     resus.write(ENABLE | 6);
     clock.advance(6);
     resus.evaluate();
+    expect(clock.hasAlarm).toBe(false);
     clock.advance(100);
     expect(state.changes).toEqual([[true, true]]);
   });
@@ -166,6 +183,7 @@ describe('ClockResus: 멈춤 감지와 발동', () => {
     resus.write(ENABLE | 6);
     clock.advance(3);
     resus.write(6);
+    expect(clock.hasAlarm).toBe(false);
     clock.advance(100);
     expect(resus.resussed).toBe(false);
   });
@@ -298,6 +316,7 @@ describe('ClockResus: 리셋', () => {
     resus.write(ENABLE | 6);
     clock.advance(3);
     resus.reset();
+    expect(clock.hasAlarm).toBe(false);
     clock.advance(100);
     expect(resus.resussed).toBe(false);
     expect(state.changes).toEqual([]);

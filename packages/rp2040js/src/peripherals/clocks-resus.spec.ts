@@ -32,6 +32,8 @@ const PLL_PWR = PLL_SYS_BASE + 0x04;
 const PLL_FBDIV_INT = PLL_SYS_BASE + 0x08;
 const PLL_PRIM = PLL_SYS_BASE + 0x0c;
 
+const PLL_USB_BASE = 0x4002c000;
+
 const XOSC_CTRL = 0x40024000;
 const XOSC_DORMANT = 0x40024008;
 const ROSC_CTRL = 0x40060000;
@@ -54,13 +56,21 @@ const XOSC_FREQ_RANGE = 0xaa0;
 const ROSC_FREQ_RANGE = 0xaa0;
 
 const CLK_REF_SRC_XOSC = 0x2;
+/** CLK_REF_CTRL.SRC = clksrc_clk_ref_aux, AUXSRC = clksrc_pll_usb */
+const CLK_REF_SRC_AUX_PLL_USB = 0x1 | (0x0 << 5);
 const CLK_SYS_SRC_AUX = 0x1;
 const CLK_SYS_AUXSRC_PLL_SYS = 0x0 << 5;
+const CLK_SYS_AUXSRC_PLL_USB = 0x1 << 5;
 const CLK_SYS_AUXSRC_ROSC = 0x2 << 5;
 const CLK_SYS_AUXSRC_XOSC = 0x3 << 5;
 const CLK_SYS_AUXSRC_GPIN0 = 0x4 << 5;
 
 const DORMANT_COMA = 0x636f6d61;
+const DORMANT_WAKE = 0x77616b65;
+
+// IO_BANK0 dormant_wake INTE1(GPIO8~15)과 GPIO10의 EDGE_HIGH 비트(표 315)
+const DORMANT_WAKE_INTE1 = 0x40014000 + 0x164;
+const GPIO10_EDGE_HIGH = (1 << 3) << 8;
 
 function createRP2040() {
   const clock = new MockClock();
@@ -79,6 +89,14 @@ function createSdkChip() {
   rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS);
   expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
   return { clock, rp2040 };
+}
+
+/** PLL_USB를 12 MHz × 40 / (5 × 2) = 48 MHz로 켠다. */
+function initPllUsb(rp2040: RP2040) {
+  rp2040.writeUint32(PLL_USB_BASE + 0x04, 0);
+  rp2040.writeUint32(PLL_USB_BASE + 0x00, 1);
+  rp2040.writeUint32(PLL_USB_BASE + 0x08, 40);
+  rp2040.writeUint32(PLL_USB_BASE + 0x0c, (5 << 16) | (2 << 12));
 }
 
 /** clk_ref는 ROSC(6.5 MHz)이고 clk_sys는 AUX로 `auxsrc`를 고른다. XOSC는 켜 둔다. */
@@ -278,6 +296,123 @@ describe('클록 복구: 멈춤으로 보는 소스', () => {
     clock.advance(1000);
     expect(status(rp2040)).toEqual(0);
     expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+});
+
+describe('클록 복구: 소스 조합', () => {
+  it('clk_sys 소스가 PLL_USB이면 PLL_USB가 꺼진 것을 멈춤으로 본다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_PLL_USB);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('PLL_USB도 XOSC가 꺼지면 멈춘 것으로 본다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_PLL_USB);
+    initPllUsb(rp2040);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('clk_sys와 clk_ref가 같은 ROSC에서 나오면 ROSC를 꺼도 복구하지 않는다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_ROSC);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(ROSC_CTRL, OSC_DISABLE | ROSC_FREQ_RANGE);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('clk_ref가 PLL_USB에서 나오고 PLL_USB가 멈췄으면 복구하지 않는다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_XOSC);
+    rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_AUX_PLL_USB);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('clk_ref가 PLL_USB에서 나오고 PLL_USB가 켜져 있으면 ROSC가 꺼질 때 복구한다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_ROSC);
+    initPllUsb(rp2040);
+    rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_AUX_PLL_USB);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(ROSC_CTRL, OSC_DISABLE | ROSC_FREQ_RANGE);
+    // 6 × clk_ref 48 MHz 주기 = 125 ns
+    clock.advance(0.12);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(48 * MHz);
+  });
+});
+
+describe('클록 복구: 재계산 경로', () => {
+  it('첫 재계산 전에도 소스가 멈추는 것을 판정한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
+    // 레지스터를 직접 바꿔 CLOCKS 쓰기(재계산)를 거치지 않는다.
+    rp2040.clocks.sysCtrl = CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_XOSC;
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('clk_sys 리스너가 예외를 던져도 윈도우를 정리한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    // 꺼진 PLL의 분주를 바꿔 두면 다시 켤 때 clk_sys가 125 MHz에서 100 MHz로 바뀐다.
+    rp2040.writeUint32(PLL_FBDIV_INT, 100);
+    expect(clock.hasAlarm).toBe(true);
+    rp2040.clocks.onChange('sys', () => {
+      throw new Error('리스너 오류');
+    });
+    expect(() => rp2040.writeUint32(PLL_PWR, 0)).toThrow('리스너 오류');
+    expect(clock.hasAlarm).toBe(false);
+    expect(status(rp2040)).toEqual(0);
+  });
+});
+
+describe('클록 복구: chip dormant', () => {
+  /** XOSC가 clk_sys의 소스이고 ref는 ROSC다. GPIO10 EDGE_HIGH가 dormant를 깨운다. */
+  function createDormantChip() {
+    const chip = createChipWithRefFromRosc(CLK_SYS_AUXSRC_XOSC);
+    chip.rp2040.writeUint32(DORMANT_WAKE_INTE1, GPIO10_EDGE_HIGH);
+    chip.rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    chip.rp2040.writeUint32(XOSC_DORMANT, DORMANT_COMA);
+    expect(chip.rp2040.core.dormant).toEqual(true);
+    // dormant 중에 XOSC를 끈다. 깨어나도 XOSC는 켜지지 않는다.
+    chip.rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    return chip;
+  }
+
+  it('DORMANT에 wake를 써서 깨어난 뒤에도 소스가 멈춰 있으면 그때부터 윈도우를 센다', () => {
+    const { clock, rp2040 } = createDormantChip();
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    rp2040.writeUint32(XOSC_DORMANT, DORMANT_WAKE);
+    expect(rp2040.core.dormant).toEqual(false);
+    clock.advance(0.9);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('dormant_wake로 깨어난 뒤에도 소스가 멈춰 있으면 그때부터 윈도우를 센다', () => {
+    const { clock, rp2040 } = createDormantChip();
+    rp2040.gpio[10].setInputValue(true);
+    expect(rp2040.core.dormant).toEqual(false);
+    clock.advance(0.9);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.1);
+    expect(status(rp2040)).toEqual(1);
   });
 });
 
