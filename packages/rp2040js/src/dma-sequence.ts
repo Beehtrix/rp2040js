@@ -1,6 +1,7 @@
 // DMA 채널 하나의 전송 시퀀스(트리거부터 완료·중단까지)의 수명 규칙을 가진다.
 // 남은 전송 수, 전송 알람, BUSY 상태를 소유한다. 레지스터 저장과 실제 데이터 이동은 채널(`RPDMAChannel`)이 맡고,
 // 이 모듈은 채널이 넘긴 함수만 부른다. `RP2040`과 `RPDMA`를 가져오지 않는다.
+// 규칙은 docs/design/16-dma-sequence.md에 있다.
 import type { IAlarm, IClock } from './clock/clock.js';
 
 export interface DMASequenceOptions {
