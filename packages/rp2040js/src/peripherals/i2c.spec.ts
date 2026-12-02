@@ -1075,4 +1075,38 @@ describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
     expect(rp2040.readUint32(IC_RXFLR)).toBe(1);
     expect(rp2040.readUint32(IC_DATA_CMD) & 0xff).toBe(0x42);
   });
+
+  // 표 492는 읽기값을 쓰지 않는다. pico-sdk 2.0 이전 i2c_read_blocking_internal()은
+  // `abort = (bool) i2c->hw->clr_tx_abrt;` 루프로 abort를 감지했고, 실물에서 이 루프가 abort로 끝났다
+  // (pico-sdk 이슈 2025). 그래서 읽기 전 TX_ABRT 상태를 돌려준다고 본다(해석).
+  it('IC_CLR_TX_ABRT 읽기값은 읽기 전 TX_ABRT 상태다', () => {
+    const { rp2040, device } = createDevice();
+    expect(rp2040.readUint32(IC_CLR_TX_ABRT)).toBe(0);
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(rp2040.readUint32(IC_CLR_TX_ABRT)).toBe(1);
+    expect(rp2040.readUint32(IC_CLR_TX_ABRT)).toBe(0);
+  });
+
+  // flushed 상태의 TX FIFO는 차지 않으므로 TX_OVER(가득 찬 FIFO에 쓰기, 표 484) 조건이 생기지 않는다(해석)
+  it('TX_ABRT가 서 있는 동안 TX FIFO 깊이보다 많이 써도 TX_OVER가 서지 않는다', () => {
+    const { rp2040, device } = createDevice();
+    device.ack = false;
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    for (let i = 0; i < 17; i++) {
+      rp2040.writeUint32(IC_DATA_CMD, i);
+    }
+    expect(rp2040.readUint32(IC_TXFLR)).toBe(0);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_OVER).toBe(0);
+  });
+
+  it('Idle ABORT는 M_TX_ABRT만 켠 마스크에서 IRQ 라인을 올린다', () => {
+    const { rp2040 } = createDevice();
+    rp2040.writeUint32(IC_INTR_MASK, R_TX_ABRT);
+    expect(irqLineHigh(rp2040)).toBe(false);
+    rp2040.writeUint32(IC_ENABLE, 1 | IC_ENABLE_ABORT);
+    expect(irqLineHigh(rp2040)).toBe(true);
+    rp2040.readUint32(IC_CLR_TX_ABRT);
+    expect(irqLineHigh(rp2040)).toBe(false);
+  });
 });
