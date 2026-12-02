@@ -53,7 +53,7 @@ export class GDBConnection {
   onBreakpoint(threadId = 1) {
     try {
       this.onResponse(gdbMessage(`T05thread:${threadId.toString(16)};`));
-    } catch (e) {
+    } catch {
       this.server.removeConnection(this);
     }
   }
