@@ -142,6 +142,7 @@ describe('WFI 대기를 푸는 예외', () => {
     // IRQ 5는 우선순위 1, IRQ 6은 우선순위 0이다. IRQ 5 처리기 안에서 WFI를 실행한 상태를 만든다.
     rp2040.writeUint32(NVIC_IPR1, (1 << 14) | (0 << 22));
     rp2040.writeUint32(NVIC_ISER, (1 << IRQ) | (1 << IRQ_OTHER));
+    // 처리기 상태를 IPSR만으로 흉내 낸다. NVIC의 활성 IRQ 기록은 없어 우선순위 판단만 확인한다.
     core.IPSR = 16 + IRQ;
     rp2040.step(); // WFI
     rp2040.setInterrupt(IRQ, true);

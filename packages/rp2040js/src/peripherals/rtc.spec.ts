@@ -116,6 +116,16 @@ function rtcPending(rp2040: RP2040) {
   return (rp2040.core.pendingInterrupts & (1 << IRQ.RTC)) !== 0;
 }
 
+/**
+ * RTC_IRQ 라인이 high인지 본다. NVIC pending은 래치라 라인이 내려가도 남는다.
+ * ICPR은 라인이 high인 IRQ의 pending을 지우지 않으므로, ICPR 뒤에도 pending이면 라인이 high다.
+ * 부작용: 라인이 low이면 pending을 지운다.
+ */
+function rtcLineHigh(rp2040: RP2040) {
+  rp2040.writeUint32(0xe000e280, 1 << IRQ.RTC); // NVIC_ICPR
+  return rtcPending(rp2040);
+}
+
 describe('RTC: 알람 레지스터', () => {
   it('리셋 직후 IRQ_SETUP_0·IRQ_SETUP_1·INTR·INTE·INTF·INTS는 0이다', () => {
     const { rp2040 } = createRP2040();
@@ -221,7 +231,7 @@ describe('RTC: 알람 일치와 인터럽트', () => {
     expect(rp2040.readUint32(INTR)).toEqual(1);
     clock.advance(1_000_000);
     expect(rp2040.readUint32(INTR)).toEqual(0);
-    expect(rtcPending(rp2040)).toBe(false);
+    expect(rtcLineHigh(rp2040)).toBe(false);
   });
 
   it('MATCH_ENA를 끄면 일치 중이어도 INTR과 RTC_IRQ가 내려간다', () => {
@@ -233,7 +243,7 @@ describe('RTC: 알람 일치와 인터럽트', () => {
     // SDK의 rtc_irq_handler처럼 알람을 끈다.
     rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_CLEAR, MATCH_ENA);
     expect(rp2040.readUint32(INTR)).toEqual(0);
-    expect(rtcPending(rp2040)).toBe(false);
+    expect(rtcLineHigh(rp2040)).toBe(false);
     // 일치 구간이 지나도 꺼진 알람은 다시 서지 않는다.
     clock.advance(5_000_000);
     expect(rtcPending(rp2040)).toBe(false);
@@ -272,7 +282,7 @@ describe('RTC: 알람 일치와 인터럽트', () => {
     expect(rp2040.readUint32(INTS)).toEqual(1);
     expect(rtcPending(rp2040)).toBe(true);
     rp2040.writeUint32(INTF, 0);
-    expect(rtcPending(rp2040)).toBe(false);
+    expect(rtcLineHigh(rp2040)).toBe(false);
   });
 
   it('enable가 꺼진 필드는 매칭에 쓰지 않아 초만 맞추면 매분 반복한다', () => {

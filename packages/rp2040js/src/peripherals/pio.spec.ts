@@ -1106,16 +1106,18 @@ describe('PIO', () => {
 
     it('FJOIN 변경 직후 INTR과 NVIC가 새 FIFO 상태를 반영한다', async () => {
       await resetStateMachines();
-      await cpu.writeUint32(IRQ0_INTE, INTR_SM0_TXNFULL | INTR_SM0_RXNEMPTY);
+      await cpu.writeUint32(IRQ0_INTE, INTR_SM0_TXNFULL);
       // TX를 가득 채우면 TXNFULL이 꺼진다
       for (let i = 1; i <= 4; i++) {
         await cpu.writeUint32(TXF0, i);
       }
       await cpu.writeUint32(SM0_INSTR, pioPUSH(false, false));
-      await cpu.writeUint32(NVIC_ICPR, PIO_IRQ0);
       expect((await cpu.readUint32(INTR)) & (INTR_SM0_TXNFULL | INTR_SM0_RXNEMPTY)).toEqual(
         INTR_SM0_RXNEMPTY,
       );
+      // IRQ0 라인이 low인 상태에서 래치된 pending을 지운다. 이후 pending은 FJOIN 변경이 라인을 올려야 생긴다.
+      await cpu.writeUint32(NVIC_ICPR, PIO_IRQ0);
+      expect((await cpu.readUint32(NVIC_ISPR)) & PIO_IRQ0).toEqual(0);
 
       // FJOIN_TX로 FIFO가 비워지고 TX가 8칸이 되므로 TXNFULL이 켜지고 RXNEMPTY는 꺼진다
       await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX | IN_SHIFTDIR | OUT_SHIFTDIR);

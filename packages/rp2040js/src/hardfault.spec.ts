@@ -396,5 +396,7 @@ describe('버스 폴트', () => {
     // 스택 프레임은 하나뿐이고 ReturnAddress는 인터럽트에 끊긴 명령 주소다
     expect(core.SP).toEqual(STACK_TOP - 0x20);
     expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
+    // 진입하지 못한 IRQ는 pending으로 남는다
+    expect(core.pendingInterrupts & 1).toEqual(1);
   });
 });

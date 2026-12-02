@@ -96,9 +96,11 @@ export class CortexM0Core {
   public interruptNMIMask = 0;
   pendingInterrupts: number = 0;
   enabledInterrupts: number = 0;
-  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋, ICPR 쓰기, IRQ 예외 진입이 pending을 지운 뒤
-  // high인 라인은 다시 pending이 된다.
+  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤와 처리기 반환 때 high인 라인은 다시 pending이 되고,
+  // ICPR은 high인 라인의 pending을 지우지 않는다.
   private irqLineLevels = 0;
+  // 처리 중(활성)인 IRQ. 활성 중에는 라인이 high여도 pending이 되지 않고, 반환할 때 라인을 다시 확인한다.
+  private activeInterrupts = 0;
   interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
   pendingNMI: boolean = false;
   pendingPendSV: boolean = false;
@@ -142,6 +144,7 @@ export class CortexM0Core {
     this.SHPR3 = 0;
     this.enabledInterrupts = 0;
     this.pendingInterrupts = this.irqLineLevels;
+    this.activeInterrupts = 0;
     this.interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
     this.pendingNMI = false;
     this.pendingPendSV = false;
@@ -435,6 +438,7 @@ export class CortexM0Core {
   }
 
   exceptionReturn(excReturn: number) {
+    const returningException = this.IPSR;
     let framePtr = this.SPmain;
     switch (excReturn & 0xf) {
       case 0b0001: // Return to Handler
@@ -484,6 +488,15 @@ export class CortexM0Core {
     const forceThread = this.currentMode == ExecutionMode.Mode_Thread && this.nPRIV;
     this.IPSR = forceThread ? 0 : psr & 0x3f;
     this.interruptsUpdated = true;
+    // IRQ에서 돌아올 때 라인이 여전히 high이면 다시 pending이 된다(ARMv6-M NVIC 레벨 인터럽트).
+    if (returningException >= 16 && returningException < 48) {
+      const irqBit = 1 << (returningException - 16);
+      this.activeInterrupts &= ~irqBit;
+      if (this.irqLineLevels & irqBit && !(this.pendingInterrupts & irqBit)) {
+        this.pendingInterrupts |= irqBit;
+        this.exceptionStateChanged(true);
+      }
+    }
     // Thumb bit should always be one! EPSR<24> = psr<24>; // Load valid EPSR bits from memory
     this.eventRegistered = true;
     // if CurrentMode == Mode_Thread && SCR.SLEEPONEXIT == '1' then
@@ -561,25 +574,30 @@ export class CortexM0Core {
   }
 
   /**
-   * IRQ pending을 지운다. NVIC ICPR 쓰기와 IRQ 예외 진입이 부른다.
-   * 라인이 high인 레벨 IRQ는 다시 pending이 된다.
+   * NVIC ICPR 쓰기로 IRQ pending을 지운다.
+   * 라인이 아직 high인 레벨 IRQ는 상태가 바뀌지 않는다(Cortex-M0+ Generic User Guide 4.2.9.1).
    */
   clearPendingInterrupts(mask: number) {
-    this.pendingInterrupts = (this.pendingInterrupts & ~mask) | (this.irqLineLevels & mask);
+    this.pendingInterrupts &= ~(mask & ~this.irqLineLevels);
   }
 
+  /**
+   * 주변장치가 IRQ 라인 레벨을 정한다. pending은 래치다(ARMv6-M NVIC, Generic User Guide 4.2.9.1).
+   * - 라인이 low에서 high로 오르면(상승 에지) pending이 된다. 처리 중인 IRQ도 같다.
+   * - 라인이 high이고 IRQ가 활성이 아니면 pending이 된다. 같은 high 레벨을 다시 써도 처리 중이면 바뀌지 않는다.
+   * - 라인이 low로 내려가도 pending은 남는다. 예외 진입이나 ICPR 쓰기만 지운다.
+   */
   setInterrupt(irq: number, value: boolean) {
     const irqBit = 1 << irq;
-    if (value) {
-      this.irqLineLevels |= irqBit;
-    } else {
+    if (!value) {
       this.irqLineLevels &= ~irqBit;
+      return;
     }
-    if (value && !(this.pendingInterrupts & irqBit)) {
+    const rising = !(this.irqLineLevels & irqBit);
+    this.irqLineLevels |= irqBit;
+    if (!(this.pendingInterrupts & irqBit) && (rising || !(this.activeInterrupts & irqBit))) {
       this.pendingInterrupts |= irqBit;
       this.exceptionStateChanged(true);
-    } else if (!value) {
-      this.pendingInterrupts &= ~irqBit;
     }
   }
 
@@ -686,10 +704,13 @@ export class CortexM0Core {
       if (levelInterrupts) {
         for (let interruptNumber = 0; interruptNumber < 32; interruptNumber++) {
           if (levelInterrupts & (1 << interruptNumber)) {
-            // 진입은 pending을 지운다. 라인이 high인 레벨 IRQ는 다시 pending이 된다.
-            // ARMv6-M은 처리기에서 돌아올 때 라인을 다시 읽는다. 이 모델은 진입할 때 다시 pending으로 둔다(근사).
-            this.clearPendingInterrupts(1 << interruptNumber);
+            // 진입은 pending을 지우고 IRQ를 활성으로 둔다. 라인은 반환할 때 다시 확인한다.
             this.exceptionEntry(16 + interruptNumber);
+            // 진입이 끝나야 pending이 활성으로 바뀐다. HardFault로 승격하거나 lockup이면 pending으로 남는다.
+            if (this.IPSR === 16 + interruptNumber) {
+              this.pendingInterrupts &= ~(1 << interruptNumber);
+              this.activeInterrupts |= 1 << interruptNumber;
+            }
             return true;
           }
         }
