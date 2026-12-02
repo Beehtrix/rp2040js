@@ -489,6 +489,27 @@ describe('RPSPI: SSPCR1.MS', () => {
     rp2040.writeUint32(SSPCR1, MS);
     expect(rp2040.readUint32(SSPCR1)).toBe(0);
   });
+
+  it('SSE=1이면 MS를 지우는 쓰기도 무시해 슬레이브로 남는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE | MS);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(rp2040.readUint32(SSPCR1)).toBe(SSE | MS);
+    rp2040.writeUint32(SSPCR1 | ATOMIC_CLEAR, MS);
+    expect(rp2040.readUint32(SSPCR1)).toBe(SSE | MS);
+    expect(rp2040.spi[0].masterMode).toBe(false);
+  });
+
+  it('SSE와 MS를 함께 지우는 쓰기는 SSE만 끄고 MS는 남긴다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE | MS);
+    // 쓰기 직전 SSE가 1이라 MS를 바꿀 수 없다(가정)
+    rp2040.writeUint32(SSPCR1, 0);
+    expect(rp2040.readUint32(SSPCR1)).toBe(MS);
+    rp2040.writeUint32(SSPCR1, 0);
+    expect(rp2040.readUint32(SSPCR1)).toBe(0);
+    expect(rp2040.spi[0].masterMode).toBe(true);
+  });
 });
 
 // 표 520: DSS 크기 밖의 상위 비트는 전송 로직이 무시한다. TX FIFO는 16비트 값을 담는다(§4.4.3.3).
@@ -517,5 +538,63 @@ describe('RPSPI: SSPDR 데이터 크기', () => {
     rp2040.writeUint32(SSPCR0, DSS_16BIT);
     rp2040.writeUint32(SSPCR1, SSE);
     expect(sent).toEqual([0x1234]);
+  });
+
+  // DSS 경계: 3은 4비트, 15는 16비트다(표 518)
+  it.each([
+    { size: '4비트', dss: 3, expected: 0xf },
+    { size: '16비트', dss: DSS_16BIT, expected: 0xffff },
+  ])(
+    'DSS $size: 모든 비트가 1인 값을 쓰면 DSS 크기의 하위 비트만 전송한다',
+    ({ dss, expected }) => {
+      const { rp2040, sent } = createRecorder();
+      rp2040.writeUint32(SSPCR0, dss);
+      rp2040.writeUint32(SSPCR1, SSE);
+      rp2040.writeUint32(SSPDR, 0xffffffff);
+      expect(sent).toEqual([expected]);
+    },
+  );
+
+  it('SSE=1에서 진행 중 프레임 뒤에 기다리던 값은 그사이 바꾼 DSS로 잘린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    const sent: number[] = [];
+    spi.onTransmit = (value) => sent.push(value); // 전송 완료는 테스트가 부른다
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x1111);
+    rp2040.writeUint32(SSPDR, 0x2222);
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    spi.completeTransmit(0);
+    expect(sent).toEqual([0x1111, 0x22]);
+  });
+});
+
+// 표 520: 수신 로직은 값을 오른쪽 정렬한다. DSS 크기 밖의 상위 비트는 받지 않는다.
+describe('RPSPI: 수신 값 데이터 크기', () => {
+  it.each([
+    { size: '4비트', dss: 3, received: 0xabcd, expected: 0xd },
+    { size: '8비트', dss: DSS_8BIT, received: 0xabcd, expected: 0xcd },
+    { size: '16비트', dss: DSS_16BIT, received: 0x1abcd, expected: 0xabcd },
+  ])(
+    'DSS $size: 외부 장치가 준 값에서 DSS 크기의 하위 비트만 SSPDR로 읽힌다',
+    ({ dss, received, expected }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.spi[0].onTransmit = () => rp2040.spi[0].completeTransmit(received);
+      rp2040.writeUint32(SSPCR0, dss);
+      rp2040.writeUint32(SSPCR1, SSE);
+      rp2040.writeUint32(SSPDR, 0);
+      expect(rp2040.readUint32(SSPDR)).toBe(expected);
+    },
+  );
+
+  it('RX FIFO에 들어간 값은 나중에 DSS를 넓혀도 다시 늘어나지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.spi[0].onTransmit = () => rp2040.spi[0].completeTransmit(0xabcd);
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0);
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    expect(rp2040.readUint32(SSPDR)).toBe(0xcd);
   });
 });

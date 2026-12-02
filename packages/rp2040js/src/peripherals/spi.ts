@@ -98,6 +98,11 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     return ((this.control0 >> DSS_SHIFT) & DSS_MASK) + 1;
   }
 
+  /** DSS 크기의 하위 비트 마스크. 프레임 밖의 상위 비트를 버릴 때 쓴다(표 520). */
+  private get dataMask() {
+    return (1 << this.dataBits) - 1;
+  }
+
   /** SSPCR1.MS가 0이면 마스터다(표 519). */
   get masterMode() {
     return !(this.control1 & MS);
@@ -179,17 +184,22 @@ export class RPSPI extends BasePeripheral implements Peripheral {
   private doTX() {
     if (this.enabled && !this.busy && !this.txFIFO.empty) {
       // 표 520: DSS 크기 밖의 상위 비트는 전송 로직이 무시한다. 그래서 전송 시점의 DSS로 자른다.
-      const value = this.txFIFO.pull() & ((1 << this.dataBits) - 1);
+      const value = this.txFIFO.pull() & this.dataMask;
       this.busy = true;
       this.onTransmit(value);
       this.fifosUpdated();
     }
   }
 
+  /**
+   * 진행 중 프레임을 끝내고 외부 장치가 보낸 값을 RX FIFO에 넣는다.
+   * 표 520: 수신 로직은 값을 오른쪽 정렬한다. 그래서 DSS 크기 밖의 상위 비트는 버린다.
+   * 프레임 중 DSS가 바뀌는 경우는 데이터시트에 없다. 완료 시점의 DSS로 자른다(가정).
+   */
   completeTransmit(rxValue: number) {
     this.busy = false;
     if (!this.rxFIFO.full) {
-      this.rxFIFO.push(rxValue);
+      this.rxFIFO.push(rxValue & this.dataMask);
     } else {
       this.intRaw |= SSPRORINTR;
     }
