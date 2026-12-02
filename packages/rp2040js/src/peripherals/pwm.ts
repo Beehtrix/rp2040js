@@ -456,8 +456,11 @@ export class RPPWM extends BasePeripheral implements Peripheral {
     this.intRaw |= 1 << index;
     this.checkInterrupts();
 
-    // We also set the DMA Request (DREQ) for the channel
-    this.rp2040.dma.setDREQ(DREQChannel.DREQ_PWM_WRAP0 + index);
+    // 데이터시트 §4.5.2.7: wrap 펄스는 DMA에 한 사이클짜리 요청이다. DMA는 요청 한 번에 한 번 전송한다.
+    // setDREQ가 기다리는 채널의 전송을 예약하므로 바로 내려 요청이 남아 연속 전송되지 않게 한다.
+    const { dma } = this.rp2040;
+    dma.setDREQ(DREQChannel.DREQ_PWM_WRAP0 + index);
+    dma.clearDREQ(DREQChannel.DREQ_PWM_WRAP0 + index);
   }
 
   checkInterrupts() {

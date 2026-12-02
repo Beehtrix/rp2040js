@@ -739,4 +739,56 @@ describe('RPPWM', () => {
       expect(rp2040.readUint32(PWM_INTR)).toEqual(0b10);
     });
   });
+
+  describe('wrap DMA 요청(DREQ)', () => {
+    const DMA_CH0_READ_ADDR = 0x50000000;
+    const DMA_CH0_WRITE_ADDR = 0x50000004;
+    const DMA_CH0_TRANS_COUNT = 0x50000008;
+    const DMA_CH0_CTRL_TRIG = 0x5000000c;
+    const DMA_EN = 1 << 0;
+    const DMA_DATA_SIZE_WORD = 2 << 2;
+    const DMA_INCR_READ = 1 << 4;
+    const DMA_INCR_WRITE = 1 << 5;
+    const DMA_TREQ_SHIFT = 15;
+    const DREQ_PWM_WRAP0 = 24;
+    const SRC = 0x20001000;
+    const DST = 0x20002000;
+
+    // 데이터시트 §4.5.2.7: wrap 펄스는 DMA에 한 사이클짜리 요청이고, DMA는 요청 한 번에 한 번 전송한다.
+    // TOP 99는 100주기, 125MHz에서 800ns다.
+    function setup() {
+      const clock = new MockClock();
+      const rp2040 = new RP2040(clock);
+      for (let i = 0; i < 4; i++) {
+        rp2040.writeUint32(SRC + i * 4, i + 1);
+      }
+      rp2040.writeUint32(CH0_TOP, 99);
+      rp2040.writeUint32(DMA_CH0_READ_ADDR, SRC);
+      rp2040.writeUint32(DMA_CH0_WRITE_ADDR, DST);
+      rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 4);
+      rp2040.writeUint32(
+        DMA_CH0_CTRL_TRIG,
+        DMA_EN |
+          DMA_DATA_SIZE_WORD |
+          DMA_INCR_READ |
+          DMA_INCR_WRITE |
+          (DREQ_PWM_WRAP0 << DMA_TREQ_SHIFT),
+      );
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      return { clock, rp2040 };
+    }
+    const copied = (rp2040: RP2040) =>
+      [0, 1, 2, 3].map((i) => rp2040.readUint32(DST + i * 4)).filter((v) => v !== 0).length;
+
+    it('wrap마다 한 번만 전송하고 다음 wrap까지 전송하지 않는다', () => {
+      const { clock, rp2040 } = setup();
+      expect(copied(rp2040)).toBe(0);
+      clock.tick(800);
+      expect(copied(rp2040)).toBe(1);
+      clock.tick(700);
+      expect(copied(rp2040)).toBe(1);
+      clock.tick(100);
+      expect(copied(rp2040)).toBe(2);
+    });
+  });
 });
