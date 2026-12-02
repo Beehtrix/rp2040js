@@ -6,6 +6,7 @@ import {
   opcodeLDMIA,
   opcodeLDRH,
   opcodeLDRimm,
+  opcodeLDRreg,
   opcodeLDRSH,
   opcodeMOVS,
   opcodeNOP,
@@ -379,7 +380,7 @@ describe('버스 폴트', () => {
   const misalignments = [1, 2, 3].map((offset) => ({ offset }));
 
   it.each(misalignments)(
-    '워드 시작에서 $offset바이트 어긋난 STR은 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
+    '워드 시작에서 $offset 바이트 어긋난 STR은 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
     ({ offset }) => {
       const created = createCore();
       created.rp2040.writeUint16(CODE, opcodeSTR(r1, r0, 0));
@@ -393,7 +394,7 @@ describe('버스 폴트', () => {
   );
 
   it.each(misalignments)(
-    '워드 시작에서 $offset바이트 어긋난 LDR은 Rt를 바꾸지 않는다',
+    '워드 시작에서 $offset 바이트 어긋난 LDR은 Rt를 바꾸지 않는다',
     ({ offset }) => {
       const created = createCore();
       created.rp2040.writeUint16(CODE, opcodeLDRimm(r1, r0, 0));
@@ -407,7 +408,22 @@ describe('버스 폴트', () => {
   );
 
   it.each(misalignments)(
-    '워드 시작에서 $offset바이트 어긋난 STMIA는 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
+    '레지스터 오프셋 LDR도 $offset 바이트 어긋나면 Rt를 바꾸지 않는다',
+    ({ offset }) => {
+      const created = createCore();
+      created.rp2040.writeUint16(CODE, opcodeLDRreg(r1, r0, 2));
+      created.rp2040.writeUint32(0x20000800, 0x11223344);
+      created.core.registers[r0] = 0x20000800;
+      created.core.registers[2] = offset;
+      created.core.registers[r1] = 0xdeadbeef;
+      created.rp2040.step();
+      expectHardFaultAt(created, CODE);
+      expect(created.core.registers[r1]).toEqual(0xdeadbeef);
+    },
+  );
+
+  it.each(misalignments)(
+    '워드 시작에서 $offset 바이트 어긋난 STMIA는 내림 정렬한 워드를 포함해 메모리를 바꾸지 않는다',
     ({ offset }) => {
       const created = createCore();
       created.rp2040.writeUint16(CODE, opcodeSTMIA(r0, 1 << r1));
@@ -421,7 +437,7 @@ describe('버스 폴트', () => {
   );
 
   it.each(misalignments)(
-    '워드 시작에서 $offset바이트 어긋난 LDMIA는 HardFault로 진입하고 읽은 값으로 0을 둔다(내림 정렬한 워드를 쓰지 않는다)',
+    '워드 시작에서 $offset 바이트 어긋난 LDMIA는 HardFault로 진입하고 읽은 값으로 0을 둔다(내림 정렬한 워드를 쓰지 않는다)',
     ({ offset }) => {
       const created = createCore();
       created.rp2040.writeUint16(CODE, opcodeLDMIA(r0, 1 << r1));
