@@ -261,8 +261,8 @@ describe('DebugControl flash 쓰기', () => {
     expect(rp2040.flash[0xffffff]).toBe(0x22);
     expect(rp2040.flash[0]).toBe(0xff);
     expect(rp2040.flash[1]).toBe(0xff);
-    // 넘친 두 바이트는 0x11000000 워드에 대한 미러 쓰기이므로 ERR_BADWRITE 규칙대로 폴트가 오른다
-    expect(rp2040.busFaults).toBeGreaterThan(0);
+    // 넘친 두 바이트는 0x11 미러의 8비트 쓰기 둘이다. ERR_BADWRITE가 1이라 쓰기마다 폴트가 하나씩 오른다
+    expect(rp2040.busFaults).toBe(2);
   });
 
   it('0x11~0x13 미러 쓰기는 flash를 바꾸지 않는다', () => {
