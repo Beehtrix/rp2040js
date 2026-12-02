@@ -648,26 +648,55 @@ describe('GPIO 핀 인터럽트 니블', () => {
     expect(pin.status & STATUS_IRQTOPROC).toBe(0);
   });
 
-  // IRQOVER를 쓴 뒤 PROC1_INTE0를 써서 IRQ 13 라인을 다시 계산하게 하고 core1 pending을 읽는다.
-  function core1Irq13Pending(mode: number, proc1Enable: number) {
+  // NVIC pending은 래치라 라인이 내려가도 남는다. 그래서 라인 레벨은 setLine 호출로 본다.
+  function irq13Levels(rp2040: RP2040, core: 0 | 1) {
+    const setLine = vi.spyOn(rp2040.cores[core].nvic, 'setLine');
+    return () =>
+      setLine.mock.calls.filter(([irq]) => irq === IRQ_IO_BANK0).map(([, value]) => value);
+  }
+
+  // IRQOVER와 PROC1_INTE0를 쓴 뒤 core1 IRQ 13 라인의 마지막 레벨을 읽는다.
+  function core1Irq13Level(mode: number, proc1Enable: number) {
     const rp2040 = new RP2040(new MockClock());
+    const levels = irq13Levels(rp2040, 1);
     setIrqOver(rp2040.gpio[0], mode);
     rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, proc1Enable);
-    return !!(rp2040.cores[1].nvic.pending & (1 << IRQ_IO_BANK0));
+    return levels().at(-1);
   }
 
   it('core1 IRQ 13 라인은 PROC1 INTS에 IRQOVER를 적용한다', () => {
     // PROC1_INTE0의 비트 0은 GPIO0의 LEVEL_LOW다. 리셋 직후 켜져 있다.
-    expect(core1Irq13Pending(IRQOVER_NORMAL, 0b0001)).toBe(true);
-    expect(core1Irq13Pending(IRQOVER_INVERT, 0b0001)).toBe(false);
-    expect(core1Irq13Pending(IRQOVER_LOW, 0b0001)).toBe(false);
-    expect(core1Irq13Pending(IRQOVER_HIGH, 0b0001)).toBe(true);
+    expect(core1Irq13Level(IRQOVER_NORMAL, 0b0001)).toBe(true);
+    expect(core1Irq13Level(IRQOVER_INVERT, 0b0001)).toBe(false);
+    expect(core1Irq13Level(IRQOVER_LOW, 0b0001)).toBe(false);
+    expect(core1Irq13Level(IRQOVER_HIGH, 0b0001)).toBe(true);
   });
 
   it('core1 IRQ 13 라인은 INTS가 꺼진 핀도 IRQOVER로 반전·강제한다', () => {
-    expect(core1Irq13Pending(IRQOVER_NORMAL, 0)).toBe(false);
-    expect(core1Irq13Pending(IRQOVER_INVERT, 0)).toBe(true);
-    expect(core1Irq13Pending(IRQOVER_LOW, 0)).toBe(false);
-    expect(core1Irq13Pending(IRQOVER_HIGH, 0)).toBe(true);
+    expect(core1Irq13Level(IRQOVER_NORMAL, 0)).toBe(false);
+    expect(core1Irq13Level(IRQOVER_INVERT, 0)).toBe(true);
+    expect(core1Irq13Level(IRQOVER_LOW, 0)).toBe(false);
+    expect(core1Irq13Level(IRQOVER_HIGH, 0)).toBe(true);
+  });
+
+  it.each([0, 1] as const)(
+    'CTRL을 써서 IRQOVER만 바꿔도 core%i IRQ 13 라인이 바로 바뀐다',
+    (core) => {
+      const rp2040 = new RP2040(new MockClock());
+      const levels = irq13Levels(rp2040, core);
+      setIrqOver(rp2040.gpio[3], IRQOVER_HIGH);
+      expect(levels().at(-1)).toBe(true);
+      setIrqOver(rp2040.gpio[3], IRQOVER_LOW);
+      expect(levels().at(-1)).toBe(false);
+    },
+  );
+
+  it('IRQOVER가 그대로인 CTRL 쓰기는 IRQ 13 라인을 다시 계산하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const pin = rp2040.gpio[3];
+    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    pin.writeCtrl(pin.ctrl);
+    pin.writeCtrl((pin.ctrl & ~0x1f) | 5);
+    expect(update).not.toHaveBeenCalled();
   });
 });

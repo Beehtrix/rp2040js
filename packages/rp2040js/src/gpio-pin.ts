@@ -337,12 +337,18 @@ export class GPIOPin {
    * IO_BANK0 CTRL을 쓴다. FUNCSEL이 바뀌면 출력 소스가 바뀌므로 핀을 다시 평가한다.
    * FUNCSEL·INOVER가 바뀌면 PWM이 보는 B 입력 레벨이 바뀔 수 있다(§2.19.1, 그림 36).
    * 핀 입력이 그대로여도 B 게이트와 에지를 다시 계산한다.
+   * IRQOVER가 바뀌면 IRQ 13 라인도 다시 계산한다.
    */
   writeCtrl(value: number) {
     const prevCtrl = this.ctrlRegister;
     const wasPwm = this.functionSelect === FUNCTION_PWM;
+    const prevIrqOverride = this.irqOverride;
     this.ctrlRegister = value;
     this.checkForUpdates();
+    // IRQOVER는 INTS 적용 뒤의 IRQ 13 값을 바꾼다(표 285 IRQTOPROC). 바뀐 쓰기에서만 라인을 다시 계산한다.
+    if (this.irqOverride !== prevIrqOverride) {
+      this.rp2040.updateIOInterrupt();
+    }
     if (value !== prevCtrl && (wasPwm || this.functionSelect === FUNCTION_PWM)) {
       this.rp2040.pwm.gpioOnInput(this.index);
     }
