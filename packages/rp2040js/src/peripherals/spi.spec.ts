@@ -332,6 +332,79 @@ describe('RPSPI: SSPCR1.SSE와 전송', () => {
     clock.advance(10);
     expect(sent).toEqual([0x11, 0x22, 0x5a]);
   });
+
+  it('진행 중 프레임이 끝나기 전에는 SSE를 여러 번 껐다 켜도 다음 값을 보내지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    const sent: number[] = [];
+    spi.onTransmit = (value) => sent.push(value); // 전송 완료는 테스트가 부른다
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPDR, 0x11);
+    rp2040.writeUint32(SSPDR, 0x22);
+    rp2040.writeUint32(SSPDR, 0x33);
+    for (let i = 0; i < 2; i++) {
+      rp2040.writeUint32(SSPCR1, 0);
+      rp2040.writeUint32(SSPCR1, SSE);
+    }
+    expect(sent).toEqual([0x11]);
+    spi.completeTransmit(0x01);
+    expect(sent).toEqual([0x11, 0x22]);
+    // 두 번째 프레임 중에 끄면 완료 뒤에도 다음 값은 SSE를 켤 때까지 기다린다
+    rp2040.writeUint32(SSPCR1, 0);
+    spi.completeTransmit(0x02);
+    expect(sent).toEqual([0x11, 0x22]);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x11, 0x22, 0x33]);
+    expect(rp2040.readUint32(SSPDR)).toBe(0x01);
+    expect(rp2040.readUint32(SSPDR)).toBe(0x02);
+  });
+
+  it('SSE=0에서 TX FIFO가 8칸 차면 TNF가 0이 되고 더 쓴 값은 버려져 SSE를 켜면 앞의 8개만 보낸다', () => {
+    const TNF = 1 << 1;
+    const { rp2040, sent } = createRecorder();
+    for (let i = 0; i < 9; i++) {
+      rp2040.writeUint32(SSPDR, i);
+    }
+    expect(rp2040.readUint32(SSPSR) & (TNF | TFE | BSY)).toBe(BSY);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(rp2040.readUint32(SSPSR) & (TNF | TFE | BSY)).toBe(TNF | TFE);
+  });
+
+  it('SSE=0에서도 TXRIS와 IRQ 라인은 TX FIFO 수준을 따르고 SSE를 켜 FIFO가 줄면 다시 선다', () => {
+    const SSPIMSC = SPI0_BASE + 0x014;
+    const TXRIS = 1 << 3;
+    const NVIC_ISPR = 0xe000e200;
+    const NVIC_ICPR = 0xe000e280;
+    const SPI0_IRQ = 1 << IRQ.SPI0;
+    const rp2040 = new RP2040(new MockClock());
+    // NVIC pending은 래치다. ICPR로 지운 뒤에도 pending이면 라인이 high다.
+    const irqLineHigh = () => {
+      rp2040.writeUint32(NVIC_ICPR, SPI0_IRQ);
+      return (rp2040.readUint32(NVIC_ISPR) & SPI0_IRQ) !== 0;
+    };
+    rp2040.spi[0].onTransmit = () => {}; // 첫 프레임이 끝나지 않게 둔다
+    rp2040.writeUint32(SSPIMSC, TXRIS);
+    expect(irqLineHigh()).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      rp2040.writeUint32(SSPDR, i);
+    }
+    // 5칸은 반을 넘는다
+    expect(rp2040.readUint32(SSPRIS) & TXRIS).toBe(0);
+    expect(irqLineHigh()).toBe(false);
+    // 하나가 전송으로 빠져 4칸이 남는다
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(rp2040.readUint32(SSPRIS) & TXRIS).toBe(TXRIS);
+    expect(irqLineHigh()).toBe(true);
+  });
+
+  it('SSPCR1에 SSE만 빼고 모든 비트를 써도 전송하지 않는다', () => {
+    const { rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPCR1, ~SSE >>> 0);
+    rp2040.writeUint32(SSPDR, 0x11);
+    expect(sent).toEqual([]);
+  });
 });
 
 // 표 518·519·523: Reserved 비트는 저장하지 않는다
@@ -346,6 +419,20 @@ describe('RPSPI: 제어 레지스터 Reserved 비트', () => {
       const rp2040 = new RP2040(new MockClock());
       rp2040.writeUint32(address, 0xffffffff);
       expect(rp2040.readUint32(address)).toBe(bits);
+    },
+  );
+
+  // 마지막 정의 비트와 바로 위 첫 Reserved 비트만 쓴다
+  it.each([
+    { name: 'SSPCR0', address: SSPCR0, lastBit: 15 },
+    { name: 'SSPCR1', address: SSPCR1, lastBit: 3 },
+    { name: 'SSPIMSC', address: SPI0_BASE + 0x014, lastBit: 3 },
+  ])(
+    '$name 레지스터는 마지막 정의 비트(bit $lastBit)를 저장하고 바로 위 Reserved 비트는 버린다',
+    ({ address, lastBit }) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(address, (0b11 << lastBit) >>> 0);
+      expect(rp2040.readUint32(address)).toBe((1 << lastBit) >>> 0);
     },
   );
 });
