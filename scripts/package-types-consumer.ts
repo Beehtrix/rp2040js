@@ -93,7 +93,7 @@ export function connectUSB(simulator: Simulator) {
   cdc.onSerialData = (buffer: Uint8Array) => void buffer;
   cdc.onDeviceConnected = () => {};
   cdc.sendSerialByte(0x41);
-  const fifo: FIFO = cdc.txFIFO;
+  const fifo: FIFO = new FIFO(8);
 
   const params: ISetupPacketParams = {
     dataDirection: DataDirection.DeviceToHost,
