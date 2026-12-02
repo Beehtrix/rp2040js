@@ -83,7 +83,7 @@ describe('GDBServer 정지', () => {
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
     // core0이 앞서 있어 core1 차례가 먼저 온다
-    core0.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[0] = 8;
     const reply = server.processGDBMessage('vCont;s');
     expect(reply?.startsWith('$T05')).toBe(true);
     expect(breaks).toBe(0);
@@ -176,7 +176,7 @@ describe('GDBServer 스레드(코어)', () => {
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
     // core1이 반 명령만큼 앞서 있어 core0이 한 번 실행한 뒤 core1 차례가 온다
-    core1.aheadNanos = 4;
+    rp2040.scheduler.aheadNanos[1] = 4;
     const reply = server.processGDBMessage('vCont;s:2;c');
     expect(core1.PC).toBe(0x20001002);
     expect(core0.PC).toBe(0x20000002);
@@ -207,7 +207,7 @@ describe('GDBServer 스레드(코어)', () => {
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
     // core1이 앞서 있어 core0 차례가 먼저 온다
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     const reply = server.processGDBMessage('vCont;s:2;c');
     expect(core0.PC).toBe(0x20000000);
     expect(reply).toContain('thread:1;');
@@ -224,7 +224,7 @@ describe('GDBServer 스레드(코어)', () => {
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
     // core1이 앞서 있어도 core0은 실행하지 않는다
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     const reply = server.processGDBMessage('vCont;s:2');
     expect(core1.PC).toBe(0x20001002);
     expect(core0.PC).toBe(0x20000000);
@@ -241,7 +241,7 @@ describe('GDBServer 스레드(코어)', () => {
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
     // core0이 앞서 있어 core1 차례가 먼저 온다
-    core0.aheadNanos = 4;
+    rp2040.scheduler.aheadNanos[0] = 4;
     const reply = server.processGDBMessage('vCont;c:2;s:1');
     expect(core1.PC).toBe(0x20001002);
     expect(core0.PC).toBe(0x20000002);
@@ -265,7 +265,7 @@ describe('GDBServer 스레드(코어)', () => {
     rp2040.writeUint16(0x20001000, NOP);
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     server.processGDBMessage('vCont;c:02;s:2');
     expect(core1.PC).toBe(0x20001002);
     expect(core0.PC).toBe(0x20000000);
@@ -286,7 +286,7 @@ describe('GDBServer 스레드(코어)', () => {
     rp2040.writeUint16(0x20001000, NOP);
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     server.processGDBMessage('Hc2');
     const reply = server.processGDBMessage('s');
     expect(core1.PC).toBe(0x20001002);
@@ -301,7 +301,7 @@ describe('GDBServer 스레드(코어)', () => {
     rp2040.writeUint16(0x20001000, NOP);
     core0.PC = 0x20000000;
     core1.PC = 0x20001000;
-    core0.aheadNanos = 4;
+    rp2040.scheduler.aheadNanos[0] = 4;
     server.processGDBMessage('Hc0');
     const reply = server.processGDBMessage('s');
     expect(core0.PC).toBe(0x20000002);

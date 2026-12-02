@@ -57,12 +57,6 @@ export class CortexM0Core {
   readonly registers = new Uint32Array(16);
   bankedSP: number = 0;
   cycles: number = 0;
-  /**
-   * 이 코어가 시계보다 앞선 시간(ns). 실행 순서(`CoreScheduler`)가 쓴다.
-   * 명령을 실행하면 늘고, 시계가 진행하면 그만큼 준다. 리셋은 0으로 돌린다.
-   */
-  aheadNanos = 0;
-
   eventRegistered = false;
   waiting = false;
   // 대기가 WFE로 시작했다. WFE는 이벤트 레지스터로도 풀린다. WFI로 시작하면 false다.
@@ -171,7 +165,7 @@ export class CortexM0Core {
     this.LR = 0xffffffff;
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
-    this.aheadNanos = 0;
+    this.rp2040.scheduler.resetCoreTime(this);
     this.lockedUp = false;
     // 리셋은 WFI·WFE 대기도 끝낸다. dormant는 클록 상태라 RPClocks가 푼다.
     this.waiting = false;

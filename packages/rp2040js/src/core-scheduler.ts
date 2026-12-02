@@ -14,6 +14,17 @@ export class CoreScheduler {
   private readonly halted = [false, false];
 
   /**
+   * 코어마다 시계보다 앞선 시간(ns). 인덱스는 `core.index`다.
+   * 명령을 실행하면 늘고, 시계가 진행하면 그만큼 준다. 코어 리셋은 `resetCoreTime()`으로 0으로 돌린다.
+   */
+  readonly aheadNanos = [0, 0];
+
+  /** `core`가 리셋됐다. 잠들거나 잡혀 있던 동안의 시간을 몰아서 실행하지 않도록 코어 시각을 0으로 돌린다. */
+  resetCoreTime(core: CortexM0Core) {
+    this.aheadNanos[core.index] = 0;
+  }
+
+  /**
    * 디버거가 멈춰 둔 코어. 인덱스는 `core.index`다. true인 코어는 실행 대상이 아니다. 바꾸려면 `setDebugHalted()`를 쓴다.
    * GDB 서버가 한 스레드만 계속 실행할 때(`vCont;c:N`) 나머지 코어를 멈추는 데 쓴다. 칩 리셋으로 풀리지 않는다.
    */
@@ -47,7 +58,7 @@ export class CoreScheduler {
     const run0 = this.isRunnable(core0);
     const run1 = this.isRunnable(core1);
     let core: CortexM0Core;
-    if (run0 && (!run1 || core0.aheadNanos <= core1.aheadNanos)) {
+    if (run0 && (!run1 || this.aheadNanos[0] <= this.aheadNanos[1])) {
       core = core0;
     } else if (run1) {
       core = core1;
@@ -67,11 +78,14 @@ export class CoreScheduler {
     const other = core === core0 ? core1 : core0;
     const otherWasRunnable = this.isRunnable(other);
     const cycles = core.executeInstruction();
-    core.aheadNanos += cycles * cycleNanos;
+    this.aheadNanos[core.index] += cycles * cycleNanos;
     // 이 명령(SEV, FIFO 쓰기, PSM 해제 등)이 다른 코어를 깨웠으면 그 코어는 이 명령이 끝난 시각부터 실행한다.
     // 설계 문서 "실행 순서"의 계약이고, 단일 코어 빠른 경로가 tick 뒤에 깨우는 것과 같은 결과다.
     if (!otherWasRunnable && this.isRunnable(other)) {
-      other.aheadNanos = Math.max(other.aheadNanos, core.aheadNanos);
+      this.aheadNanos[other.index] = Math.max(
+        this.aheadNanos[other.index],
+        this.aheadNanos[core.index],
+      );
     }
   }
 
@@ -137,8 +151,8 @@ export class CoreScheduler {
   get clockLead() {
     let lead = Infinity;
     for (const core of this.rp2040.cores) {
-      if (core.aheadNanos > 0 || this.isRunnable(core)) {
-        lead = Math.min(lead, core.aheadNanos);
+      if (this.aheadNanos[core.index] > 0 || this.isRunnable(core)) {
+        lead = Math.min(lead, this.aheadNanos[core.index]);
       }
     }
     return lead === Infinity ? 0 : lead;
@@ -147,7 +161,7 @@ export class CoreScheduler {
   /** 시계가 `nanos`만큼 진행했다. 코어 시각을 그만큼 줄이고 0 아래로는 내리지 않는다. */
   advance(nanos: number) {
     for (const core of this.rp2040.cores) {
-      core.aheadNanos = Math.max(0, core.aheadNanos - nanos);
+      this.aheadNanos[core.index] = Math.max(0, this.aheadNanos[core.index] - nanos);
     }
   }
 }

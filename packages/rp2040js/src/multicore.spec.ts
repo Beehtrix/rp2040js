@@ -528,13 +528,13 @@ describe('core1 리셋과 PSM', () => {
     const rp2040 = createWithRom();
     store(rp2040, 1, SIO_BASE, FIFO_WR, 1);
     store(rp2040, 0, SIO_BASE, FIFO_WR, 2);
-    rp2040.cores[0].aheadNanos = 3;
-    rp2040.cores[1].aheadNanos = 5;
+    rp2040.scheduler.aheadNanos[0] = 3;
+    rp2040.scheduler.aheadNanos[1] = 5;
     rp2040.reset();
     for (const core of rp2040.cores) {
       expect(core.PC).toBe(ROM_RESET);
       expect(core.SP).toBe(ROM_STACK);
-      expect(core.aheadNanos).toBe(0);
+      expect(rp2040.scheduler.aheadNanos[core.index]).toBe(0);
     }
     expect(rp2040.currentCore).toBe(rp2040.cores[0]);
     expect(load(rp2040, 0, SIO_BASE, FIFO_ST)).toBe(RDY);

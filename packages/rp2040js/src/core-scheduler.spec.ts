@@ -155,11 +155,11 @@ describe('CoreScheduler', () => {
 
   it('aheadNanos가 작은 코어가 먼저 실행한다', () => {
     const rp2040 = createRP2040();
-    rp2040.cores[0].aheadNanos = 10;
-    rp2040.cores[1].aheadNanos = 4;
+    rp2040.scheduler.aheadNanos[0] = 10;
+    rp2040.scheduler.aheadNanos[1] = 4;
     expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[1]);
-    expect(rp2040.cores[1].aheadNanos).toBe(12);
-    expect(rp2040.cores[0].aheadNanos).toBe(10);
+    expect(rp2040.scheduler.aheadNanos[1]).toBe(12);
+    expect(rp2040.scheduler.aheadNanos[0]).toBe(10);
   });
 
   it('aheadNanos가 같으면 core0이 먼저다', () => {
@@ -170,19 +170,19 @@ describe('CoreScheduler', () => {
 
   it('clockLead는 실행 대상 코어 시각의 최솟값이고 advance가 그만큼 줄인다', () => {
     const rp2040 = createRP2040();
-    rp2040.cores[0].aheadNanos = 10;
-    rp2040.cores[1].aheadNanos = 4;
+    rp2040.scheduler.aheadNanos[0] = 10;
+    rp2040.scheduler.aheadNanos[1] = 4;
     expect(rp2040.scheduler.clockLead).toBe(4);
     rp2040.scheduler.advance(4);
-    expect(rp2040.cores[0].aheadNanos).toBe(6);
-    expect(rp2040.cores[1].aheadNanos).toBe(0);
+    expect(rp2040.scheduler.aheadNanos[0]).toBe(6);
+    expect(rp2040.scheduler.aheadNanos[1]).toBe(0);
   });
 
   it('잠든 코어는 실행하지 않고 깨어나면 깨운 코어의 명령이 끝난 시각에서 이어간다', () => {
     const rp2040 = createRP2040();
     const [core0, core1] = rp2040.cores;
     rp2040.writeUint16(CODE[1], WFE);
-    core1.aheadNanos = 0;
+    rp2040.scheduler.aheadNanos[1] = 0;
     // core0 NOP, core1 WFE
     rp2040.scheduler.runNext(8);
     expect(rp2040.scheduler.runNext(8)).toBe(core1);
@@ -190,7 +190,7 @@ describe('CoreScheduler', () => {
     // 잠든 코어도 자기 시각까지는 시계를 붙잡는다
     expect(rp2040.scheduler.clockLead).toBe(8);
     rp2040.scheduler.advance(100);
-    expect(core1.aheadNanos).toBe(0);
+    expect(rp2040.scheduler.aheadNanos[1]).toBe(0);
     expect(rp2040.scheduler.clockLead).toBe(0);
     // 잠든 동안 core0만 실행한다
     for (let i = 0; i < 5; i++) {
@@ -201,8 +201,8 @@ describe('CoreScheduler', () => {
     rp2040.writeUint16(core0.PC, SEV);
     expect(rp2040.scheduler.runNext(8)).toBe(core0);
     expect(core1.waiting).toBe(false);
-    expect(core1.aheadNanos).toBe(8);
-    expect(core0.aheadNanos).toBe(8);
+    expect(rp2040.scheduler.aheadNanos[1]).toBe(8);
+    expect(rp2040.scheduler.aheadNanos[0]).toBe(8);
     // 시각이 같으면 core0이 먼저다
     expect(rp2040.scheduler.runNext(8)).toBe(core0);
     expect(rp2040.scheduler.runNext(8)).toBe(core1);
@@ -211,11 +211,11 @@ describe('CoreScheduler', () => {
   it('잡힌 core1은 실행하지 않는다', () => {
     const rp2040 = createRP2040();
     holdCore1(rp2040);
-    rp2040.cores[0].aheadNanos = 100;
+    rp2040.scheduler.aheadNanos[0] = 100;
     for (let i = 0; i < 5; i++) {
       expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
     }
-    expect(rp2040.cores[1].aheadNanos).toBe(0);
+    expect(rp2040.scheduler.aheadNanos[1]).toBe(0);
   });
 
   it('bootrom을 싣지 않은 칩의 core1은 실행하지 않는다', () => {
@@ -223,7 +223,7 @@ describe('CoreScheduler', () => {
     writeNopLoop(rp2040, CODE[0]);
     rp2040.core.PC = CODE[0];
     const core1PC = rp2040.cores[1].PC;
-    rp2040.cores[0].aheadNanos = 100;
+    rp2040.scheduler.aheadNanos[0] = 100;
     expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
     expect(rp2040.cores[1].PC).toBe(core1PC);
   });
@@ -294,7 +294,7 @@ describe('CoreScheduler', () => {
     rp2040.writeUint16(CODE[0] + 2, 0xe7fe);
     core0.registers[0] = 0x40010004;
     core0.registers[1] = 1 << 16;
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     rp2040.step(core1);
     expect(rp2040.core1Held).toBe(true);
     expect(core0.PC).toBe(CODE[0] + 2);
@@ -303,11 +303,11 @@ describe('CoreScheduler', () => {
   it('stepAlone(core1)은 core1만 명령 하나를 실행하고 core1 시각을 늘린다', () => {
     const rp2040 = createRP2040();
     const [core0, core1] = rp2040.cores;
-    core1.aheadNanos = 8;
+    rp2040.scheduler.aheadNanos[1] = 8;
     rp2040.stepAlone(core1);
     expect(core1.PC).toBe(CODE[1] + 2);
     expect(core0.PC).toBe(CODE[0]);
-    expect(core1.aheadNanos).toBeGreaterThan(8);
+    expect(rp2040.scheduler.aheadNanos[1]).toBeGreaterThan(8);
     expect(rp2040.clock.nanos).toBe(0);
   });
 
@@ -342,7 +342,7 @@ describe('CoreScheduler', () => {
 describe('CoreScheduler 디버거 정지(debugHalted)', () => {
   it('core1을 멈추면 core1이 뒤처져 있어도 runNext는 core0만 실행한다', () => {
     const rp2040 = createRP2040();
-    rp2040.cores[0].aheadNanos = 10;
+    rp2040.scheduler.aheadNanos[0] = 10;
     rp2040.scheduler.setDebugHalted(rp2040.cores[1], true);
     expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
     expect(rp2040.cores[1].PC).toBe(CODE[1]);
@@ -372,9 +372,9 @@ describe('CoreScheduler 디버거 정지(debugHalted)', () => {
 
   it('멈춘 코어의 시각이 시계보다 앞서 있으면 clockLead는 그 시각까지만 시계를 붙잡는다', () => {
     const rp2040 = createRP2040();
-    const [core0, core1] = rp2040.cores;
-    core0.aheadNanos = 10;
-    core1.aheadNanos = 30;
+    const [core0] = rp2040.cores;
+    rp2040.scheduler.aheadNanos[0] = 10;
+    rp2040.scheduler.aheadNanos[1] = 30;
     rp2040.scheduler.setDebugHalted(core0, true);
     expect(rp2040.scheduler.clockLead).toBe(10);
     rp2040.scheduler.advance(10);
