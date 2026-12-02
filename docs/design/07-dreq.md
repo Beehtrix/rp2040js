@@ -43,10 +43,10 @@
 
 ## 리셋
 
-- `RP2040.reset()`은 `dreq.reset()`으로 모든 레벨을 내린다. DMA 리셋보다 먼저 한다.
+- 칩 리셋(`RP2040.reset()`)은 `dreq.reset()`으로 모든 레벨을 내린다. DMA 리셋보다 먼저 한다.
 - `reset()`은 깨우기 콜백을 부르지 않는다.
 - 이어서 리셋되는 주변장치는 `reset()` 안에서 자기 레벨을 다시 정한다.
-- `resetBlocks(mask)`가 DMA만 리셋하면 `dreq`는 그대로다. 다른 주변장치가 낸 레벨이 남는다.
+- RESETS 블록 리셋(`ResetSequence.resetBlocks(mask)`)이 DMA만 리셋하면 `dreq`는 그대로다. 다른 주변장치가 낸 레벨이 남는다. 표의 규칙은 `08-reset-sequence.md`다.
 
 ## 가정
 
