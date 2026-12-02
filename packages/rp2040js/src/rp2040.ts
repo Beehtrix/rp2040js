@@ -508,8 +508,8 @@ export class RP2040 {
 
   /** 주변장치 IRQ 라인. 두 코어의 NVIC에 같은 라인으로 들어간다(§2.3.2). */
   setInterrupt(irq: number, value: boolean) {
-    this.cores[0].setInterrupt(irq, value);
-    this.cores[1].setInterrupt(irq, value);
+    this.cores[0].nvic.setLine(irq, value);
+    this.cores[1].nvic.setLine(irq, value);
   }
 
   /** IRQ 13(IO_BANK0)은 코어별 신호다. core0은 `PROC0_INTS`, core1은 `PROC1_INTS`를 본다(§2.19.3). */
@@ -530,8 +530,8 @@ export class RP2040 {
         interruptValue = true;
       }
     }
-    this.cores[0].setInterrupt(IRQ.IO_BANK0, interruptValue);
-    this.cores[1].setInterrupt(IRQ.IO_BANK0, this.ioBank0.proc1Interrupt);
+    this.cores[0].nvic.setLine(IRQ.IO_BANK0, interruptValue);
+    this.cores[1].nvic.setLine(IRQ.IO_BANK0, this.ioBank0.proc1Interrupt);
   }
 
   /**

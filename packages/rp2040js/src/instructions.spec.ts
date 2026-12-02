@@ -1520,13 +1520,13 @@ describe('Cortex-M0+ Instruction Set', () => {
 
     await cpu.singleStep();
     if (cpu instanceof RP2040TestDriver) {
-      expect(cpu.rp2040.core.pendingSVCall).toEqual(true);
+      expect(cpu.rp2040.core.nvic.isSystemPending(EXC_SVCALL)).toEqual(true);
     }
 
     await cpu.singleStep(); // SVCall handler should run here
     const registers2 = await cpu.readRegisters();
     if (cpu instanceof RP2040TestDriver) {
-      expect(cpu.rp2040.core.pendingSVCall).toEqual(false);
+      expect(cpu.rp2040.core.nvic.isSystemPending(EXC_SVCALL)).toEqual(false);
     }
     expect(registers2.pc).toEqual(SVCALL_HANDLER + 2);
     expect(registers2.r0).toEqual(0x55);

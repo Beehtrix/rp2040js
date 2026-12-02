@@ -32,19 +32,6 @@ const NVIC_IPR5 = 0x414;
 const NVIC_IPR6 = 0x418;
 const NVIC_IPR7 = 0x41c;
 
-/** ICSR Bits */
-const NMIPENDSET = 1 << 31;
-const PENDSVSET = 1 << 28;
-const PENDSVCLR = 1 << 27;
-const PENDSTSET = 1 << 26;
-const PENDSTCLR = 1 << 25;
-const ISRPREEMPT = 1 << 23;
-const ISRPENDING = 1 << 22;
-const VECTPENDING_MASK = 0x1ff;
-const VECTPENDING_SHIFT = 12;
-const VECTACTIVE_MASK = 0x1ff;
-const VECTACTIVE_SHIFT = 0;
-
 /** PPB stands for Private Periphral Bus.
  * These are peripherals that are part of the ARM Cortex Core, and there's one copy for each processor core.
  *
@@ -60,10 +47,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   readonly systickAlarm = new Timer32PeriodicAlarm(this.systickTimer, () => {
     this.systickCountFlag = true;
     if (this.systickIntEnable) {
-      const { core } = this;
-      const newlyPending = !core.pendingSystick;
-      core.pendingSystick = true;
-      core.exceptionStateChanged(newlyPending);
+      this.core.nvic.pendSysTick();
     }
     this.systickTimer.set(this.systickReload);
   });
@@ -106,19 +90,8 @@ export class RPPPB extends BasePeripheral implements Peripheral {
       case CPUID:
         return 0x410cc601; /* Verified against actual hardware */
 
-      case ICSR: {
-        // ISRPENDING은 enable된 외부 IRQ의 pending만 센다(가정: VECTPENDING과 같이 enable을 반영한다).
-        const isrPending = (core.pendingInterrupts & core.enabledInterrupts) !== 0;
-        const vectPending = core.vectPending;
-        return (
-          (core.pendingNMI ? NMIPENDSET : 0) |
-          (core.pendingPendSV ? PENDSVSET : 0) |
-          (core.pendingSystick ? PENDSTSET : 0) |
-          (isrPending ? ISRPENDING : 0) |
-          (vectPending << VECTPENDING_SHIFT) |
-          ((core.IPSR & VECTACTIVE_MASK) << VECTACTIVE_SHIFT)
-        );
-      }
+      case ICSR:
+        return core.nvic.readIcsr(core.IPSR);
 
       case VTOR:
         return core.VTOR;
@@ -128,13 +101,13 @@ export class RPPPB extends BasePeripheral implements Peripheral {
 
       /* NVIC */
       case NVIC_ISPR:
-        return core.pendingInterrupts >>> 0;
+        return core.nvic.pending >>> 0;
       case NVIC_ICPR:
-        return core.pendingInterrupts >>> 0;
+        return core.nvic.pending >>> 0;
       case NVIC_ISER:
-        return core.enabledInterrupts >>> 0;
+        return core.nvic.enabled >>> 0;
       case NVIC_ICER:
-        return core.enabledInterrupts >>> 0;
+        return core.nvic.enabled >>> 0;
 
       case NVIC_IPR0:
       case NVIC_IPR1:
@@ -143,24 +116,13 @@ export class RPPPB extends BasePeripheral implements Peripheral {
       case NVIC_IPR4:
       case NVIC_IPR5:
       case NVIC_IPR6:
-      case NVIC_IPR7: {
-        const regIndex = (offset - NVIC_IPR0) >> 2;
-        let result = 0;
-        for (let byteIndex = 0; byteIndex < 4; byteIndex++) {
-          const interruptNumber = regIndex * 4 + byteIndex;
-          for (let priority = 0; priority < core.interruptPriorities.length; priority++) {
-            if (core.interruptPriorities[priority] & (1 << interruptNumber)) {
-              result |= priority << (8 * byteIndex + 6);
-            }
-          }
-        }
-        return result;
-      }
+      case NVIC_IPR7:
+        return core.nvic.readIpr((offset - NVIC_IPR0) >> 2);
 
       case SHPR2:
-        return core.SHPR2;
+        return core.nvic.shpr2;
       case SHPR3:
-        return core.SHPR3;
+        return core.nvic.shpr3;
 
       /* SysTick */
       case SYST_CSR: {
@@ -185,32 +147,9 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     const { core } = this;
 
     switch (offset) {
-      case ICSR: {
-        // 새로 pending이 된 예외가 있는지 모아 대기 해제·SEVONPEND 판단에 넘긴다
-        let newlyPending = false;
-        if (value & NMIPENDSET) {
-          newlyPending ||= !core.pendingNMI;
-          core.pendingNMI = true;
-        }
-        if (value & PENDSVSET) {
-          newlyPending ||= !core.pendingPendSV;
-          core.pendingPendSV = true;
-        }
-        if (value & PENDSVCLR) {
-          core.pendingPendSV = false;
-        }
-        if (value & PENDSTSET) {
-          newlyPending ||= !core.pendingSystick;
-          core.pendingSystick = true;
-        }
-        if (value & PENDSTCLR) {
-          core.pendingSystick = false;
-        }
-        if (value & (NMIPENDSET | PENDSVSET | PENDSTSET)) {
-          core.exceptionStateChanged(newlyPending);
-        }
+      case ICSR:
+        core.nvic.writeIcsr(value);
         return;
-      }
 
       case VTOR:
         core.VTOR = value;
@@ -221,21 +160,17 @@ export class RPPPB extends BasePeripheral implements Peripheral {
         return;
 
       /* NVIC */
-      case NVIC_ISPR: {
-        const newlyPending = (value & ~core.pendingInterrupts) !== 0;
-        core.pendingInterrupts |= value;
-        core.exceptionStateChanged(newlyPending);
+      case NVIC_ISPR:
+        core.nvic.setPending(value);
         return;
-      }
       case NVIC_ICPR:
-        core.clearPendingInterrupts(value);
+        core.nvic.clearPending(value);
         return;
       case NVIC_ISER:
-        core.enabledInterrupts |= value;
-        core.exceptionStateChanged();
+        core.nvic.enable(value);
         return;
       case NVIC_ICER:
-        core.enabledInterrupts &= ~value;
+        core.nvic.disable(value);
         return;
 
       case NVIC_IPR0:
@@ -245,27 +180,15 @@ export class RPPPB extends BasePeripheral implements Peripheral {
       case NVIC_IPR4:
       case NVIC_IPR5:
       case NVIC_IPR6:
-      case NVIC_IPR7: {
-        const regIndex = (offset - NVIC_IPR0) >> 2;
-        for (let byteIndex = 0; byteIndex < 4; byteIndex++) {
-          const interruptNumber = regIndex * 4 + byteIndex;
-          const newPriority = (value >> (8 * byteIndex + 6)) & 0x3;
-          for (let priority = 0; priority < core.interruptPriorities.length; priority++) {
-            core.interruptPriorities[priority] &= ~(1 << interruptNumber);
-          }
-          core.interruptPriorities[newPriority] |= 1 << interruptNumber;
-        }
-        core.exceptionStateChanged();
+      case NVIC_IPR7:
+        core.nvic.writeIpr((offset - NVIC_IPR0) >> 2, value);
         return;
-      }
 
       case SHPR2:
-        core.SHPR2 = value;
-        core.exceptionStateChanged();
+        core.nvic.shpr2 = value;
         return;
       case SHPR3:
-        core.SHPR3 = value;
-        core.exceptionStateChanged();
+        core.nvic.shpr3 = value;
         return;
 
       // SysTick

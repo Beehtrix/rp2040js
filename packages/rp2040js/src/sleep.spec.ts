@@ -103,7 +103,7 @@ describe('WFI 대기를 푸는 예외', () => {
     rp2040.step(); // WFI는 같은 우선순위 NMI로 풀리지 않는다
     expect(core.waiting).toBe(true);
     expect(core.IPSR).toBe(EXC_NMI);
-    expect(core.pendingNMI).toBe(true);
+    expect(core.nvic.isSystemPending(EXC_NMI)).toBe(true);
   });
 
   it('NVIC ISPR 쓰기로 enable된 IRQ가 pending되면 WFI 대기가 풀린다', () => {

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { holdCore1 } from '../test-utils/hold-core1.js';
 import { MockClock } from './clock/mock-clock.js';
 import { IRQ } from './irq.js';
+import { EXC_NMI, EXC_SYSTICK, LOWEST_PRIORITY } from './nvic.js';
 import { RP2040 } from './rp2040.js';
 import { opcodeLDRimm, opcodeSTR } from './utils/assembler.js';
 
@@ -146,8 +147,8 @@ describe('코어별 PPB', () => {
   it('NVIC ISER는 코어마다 따로다', () => {
     const rp2040 = createRP2040();
     store(rp2040, 1, NVIC_ISER, 0, 1 << 5);
-    expect(rp2040.cores[1].enabledInterrupts).toBe(1 << 5);
-    expect(rp2040.cores[0].enabledInterrupts).toBe(0);
+    expect(rp2040.cores[1].nvic.enabled).toBe(1 << 5);
+    expect(rp2040.cores[0].nvic.enabled).toBe(0);
     expect(load(rp2040, 0, NVIC_ISER, 0)).toBe(0);
   });
 
@@ -160,8 +161,8 @@ describe('코어별 PPB', () => {
     // CLKSOURCE(clk_sys)·TICKINT·ENABLE
     store(rp2040, 1, SYST_BASE, 0, 0b111);
     clock.advance(10);
-    expect(rp2040.cores[1].pendingSystick).toBe(true);
-    expect(rp2040.cores[0].pendingSystick).toBe(false);
+    expect(rp2040.cores[1].nvic.isSystemPending(EXC_SYSTICK)).toBe(true);
+    expect(rp2040.cores[0].nvic.isSystemPending(EXC_SYSTICK)).toBe(false);
   });
 
   it('core1 리셋은 core1 SysTick만 돌린다', () => {
@@ -190,23 +191,23 @@ describe('인터럽트 배선', () => {
   it('주변장치 IRQ는 두 코어의 pending에 모두 들어간다', () => {
     const rp2040 = createRP2040();
     rp2040.setInterrupt(IRQ.UART0, true);
-    expect(rp2040.cores[0].pendingInterrupts & (1 << IRQ.UART0)).toBe(1 << IRQ.UART0);
-    expect(rp2040.cores[1].pendingInterrupts & (1 << IRQ.UART0)).toBe(1 << IRQ.UART0);
+    expect(rp2040.cores[0].nvic.pending & (1 << IRQ.UART0)).toBe(1 << IRQ.UART0);
+    expect(rp2040.cores[1].nvic.pending & (1 << IRQ.UART0)).toBe(1 << IRQ.UART0);
   });
 
   it('PROC1_INTE0만 켜면 IRQ 13은 core1에만 올라간다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, LEVEL_LOW);
-    expect(rp2040.cores[1].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
-    expect(rp2040.cores[0].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(0);
+    expect(rp2040.cores[1].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
+    expect(rp2040.cores[0].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(0);
     expect(rp2040.readUint32(IO_BANK0_BASE + PROC1_INTE0)).toBe(LEVEL_LOW);
   });
 
   it('PROC0_INTE0만 켜면 IRQ 13은 core0에만 올라간다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(IO_BANK0_BASE + PROC0_INTE0, LEVEL_LOW);
-    expect(rp2040.cores[0].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
-    expect(rp2040.cores[1].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(0);
+    expect(rp2040.cores[0].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
+    expect(rp2040.cores[1].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(0);
   });
 
   it('PROC1_INTS0은 (INTR & INTE) | INTF를 읽는다', () => {
@@ -223,10 +224,10 @@ describe('인터럽트 배선', () => {
     rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, LEVEL_LOW);
     rp2040.gpio[0].setInputValue(true);
     // 레벨 인터럽트가 내려가면 core1 pending을 지울 수 있다(ICPR은 라인이 high면 지우지 못한다)
-    rp2040.cores[1].clearPendingInterrupts(1 << IRQ.IO_BANK0);
-    expect(rp2040.cores[1].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(0);
+    rp2040.cores[1].nvic.clearPending(1 << IRQ.IO_BANK0);
+    expect(rp2040.cores[1].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(0);
     rp2040.gpio[0].setInputValue(false);
-    expect(rp2040.cores[1].pendingInterrupts & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
+    expect(rp2040.cores[1].nvic.pending & (1 << IRQ.IO_BANK0)).toBe(1 << IRQ.IO_BANK0);
   });
 
   it('칩 리셋은 PROC1_INTE0·INTF0을 지운다', () => {
@@ -241,8 +242,8 @@ describe('인터럽트 배선', () => {
   it('SYSCFG PROC1_NMI_MASK는 core1 값이다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << 3);
-    expect(rp2040.cores[1].interruptNMIMask).toBe(1 << 3);
-    expect(rp2040.cores[0].interruptNMIMask).toBe(0);
+    expect(rp2040.cores[1].nvic.nmiMask).toBe(1 << 3);
+    expect(rp2040.cores[0].nvic.nmiMask).toBe(0);
     expect(rp2040.readUint32(SYSCFG_PROC1_NMI_MASK)).toBe(1 << 3);
   });
 });
@@ -255,17 +256,17 @@ describe('NMI 마스크', () => {
     rp2040.writeUint32(SYSCFG_PROC0_NMI_MASK, 1 << IRQ.UART0);
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART1);
     rp2040.setInterrupt(IRQ.UART1, true);
-    expect(rp2040.cores[0].pendingNMI).toBe(false);
-    expect(rp2040.cores[1].pendingNMI).toBe(true);
+    expect(rp2040.cores[0].nvic.isSystemPending(EXC_NMI)).toBe(false);
+    expect(rp2040.cores[1].nvic.isSystemPending(EXC_NMI)).toBe(true);
     rp2040.setInterrupt(IRQ.UART0, true);
-    expect(rp2040.cores[0].pendingNMI).toBe(true);
+    expect(rp2040.cores[0].nvic.isSystemPending(EXC_NMI)).toBe(true);
   });
 
   it('마스크에 없는 IRQ는 NMI를 올리지 않는다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART1);
     rp2040.setInterrupt(IRQ.UART0, true);
-    expect(rp2040.cores[1].pendingNMI).toBe(false);
+    expect(rp2040.cores[1].nvic.isSystemPending(EXC_NMI)).toBe(false);
   });
 
   it('NMI는 신호가 다시 올라갈 때만 새로 pending이 된다', () => {
@@ -274,19 +275,19 @@ describe('NMI 마스크', () => {
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
     rp2040.setInterrupt(IRQ.UART0, true);
     // 처리기 진입으로 pending이 지워진 상태
-    core1.pendingNMI = false;
+    core1.nvic.take(LOWEST_PRIORITY);
     rp2040.setInterrupt(IRQ.UART0, true);
-    expect(core1.pendingNMI).toBe(false);
+    expect(core1.nvic.isSystemPending(EXC_NMI)).toBe(false);
     rp2040.setInterrupt(IRQ.UART0, false);
     rp2040.setInterrupt(IRQ.UART0, true);
-    expect(core1.pendingNMI).toBe(true);
+    expect(core1.nvic.isSystemPending(EXC_NMI)).toBe(true);
   });
 
   it('이미 올라간 IRQ의 마스크 비트를 켜면 NMI가 pending이 된다', () => {
     const rp2040 = createRP2040();
     rp2040.setInterrupt(IRQ.UART0, true);
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
-    expect(rp2040.cores[1].pendingNMI).toBe(true);
+    expect(rp2040.cores[1].nvic.isSystemPending(EXC_NMI)).toBe(true);
   });
 
   it('NMI는 WFI로 잠든 코어를 깨운다', () => {
@@ -304,9 +305,9 @@ describe('NMI 마스크', () => {
     const core1 = rp2040.cores[1];
     rp2040.writeUint32(SYSCFG_PROC1_NMI_MASK, 1 << IRQ.UART0);
     rp2040.setInterrupt(IRQ.UART0, true);
-    core1.pendingNMI = false;
+    core1.nvic.take(LOWEST_PRIORITY);
     core1.reset();
-    expect(core1.pendingNMI).toBe(true);
+    expect(core1.nvic.isSystemPending(EXC_NMI)).toBe(true);
   });
 });
 
@@ -320,12 +321,12 @@ const WOF = 1 << 2;
 const ROE = 1 << 3;
 
 function pending(rp2040: RP2040, index: 0 | 1, irq: number) {
-  return (rp2040.cores[index].pendingInterrupts & (1 << irq)) !== 0;
+  return (rp2040.cores[index].nvic.pending & (1 << irq)) !== 0;
 }
 
 /** 라인이 내려갔는지 본다. ICPR은 라인이 high인 IRQ의 pending을 지우지 못한다. */
 function lineHigh(rp2040: RP2040, index: 0 | 1, irq: number) {
-  rp2040.cores[index].clearPendingInterrupts(1 << irq);
+  rp2040.cores[index].nvic.clearPending(1 << irq);
   return pending(rp2040, index, irq);
 }
 

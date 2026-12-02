@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { holdCore1 } from '../test-utils/hold-core1.js';
 import { MockClock } from './clock/mock-clock.js';
+import { EXC_SYSTICK } from './nvic.js';
 import { RP2040 } from './rp2040.js';
 import { opcodeNOP } from './utils/assembler.js';
 
@@ -84,7 +85,7 @@ describe('core.reset()', () => {
     rp2040.writeUint32(SHPR2, 0xc0000000);
     rp2040.writeUint32(SHPR3, 0xc0c00000);
     rp2040.writeUint32(ICSR, NMIPENDSET | PENDSVSET | PENDSTSET);
-    core.pendingSVCall = true;
+    core.nvic.pendSvCall();
     core.reset();
     expect(rp2040.readUint32(NVIC_ISER)).toBe(0);
     expect(rp2040.readUint32(NVIC_ISPR)).toBe(0);
@@ -112,7 +113,7 @@ describe('core.reset()', () => {
     startSysTick(rp2040);
     // 리셋 전에 0까지 세어 COUNTFLAG와 SysTick pending을 세운다
     clock.advance(10);
-    expect(rp2040.core.pendingSystick).toBe(true);
+    expect(rp2040.core.nvic.isSystemPending(EXC_SYSTICK)).toBe(true);
     rp2040.core.reset();
     expect(clock.hasAlarm).toBe(false);
     const counter = rp2040.readUint32(SYST_CVR);
@@ -120,7 +121,7 @@ describe('core.reset()', () => {
     // COUNTFLAG 리셋값도 0이다(표 89)
     expect(rp2040.readUint32(SYST_CSR)).toBe(0);
     expect(rp2040.readUint32(SYST_CVR)).toBe(counter);
-    expect(rp2040.core.pendingSystick).toBe(false);
+    expect(rp2040.core.nvic.isSystemPending(EXC_SYSTICK)).toBe(false);
   });
 
   it('리셋 뒤 SysTick을 다시 켜면 RVR 주기마다 pending을 세운다', () => {
@@ -131,11 +132,11 @@ describe('core.reset()', () => {
     rp2040.core.reset();
     startSysTick(rp2040);
     clock.advance(10);
-    expect(rp2040.core.pendingSystick).toBe(true);
+    expect(rp2040.core.nvic.isSystemPending(EXC_SYSTICK)).toBe(true);
     expect(rp2040.readUint32(SYST_CSR)).toBe(COUNTFLAG | 0b111);
     rp2040.writeUint32(ICSR, PENDSTCLR);
     clock.advance(10);
-    expect(rp2040.core.pendingSystick).toBe(true);
+    expect(rp2040.core.nvic.isSystemPending(EXC_SYSTICK)).toBe(true);
   });
 
   it('high였다가 low로 내려간 IRQ 라인은 리셋 뒤 pending이 아니다', () => {

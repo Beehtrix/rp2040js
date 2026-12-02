@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ICSR_NMIPENDSET } from './nvic.js';
 import { RP2040 } from './rp2040.js';
 import { Simulator } from './simulator.js';
 import {
@@ -158,8 +159,8 @@ describe('lockup', () => {
 
   it('lockup 중에는 인터럽트가 와도 예외로 진입하지 않는다', () => {
     const { rp2040, core } = enterLockup();
-    core.enabledInterrupts = 1;
-    core.setInterrupt(0, true);
+    core.nvic.enable(1);
+    core.nvic.setLine(0, true);
     rp2040.step();
     expect(core.IPSR).toEqual(EXC_HARDFAULT);
     expect(core.PC).toEqual(HANDLER);
@@ -185,8 +186,8 @@ describe('lockup', () => {
     core.SP = 0x30000100;
     rp2040.writeUint16(CODE, opcodeMOVS(1, 5));
     core.registers[1] = 0;
-    core.enabledInterrupts = 1;
-    core.setInterrupt(0, true);
+    core.nvic.enable(1);
+    core.nvic.setLine(0, true);
     rp2040.step();
     expect(core.lockedUp).toBe(true);
     expect(core.registers[1]).toEqual(0);
@@ -199,7 +200,7 @@ describe('lockup', () => {
     core.currentMode = MODE_HANDLER;
     // NMI 프레임(SP-0x20)은 SRAM 끝(0x20042000)에 걸쳐 폴트가 나고, 그 아래 프레임은 SRAM 안이다
     core.SP = 0x20042010;
-    core.pendingNMI = true;
+    core.nvic.writeIcsr(ICSR_NMIPENDSET);
     core.interruptsUpdated = true;
     rp2040.step();
     expect(core.lockedUp).toBe(true);
@@ -360,8 +361,8 @@ describe('버스 폴트', () => {
     const { rp2040, core } = createCore();
     core.SP = 0x30000100;
     rp2040.writeUint16(CODE, opcodeNOP());
-    core.enabledInterrupts = 1;
-    core.setInterrupt(0, true);
+    core.nvic.enable(1);
+    core.nvic.setLine(0, true);
     rp2040.step();
     expect(core.lockedUp).toBe(true);
   });
@@ -373,8 +374,8 @@ describe('버스 폴트', () => {
     rp2040.step();
     expect(core.waiting).toBe(true);
     rp2040.readUint32(0x30000000);
-    core.enabledInterrupts = 1;
-    core.setInterrupt(0, true);
+    core.nvic.enable(1);
+    core.nvic.setLine(0, true);
     expect(core.waiting).toBe(false);
     // 깨운 인터럽트는 다음 명령 경계에서 받는다
     rp2040.step();
@@ -388,8 +389,8 @@ describe('버스 폴트', () => {
     core.VTOR = table;
     rp2040.writeUint32(table + EXC_HARDFAULT * 4, HANDLER | 1);
     rp2040.writeUint16(CODE, opcodeNOP());
-    core.enabledInterrupts = 1;
-    core.setInterrupt(0, true);
+    core.nvic.enable(1);
+    core.nvic.setLine(0, true);
     rp2040.step();
     // 진입한 같은 step에서 핸들러의 첫 명령까지 실행하므로 PC는 비교하지 않는다
     expect(core.IPSR).toEqual(EXC_HARDFAULT);
@@ -397,6 +398,6 @@ describe('버스 폴트', () => {
     expect(core.SP).toEqual(STACK_TOP - 0x20);
     expect(rp2040.readUint32(core.SP + FRAME_RETURN_ADDRESS)).toEqual(CODE);
     // 진입하지 못한 IRQ는 pending으로 남는다
-    expect(core.pendingInterrupts & 1).toEqual(1);
+    expect(core.nvic.pending & 1).toEqual(1);
   });
 });

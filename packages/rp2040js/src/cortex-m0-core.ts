@@ -1,12 +1,7 @@
+import { EXC_HARDFAULT, EXC_IRQ_BASE, EXC_NMI, Nvic } from './nvic.js';
 import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
 /* oxlint-disable eslint/no-unused-vars */
-const EXC_RESET = 1;
-const EXC_NMI = 2;
-const EXC_HARDFAULT = 3;
-const EXC_SVCALL = 11;
-const EXC_PENDSV = 14;
-const EXC_SYSTICK = 15;
 
 const SYSM_APSR = 0;
 const SYSM_IAPSR = 1;
@@ -22,8 +17,6 @@ export const SYSM_CONTROL = 20;
 
 /* oxlint-enable eslint/no-unused-vars */
 
-// Lowest possible exception priority
-const LOWEST_PRIORITY = 4;
 // SCR 비트(데이터시트 표 109)
 const SCR_SLEEPONEXIT = 1 << 1;
 const SCR_SLEEPDEEP = 1 << 2;
@@ -92,26 +85,10 @@ export class CortexM0Core {
 
   currentMode: ExecutionMode = ExecutionMode.Mode_Thread;
   public IPSR: number = 0;
-  // SYSCFG PROCn_NMI_MASK(§2.3.2). 켠 비트의 IRQ 라인이 하나라도 high면 이 코어의 NMI 신호가 high다.
-  private nmiMask = 0;
-  // NMI 신호의 현재 레벨. 신호가 올라갈 때만 NMI를 pending으로 만든다(표 128 NMIPENDSET).
-  private nmiLine = false;
-  pendingInterrupts: number = 0;
-  enabledInterrupts: number = 0;
-  // 주변장치가 setInterrupt()로 올린 IRQ 라인 레벨. 리셋 뒤와 처리기 반환 때 high인 라인은 다시 pending이 되고,
-  // ICPR은 처리 중이 아니고 라인이 high인 IRQ의 pending을 지우지 않는다.
-  private irqLineLevels = 0;
-  // 처리 중(활성)인 IRQ. 활성 중에는 라인이 high여도 pending이 되지 않고, 반환할 때 라인을 다시 확인한다.
-  private activeInterrupts = 0;
-  interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
-  pendingNMI: boolean = false;
-  pendingPendSV: boolean = false;
-  pendingSVCall: boolean = false;
-  pendingSystick: boolean = false;
+  /** 이 코어의 예외 pending·enable·우선순위 상태. 상태가 바뀌면 `exceptionStateChanged()`가 불린다. */
+  readonly nvic = new Nvic((newlyPending) => this.exceptionStateChanged(newlyPending));
   interruptsUpdated = false;
   VTOR = 0;
-  SHPR2 = 0;
-  SHPR3 = 0;
   /** System Control Register(표 109). SEVONPEND만 동작에 쓰고 SLEEPDEEP·SLEEPONEXIT는 저장만 한다. */
   private scr = 0;
 
@@ -146,17 +123,7 @@ export class CortexM0Core {
     // NVIC·SCB 상태를 리셋값으로 돌린다(ARMv6-M B1.5.5). VTOR이 0이라 리셋 벡터는 0번지에서 읽는다.
     // IRQ 라인은 주변장치가 구동하므로 high인 라인만 pending으로 남긴다.
     this.VTOR = 0;
-    this.SHPR2 = 0;
-    this.SHPR3 = 0;
-    this.enabledInterrupts = 0;
-    this.pendingInterrupts = this.irqLineLevels;
-    this.activeInterrupts = 0;
-    this.interruptPriorities = [0xffffffff, 0x0, 0x0, 0x0];
-    // NMI 신호가 high로 남아 있으면 리셋 뒤 바로 NMI를 받는다(§2.3.2 주의).
-    this.pendingNMI = this.nmiLine;
-    this.pendingPendSV = false;
-    this.pendingSVCall = false;
-    this.pendingSystick = false;
+    this.nvic.reset();
     // SysTick도 코어(PPB) 레지스터라 함께 리셋한다. 켜 둔 채로 두면 리셋 직후 SysTick 예외가 들어온다.
     this.rp2040.ppbFor(this).reset();
     this.SP = this.rp2040.readUint32(this.VTOR);
@@ -497,13 +464,8 @@ export class CortexM0Core {
     this.IPSR = forceThread ? 0 : psr & 0x3f;
     this.interruptsUpdated = true;
     // IRQ에서 돌아올 때 라인이 여전히 high이면 다시 pending이 된다(ARMv6-M NVIC 레벨 인터럽트).
-    if (returningException >= 16 && returningException < 48) {
-      const irqBit = 1 << (returningException - 16);
-      this.activeInterrupts &= ~irqBit;
-      if (this.irqLineLevels & irqBit && !(this.pendingInterrupts & irqBit)) {
-        this.pendingInterrupts |= irqBit;
-        this.exceptionStateChanged(true);
-      }
+    if (returningException >= EXC_IRQ_BASE && returningException < EXC_IRQ_BASE + 32) {
+      this.nvic.deactivate(returningException - EXC_IRQ_BASE);
     }
     // Thumb bit should always be one! EPSR<24> = psr<24>; // Load valid EPSR bits from memory
     this.eventRegistered = true;
@@ -511,164 +473,13 @@ export class CortexM0Core {
     // SleepOnExit(); // IMPLEMENTATION DEFINED
   }
 
-  get pendSVPriority() {
-    return (this.SHPR3 >> 22) & 0x3;
-  }
-
-  get svCallPriority() {
-    return this.SHPR2 >>> 30;
-  }
-
-  get systickPriority() {
-    return this.SHPR3 >>> 30;
-  }
-
-  exceptionPriority(n: number) {
-    switch (n) {
-      case EXC_RESET:
-        return -3;
-      case EXC_NMI:
-        return -2;
-      case EXC_HARDFAULT:
-        return -1;
-      case EXC_SVCALL:
-        return this.svCallPriority;
-      case EXC_PENDSV:
-        return this.pendSVPriority;
-      case EXC_SYSTICK:
-        return this.systickPriority;
-      default: {
-        if (n < 16) {
-          return LOWEST_PRIORITY;
-        }
-        const intNum = n - 16;
-        for (let priority = 0; priority < 4; priority++) {
-          if (this.interruptPriorities[priority] & (1 << intNum)) {
-            return priority;
-          }
-        }
-        return LOWEST_PRIORITY;
-      }
-    }
-  }
-
-  get vectPending() {
-    if (this.pendingNMI) {
-      return EXC_NMI;
-    }
-    const { svCallPriority, systickPriority, pendSVPriority } = this;
-    // VECTPENDING은 enable 레지스터를 반영한다(표 106). PRIMASK는 반영하지 않는다.
-    const pendingInterrupts = this.pendingInterrupts & this.enabledInterrupts;
-    for (let priority = 0; priority < LOWEST_PRIORITY; priority++) {
-      const levelInterrupts = pendingInterrupts & this.interruptPriorities[priority];
-      if (this.pendingSVCall && priority === svCallPriority) {
-        return EXC_SVCALL;
-      }
-      if (this.pendingPendSV && priority === pendSVPriority) {
-        return EXC_PENDSV;
-      }
-      if (this.pendingSystick && priority === systickPriority) {
-        return EXC_SYSTICK;
-      }
-      if (levelInterrupts) {
-        for (let interruptNumber = 0; interruptNumber < 32; interruptNumber++) {
-          if (levelInterrupts & (1 << interruptNumber)) {
-            return 16 + interruptNumber;
-          }
-        }
-      }
-    }
-    return 0;
-  }
-
-  /**
-   * NVIC ICPR 쓰기로 IRQ pending을 지운다.
-   * - 처리 중이 아니고 라인이 아직 high인 레벨 IRQ는 상태가 바뀌지 않는다(Cortex-M0+ Generic User Guide 4.2.9.1).
-   * - 처리 중인 IRQ는 라인이 high여도 지운다. 처리 중에는 라인 레벨이 pending을 세우지 않기 때문이다(해석).
-   */
-  clearPendingInterrupts(mask: number) {
-    const heldByLine = this.irqLineLevels & ~this.activeInterrupts;
-    this.pendingInterrupts &= ~(mask & ~heldByLine);
-  }
-
-  /**
-   * 주변장치가 IRQ 라인 레벨을 정한다. pending은 래치다(ARMv6-M NVIC, Generic User Guide 4.2.9.1).
-   * - 라인이 low에서 high로 오르면(상승 에지) pending이 된다. 처리 중인 IRQ도 같다.
-   * - 라인이 high이고 IRQ가 활성이 아니면 pending이 된다. 같은 high 레벨을 다시 써도 처리 중이면 바뀌지 않는다.
-   * - 라인이 low로 내려가도 pending은 남는다. 예외 진입이나 ICPR 쓰기만 지운다.
-   */
-  setInterrupt(irq: number, value: boolean) {
-    const irqBit = 1 << irq;
-    if (!value) {
-      this.irqLineLevels &= ~irqBit;
-      if (this.nmiMask & irqBit) {
-        this.updateNMILine();
-      }
-      return;
-    }
-    const rising = !(this.irqLineLevels & irqBit);
-    this.irqLineLevels |= irqBit;
-    if (!(this.pendingInterrupts & irqBit) && (rising || !(this.activeInterrupts & irqBit))) {
-      this.pendingInterrupts |= irqBit;
-      this.exceptionStateChanged(true);
-    }
-    if (this.nmiMask & irqBit) {
-      this.updateNMILine();
-    }
-  }
-
-  /** SYSCFG PROCn_NMI_MASK 값. 쓰면 NMI 신호를 다시 계산한다. */
-  get interruptNMIMask() {
-    return this.nmiMask;
-  }
-
-  set interruptNMIMask(value: number) {
-    this.nmiMask = value;
-    this.updateNMILine();
-  }
-
-  /** NMI 신호 레벨을 다시 계산한다. low에서 high로 오르면 NMI가 pending이 된다. */
-  private updateNMILine() {
-    const high = (this.irqLineLevels & this.nmiMask) !== 0;
-    const rising = high && !this.nmiLine;
-    this.nmiLine = high;
-    if (rising) {
-      this.pendingNMI = true;
-      this.exceptionStateChanged(true);
-    }
-  }
-
   /**
    * 실행 우선순위. 활성 예외의 우선순위이고, 스레드 모드는 LOWEST_PRIORITY다.
    * withPrimask가 true면 PRIMASK=1일 때 0으로 올린다.
    */
   private executionPriority(withPrimask: boolean) {
-    const active = this.exceptionPriority(this.IPSR);
+    const active = this.nvic.exceptionPriority(this.IPSR);
     return withPrimask && this.PM ? Math.min(active, 0) : active;
-  }
-
-  /** pending이고 받을 수 있는(IRQ는 enable된) 예외 중 가장 높은 우선순위. 없으면 LOWEST_PRIORITY다. */
-  private get pendingPriority() {
-    if (this.pendingNMI) {
-      return this.exceptionPriority(EXC_NMI);
-    }
-    let best = LOWEST_PRIORITY;
-    if (this.pendingSVCall) {
-      best = Math.min(best, this.svCallPriority);
-    }
-    if (this.pendingPendSV) {
-      best = Math.min(best, this.pendSVPriority);
-    }
-    if (this.pendingSystick) {
-      best = Math.min(best, this.systickPriority);
-    }
-    const interruptSet = this.pendingInterrupts & this.enabledInterrupts;
-    for (let priority = 0; priority < best; priority++) {
-      if (interruptSet & this.interruptPriorities[priority]) {
-        return priority;
-      }
-    }
-    return best;
   }
 
   /**
@@ -702,13 +513,13 @@ export class CortexM0Core {
       return;
     }
     if (this.waitingForEvent) {
-      if (this.pendingPriority < this.executionPriority(true)) {
+      if (this.nvic.pendingPriority < this.executionPriority(true)) {
         this.eventRegistered = true;
       }
       if (!this.eventRegistered) {
         return;
       }
-    } else if (this.pendingPriority >= this.executionPriority(false)) {
+    } else if (this.nvic.pendingPriority >= this.executionPriority(false)) {
       return;
     }
     this.waiting = false;
@@ -716,51 +527,19 @@ export class CortexM0Core {
   }
 
   checkForInterrupts() {
-    // 예외는 실행 우선순위(활성 예외와 PRIMASK)보다 높을 때만 받는다.
+    // 예외는 실행 우선순위(활성 예외와 PRIMASK)보다 높을 때만 받는다. NMI도 같은 우선순위(NMI 처리 중)는 선점하지 못한다.
     // WFI·WFE 대기를 푸는 조건은 exceptionStateChanged()가 따로 정한다.
-    const currentPriority = this.executionPriority(true);
-    const interruptSet = this.pendingInterrupts & this.enabledInterrupts;
-    const { svCallPriority, systickPriority, pendSVPriority } = this;
-    // NMI도 같은 우선순위(NMI 처리 중)는 선점하지 못한다
-    if (this.pendingNMI && this.exceptionPriority(EXC_NMI) < currentPriority) {
-      this.pendingNMI = false;
-      this.exceptionEntry(EXC_NMI);
-      return true;
+    const exception = this.nvic.take(this.executionPriority(true));
+    if (!exception) {
+      this.interruptsUpdated = false;
+      return false;
     }
-    for (let priority = 0; priority < currentPriority; priority++) {
-      const levelInterrupts = interruptSet & this.interruptPriorities[priority];
-      if (this.pendingSVCall && priority === svCallPriority) {
-        this.pendingSVCall = false;
-        this.exceptionEntry(EXC_SVCALL);
-        return true;
-      }
-      if (this.pendingPendSV && priority === pendSVPriority) {
-        this.pendingPendSV = false;
-        this.exceptionEntry(EXC_PENDSV);
-        return true;
-      }
-      if (this.pendingSystick && priority === systickPriority) {
-        this.pendingSystick = false;
-        this.exceptionEntry(EXC_SYSTICK);
-        return true;
-      }
-      if (levelInterrupts) {
-        for (let interruptNumber = 0; interruptNumber < 32; interruptNumber++) {
-          if (levelInterrupts & (1 << interruptNumber)) {
-            // 진입은 pending을 지우고 IRQ를 활성으로 둔다. 라인은 반환할 때 다시 확인한다.
-            this.exceptionEntry(16 + interruptNumber);
-            // 진입이 끝나야 pending이 활성으로 바뀐다. HardFault로 승격하거나 lockup이면 pending으로 남는다.
-            if (this.IPSR === 16 + interruptNumber) {
-              this.pendingInterrupts &= ~(1 << interruptNumber);
-              this.activeInterrupts |= 1 << interruptNumber;
-            }
-            return true;
-          }
-        }
-      }
+    this.exceptionEntry(exception);
+    // 진입이 끝나야 IRQ의 pending이 활성으로 바뀐다. HardFault로 승격하거나 lockup이면 pending으로 남는다.
+    if (exception >= EXC_IRQ_BASE && this.IPSR === exception) {
+      this.nvic.activate(exception - EXC_IRQ_BASE);
     }
-    this.interruptsUpdated = false;
-    return false;
+    return true;
   }
 
   readSpecialRegister(sysm: number) {
@@ -1570,7 +1349,7 @@ export class CortexM0Core {
     }
     // SVC
     else if (opcode >> 8 === 0b11011111) {
-      this.pendingSVCall = true;
+      this.nvic.pendSvCall();
       this.interruptsUpdated = true;
     }
     // SXTB

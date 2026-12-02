@@ -56,18 +56,18 @@ describe('RPTimer', () => {
       expect(rp2040.readUint32(ARMED)).toEqual(0);
       expect(rp2040.readUint32(INTR)).toEqual(0x8);
       expect(rp2040.readUint32(INTS)).toEqual(0);
-      expect(rp2040.core.pendingInterrupts).toBe(0);
+      expect(rp2040.core.nvic.pending).toBe(0);
       // Enable the interrupts for all alarms
       rp2040.writeUint32(INTE, 0xff);
       expect(rp2040.readUint32(INTS)).toEqual(0x8);
-      expect(rp2040.core.pendingInterrupts).toBe(0x8);
+      expect(rp2040.core.nvic.pending).toBe(0x8);
       expect(rp2040.core.interruptsUpdated).toEqual(true);
       // Clear the alarm's interrupt
       rp2040.writeUint32(INTR_CLEAR, 0x8);
       expect(rp2040.readUint32(INTS)).toEqual(0);
       // NVIC pending은 래치라 라인이 내려가도 남는다. ICPR로 지운 뒤 다시 pending이 되지 않으면 라인이 low다.
       rp2040.writeUint32(0xe000e280, 0x8); // NVIC_ICPR
-      expect(rp2040.core.pendingInterrupts).toBe(0);
+      expect(rp2040.core.nvic.pending).toBe(0);
     });
 
     it('should generate an interrupt if INTF is 1 even when the INTE bit is 0', () => {

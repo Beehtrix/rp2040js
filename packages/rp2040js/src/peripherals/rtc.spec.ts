@@ -113,7 +113,7 @@ function createRP2040() {
 }
 
 function rtcPending(rp2040: RP2040) {
-  return (rp2040.core.pendingInterrupts & (1 << IRQ.RTC)) !== 0;
+  return (rp2040.core.nvic.pending & (1 << IRQ.RTC)) !== 0;
 }
 
 /**

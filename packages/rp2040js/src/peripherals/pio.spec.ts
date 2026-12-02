@@ -1595,7 +1595,7 @@ describe('PIO', () => {
     it('가득 찬 8단 TX FIFO(FJOIN_TX)에서 채우면 TX DREQ와 TXNFULL 인터럽트가 켜진다', () => {
       const { rp2040, step, txLevel } = createAutopullMachine([PIO_NOP()], AUTOPULL_32 | FJOIN_TX);
       const dreqTx = () => !!rp2040.dreq.isHigh(DREQChannel.DREQ_PIO0_TX0);
-      const irqPending = () => !!(rp2040.core.pendingInterrupts & PIO_IRQ0);
+      const irqPending = () => !!(rp2040.core.nvic.pending & PIO_IRQ0);
       for (let i = 0; i < 8; i++) {
         rp2040.writeUint32(TXF0, i);
       }
