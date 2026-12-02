@@ -332,7 +332,7 @@ describe('RPXOSC: DORMANT', () => {
 
 // ClockSource 계약: running은 ENABLE이고 STABLE이며 dormant가 아닐 때만 true다.
 describe('RPXOSC: 클록 소스', () => {
-  const source = (rp2040: RP2040) => rp2040['xosc'];
+  const source = (rp2040: RP2040) => rp2040.clocks.source('xosc');
 
   it('리셋 직후에는 꺼져 있어 running이 false다', () => {
     expect(source(new RP2040(new MockClock())).running).toEqual(false);

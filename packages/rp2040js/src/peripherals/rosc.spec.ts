@@ -229,7 +229,7 @@ describe('RPROSC: SDK 호출 순서', () => {
 
 // ClockSource 계약: running은 ENABLE이고 STABLE이며 dormant가 아닐 때만 true다.
 describe('RPROSC: 클록 소스', () => {
-  const source = (rp2040: RP2040) => rp2040['rosc'];
+  const source = (rp2040: RP2040) => rp2040.clocks.source('rosc');
 
   it('리셋 직후에는 발진 중이라 running이 true다', () => {
     expect(source(new RP2040(new MockClock())).running).toEqual(true);
@@ -289,7 +289,7 @@ describe('RPROSC: DIV가 출력 주파수에 주는 효과', () => {
   ])('$name: frequency는 $hz Hz다', ({ value, hz }) => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(DIV, value);
-    expect(rp2040['rosc'].frequency).toBeCloseTo(hz, 3);
+    expect(rp2040.clocks.source('rosc').frequency).toBeCloseTo(hz, 3);
   });
 
   it('DIV를 바꿔도 roscFreq는 div=16일 때의 주파수 그대로다', () => {
@@ -302,7 +302,7 @@ describe('RPROSC: DIV가 출력 주파수에 주는 효과', () => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(DIV, DIV_BASE + 8);
     rp2040.roscFreq = 7 * MHz;
-    expect(rp2040['rosc'].frequency).toEqual(14 * MHz);
+    expect(rp2040.clocks.source('rosc').frequency).toEqual(14 * MHz);
   });
 
   it('DIV를 쓰면 ROSC에서 오는 clk_ref가 따라가고 onChange("ref")로 알린다', () => {
@@ -326,7 +326,7 @@ describe('RPROSC: DIV가 출력 주파수에 주는 효과', () => {
   it('DIV로 주파수가 바뀌면 소스 onChange로 알린다', () => {
     const rp2040 = new RP2040(new MockClock());
     const listener = vi.fn();
-    rp2040['rosc'].onChange(listener);
+    rp2040.clocks.source('rosc').onChange(listener);
     rp2040.writeUint32(DIV, DIV_BASE + 8);
     rp2040.writeUint32(DIV, DIV_BASE + 8);
     expect(listener).toHaveBeenCalledTimes(1);
@@ -337,7 +337,7 @@ describe('RPROSC: DIV가 출력 주파수에 주는 효과', () => {
     rp2040.writeUint32(DIV, DIV_BASE + 8);
     rp2040.reset();
     expect(rp2040.readUint32(DIV)).toEqual(0xab0);
-    expect(rp2040['rosc'].frequency).toEqual(6.5 * MHz);
+    expect(rp2040.clocks.source('rosc').frequency).toEqual(6.5 * MHz);
     expect(rp2040.clocks.frequency('ref')).toEqual(6.5 * MHz);
   });
 });
