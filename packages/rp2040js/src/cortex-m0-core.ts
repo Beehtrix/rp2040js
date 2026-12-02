@@ -46,6 +46,13 @@ enum StackPointerBank {
 
 const LOG_NAME = 'CortexM0Core';
 
+/**
+ * 예외 진입 사이클. 데이터시트 §2.4.3.6.1은 "최악 15사이클"이라 하고, 대기 상태 없는 메모리에서
+ * 요청부터 처리기 첫 명령 준비까지가 15다. 최악값이 아닌 고정값으로 모든 진입에 쓴다(가정).
+ * 예외 반환 비용은 데이터시트가 말하지 않아 더하지 않는다.
+ */
+const EXCEPTION_ENTRY_CYCLES = 15;
+
 export class CortexM0Core {
   readonly registers = new Uint32Array(16);
   bankedSP: number = 0;
@@ -66,6 +73,11 @@ export class CortexM0Core {
   // 이미 처리한 버스 폴트 수(rp2040.busFaults). 명령 시작에 맞추고, 명령이 끝났을 때 더 늘었으면
   // 그 명령이 낸 폴트다. HardFault 진입·예외 진입도 자기 폴트를 처리한 뒤 값을 맞춘다.
   private busFaultsSeen = 0;
+
+  // 이 걸음에서 끝낸 예외 진입의 비용. exceptionEntry()가 진입을 끝낼 때마다 더하고 executeInstruction()이 걸음의
+  // 반환값에 더한 뒤 지운다. 진입 중 폴트로 HardFault로 승격하면 앞 진입은 끝나지 않아 한 번만 더해진다.
+  // 처리기 첫 명령이 폴트를 내 진입이 두 번 끝나면 두 번 더한다.
+  private entryCycles = 0;
 
   // APSR fields
   public N: boolean = false;
@@ -132,6 +144,7 @@ export class CortexM0Core {
     this.LR = 0xffffffff;
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
+    this.entryCycles = 0;
     this.rp2040.scheduler.resetCoreTime(this);
     this.lockedUp = false;
     // 리셋은 WFI·WFE 대기도 끝낸다. dormant는 클록 상태라 RPClocks가 푼다.
@@ -395,6 +408,7 @@ export class CortexM0Core {
     this.eventRegistered = true;
     // 벡터의 bit 0은 Thumb 상태 비트다. PC에는 지운 주소를 둔다(ARMv6-M B1.5.6).
     this.PC = vector & 0xfffffffe;
+    this.entryCycles += EXCEPTION_ENTRY_CYCLES;
   }
 
   /**
@@ -1478,6 +1492,10 @@ export class CortexM0Core {
       this.raiseHardFault(opcodePC, 'bus fault');
     }
 
+    if (this.entryCycles) {
+      deltaCycles += this.entryCycles;
+      this.entryCycles = 0;
+    }
     this.cycles += deltaCycles;
     return deltaCycles;
   }
