@@ -509,6 +509,12 @@ export class RPDMA extends BasePeripheral implements Peripheral {
       }
       case N_CHANNELS:
         return this.channels.length;
+      // 쓰기로 동작을 일으키는 레지스터와 FIFO 수준(리셋값 0, 표 149)은 0으로 읽힌다.
+      // 별칭 쓰기가 합칠 현재 값도 이 읽기 값이라 SET·XOR·CLR이 0을 기준으로 계산된다.
+      case MULTI_CHAN_TRIGGER:
+      case CHAN_ABORT:
+      case FIFO_LEVELS:
+        return 0;
     }
     return super.readUint32(offset);
   }

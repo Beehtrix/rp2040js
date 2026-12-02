@@ -9,3 +9,4 @@ DMA 전송 시퀀스의 수명 규칙을 데이터시트 §2.5.5에 맞춘다.
 - `CHAN_ABORT`가 `TRANS_COUNT`를 0으로 지운다.
 - `CTRL` 쓰기로 TREQ가 바뀌면 이미 걸린 전송 알람을 새 TREQ에 맞춘다. DREQ를 기다리는 TREQ이면 알람을 지운다.
 - 전송 중에 채널 자신의 EN을 끄거나 중단하면 다음 전송을 예약하지 않는다.
+- `CHAN_ABORT`, `MULTI_CHAN_TRIGGER`, `FIFO_LEVELS`를 읽으면 0이다. 이전에는 0xffffffff이라 `CHAN_ABORT` SET 별칭에 1을 쓰면 12채널이 모두 중단되고 `MULTI_CHAN_TRIGGER` SET 별칭에 1을 쓰면 12채널이 모두 시작했다. SET·XOR·CLR 별칭은 이제 0을 기준으로 계산한다.

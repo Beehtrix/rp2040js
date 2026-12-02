@@ -20,6 +20,8 @@ const INTS0 = 0x5000040c;
 const INTE1 = 0x50000414;
 const INTF1 = 0x50000418;
 const INTS1 = 0x5000041c;
+const MULTI_CHAN_TRIGGER = 0x50000430;
+const FIFO_LEVELS = 0x50000440;
 const CHAN_ABORT = 0x50000444;
 
 // First offset past the 12 per-channel register blocks (12 * 0x40 = 0x300).
@@ -643,5 +645,67 @@ describe('DMA: 전송 알람과 TREQ 변경', () => {
     clock.advance(1);
     expect(cpu.readUint32(chReg(0, TRANS_COUNT_OFFSET))).toBe(0);
     expect(isBusy(cpu, 0)).toBe(false);
+  });
+});
+
+describe('DMA: CHAN_ABORT·MULTI_CHAN_TRIGGER·FIFO_LEVELS 레지스터', () => {
+  it('CHAN_ABORT, MULTI_CHAN_TRIGGER, FIFO_LEVELS를 읽으면 0이다', () => {
+    const cpu = new RP2040(new MockClock());
+    expect(cpu.readUint32(CHAN_ABORT)).toBe(0);
+    expect(cpu.readUint32(MULTI_CHAN_TRIGGER)).toBe(0);
+    expect(cpu.readUint32(FIFO_LEVELS)).toBe(0);
+  });
+
+  // 별칭 쓰기는 읽은 값에 합쳐 다시 쓴다. 읽기가 0xffffffff이면 SET 한 번에 12채널이 모두 중단된다.
+  it.each([
+    { name: 'SET', alias: ATOMIC_SET },
+    { name: 'XOR', alias: ATOMIC_XOR },
+  ])('CHAN_ABORT $name 별칭에 1을 쓰면 채널 0만 중단한다', ({ alias }) => {
+    const { cpu } = setupSlow();
+    for (let channel = 0; channel < 12; channel++) {
+      configureCopy(cpu, channel, 4, CTRL_SLOW);
+    }
+    cpu.writeUint32(CHAN_ABORT | alias, 1);
+    expect(isBusy(cpu, 0)).toBe(false);
+    for (let channel = 1; channel < 12; channel++) {
+      expect(isBusy(cpu, channel)).toBe(true);
+    }
+  });
+
+  it('CHAN_ABORT CLR 별칭에 1을 써도 아무 채널도 중단하지 않는다', () => {
+    const { cpu } = setupSlow();
+    for (let channel = 0; channel < 12; channel++) {
+      configureCopy(cpu, channel, 4, CTRL_SLOW);
+    }
+    cpu.writeUint32(CHAN_ABORT | ATOMIC_CLR, 1);
+    for (let channel = 0; channel < 12; channel++) {
+      expect(isBusy(cpu, channel)).toBe(true);
+    }
+  });
+
+  it.each([
+    { name: 'SET', alias: ATOMIC_SET },
+    { name: 'XOR', alias: ATOMIC_XOR },
+  ])('MULTI_CHAN_TRIGGER $name 별칭에 1을 쓰면 채널 0만 시작한다', ({ alias }) => {
+    const { cpu } = setupSlow();
+    for (let channel = 0; channel < 12; channel++) {
+      configureCopy(cpu, channel, 4, CTRL_SLOW, false);
+    }
+    cpu.writeUint32(MULTI_CHAN_TRIGGER | alias, 1);
+    expect(isBusy(cpu, 0)).toBe(true);
+    for (let channel = 1; channel < 12; channel++) {
+      expect(isBusy(cpu, channel)).toBe(false);
+    }
+  });
+
+  it('MULTI_CHAN_TRIGGER CLR 별칭에 1을 써도 아무 채널도 시작하지 않는다', () => {
+    const { cpu } = setupSlow();
+    for (let channel = 0; channel < 12; channel++) {
+      configureCopy(cpu, channel, 4, CTRL_SLOW, false);
+    }
+    cpu.writeUint32(MULTI_CHAN_TRIGGER | ATOMIC_CLR, 1);
+    for (let channel = 0; channel < 12; channel++) {
+      expect(isBusy(cpu, channel)).toBe(false);
+    }
   });
 });
