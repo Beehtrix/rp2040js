@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
+import { DREQChannel } from './dma.js';
 
 const ADC_BASE = 0x4004c000;
 const CS = ADC_BASE + 0x00;
@@ -27,6 +28,8 @@ const CS_RROBIN_SHIFT = 16;
 
 const FCS_EN = 1 << 0;
 const FCS_SHIFT = 1 << 1;
+const FCS_DREQ_EN = 1 << 3;
+const FCS_THRESH_SHIFT = 24;
 const FCS_FULL = 1 << 9;
 const FCS_UNDER = 1 << 10;
 const FCS_OVER = 1 << 11;
@@ -412,5 +415,44 @@ describe('RPADC: 원자적 쓰기와 onADCRead 예외', () => {
     expect(rp2040.readUint32(CS) & CS_READY).toBeFalsy();
     clock.advance(SAMPLE_US + 0.01);
     expect(rp2040.readUint32(CS) & CS_READY).toBeTruthy();
+  });
+});
+
+describe('RPADC: FCS와 DMA 요청(DREQ)', () => {
+  const THRESH_1 = 1 << FCS_THRESH_SHIFT;
+  const THRESH_2 = 2 << FCS_THRESH_SHIFT;
+
+  // fcs로 FIFO를 설정한 뒤 변환 결과 1개를 채운다.
+  function setupOneSample(fcs: number) {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(FCS, fcs);
+    rp2040.writeUint32(CS, CS_EN | CS_START_ONE);
+    clock.advance(SAMPLE_US + 1);
+    expect(fifoLevel(rp2040)).toBe(1);
+    return rp2040;
+  }
+  const adcDreq = (rp2040: RP2040) => rp2040.dma.dreq[DREQChannel.DREQ_ADC];
+
+  // 데이터시트 §4.9.6 FCS: DREQ_EN이 1이면 FIFO 수준이 THRESH 이상일 때 DMA 요청을 낸다.
+  it('FIFO에 이미 THRESH 이상이 차 있을 때 DREQ_EN을 켜면 DMA 요청을 낸다', () => {
+    const rp2040 = setupOneSample(FCS_EN | THRESH_1);
+    expect(adcDreq(rp2040)).toBe(false);
+    rp2040.writeUint32(FCS, FCS_EN | FCS_DREQ_EN | THRESH_1);
+    expect(adcDreq(rp2040)).toBe(true);
+  });
+
+  it('DREQ_EN을 끄면 DMA 요청을 내린다', () => {
+    const rp2040 = setupOneSample(FCS_EN | FCS_DREQ_EN | THRESH_1);
+    expect(adcDreq(rp2040)).toBe(true);
+    rp2040.writeUint32(FCS, FCS_EN | THRESH_1);
+    expect(adcDreq(rp2040)).toBe(false);
+  });
+
+  it('THRESH를 FIFO 수준보다 크게 바꾸면 DMA 요청을 내린다', () => {
+    const rp2040 = setupOneSample(FCS_EN | FCS_DREQ_EN | THRESH_1);
+    expect(adcDreq(rp2040)).toBe(true);
+    rp2040.writeUint32(FCS, FCS_EN | FCS_DREQ_EN | THRESH_2);
+    expect(adcDreq(rp2040)).toBe(false);
   });
 });

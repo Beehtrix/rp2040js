@@ -223,14 +223,13 @@ export class RPADC extends BasePeripheral implements Peripheral {
     this.checkInterrupts();
   }
 
+  /** 데이터시트 §4.9.6 FCS: DREQ_EN이 켜져 있고 FIFO 수준이 THRESH 이상이면 DMA 요청을 낸다. */
   private updateDMA() {
-    if (this.fcs & FCS_DREQ_EN) {
-      const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;
-      if (this.fifo.itemCount >= thres) {
-        this.rp2040.dma.setDREQ(this.dreq);
-      } else {
-        this.rp2040.dma.clearDREQ(this.dreq);
-      }
+    const thres = (this.fcs >> FCS_THRESH_SHIFT) & FCS_THRES_MASK;
+    if (this.fcs & FCS_DREQ_EN && this.fifo.itemCount >= thres) {
+      this.rp2040.dma.setDREQ(this.dreq);
+    } else {
+      this.rp2040.dma.clearDREQ(this.dreq);
     }
   }
 
@@ -362,6 +361,7 @@ export class RPADC extends BasePeripheral implements Peripheral {
         // WC 비트는 쓴 원래 값으로 지운다. CS의 ERR_STICKY와 같다.
         this.fcs &= ~(this.rawWriteValue & (FCS_OVER | FCS_UNDER));
         this.fcs = (this.fcs & ~FCS_WRITE_MASK) | (value & FCS_WRITE_MASK);
+        this.updateDMA();
         this.checkInterrupts();
         break;
       case DIV:
