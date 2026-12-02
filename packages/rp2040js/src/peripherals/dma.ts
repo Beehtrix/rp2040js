@@ -76,6 +76,8 @@ const CHn_AL3_TRANS_COUNT = 0x038; // Alias for channel n TRANS_COUNT register
 const CHn_AL3_READ_ADDR_TRIG = 0x03c; // Alias for channel n READ_ADDR register
 const CHn_DBG_CTDREQ = 0x800;
 const CHn_DBG_TCR = 0x804;
+// DBG_CTDREQ는 5:0이다(표 152). 데이터시트가 포화값을 말하지 않아 필드 폭의 최댓값으로 정했다.
+const MAX_CREDIT = 63;
 const CHANNEL_REGISTERS_SIZE = 12 * 0x40;
 const CHANNEL_REGISTERS_MASK = 0x83f;
 
@@ -199,7 +201,8 @@ export class RPDMAChannel {
   private ctrl = 0;
   private readAddr = 0;
   private writeAddr = 0;
-  private dreqCounter = 0;
+  /** DREQ 신용 카운터(DBG_CTDREQ 5:0). TREQ_SEL이 고른 펄스 신호의 펄스를 센다. 레벨 신호를 고른 채널은 0이다. */
+  private credit = 0;
   private transCountReload = 0;
   private treqValue = 0;
   private dataSize = 1;
@@ -242,6 +245,10 @@ export class RPDMAChannel {
    */
   private moveOne(): boolean {
     const { rp2040, ctrl, dataSize, ringMask } = this;
+    // 신용은 전송을 낼 때 하나 줄고, 전송이 실패해도 돌려주지 않는다(§2.5.3.2).
+    if (this.credit > 0) {
+      this.credit--;
+    }
     const readAddr = this.readAddr;
     const readFaults = rp2040.busFaults;
     let data = this.readFn(readAddr);
@@ -285,9 +292,16 @@ export class RPDMAChannel {
     this.dma.interrupts.set(1 << this.index);
   }
 
-  /** 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이나 Permanent이면 0, 페이싱 타이머이면 간격이다. */
+  /**
+   * 다음 전송까지 남은 시간(ns). TREQ가 DREQ 레벨이 높거나 신용이 있거나 Permanent이면 0, 페이싱 타이머이면 간격이다.
+   * 신용은 TREQ_SEL이 고른 펄스 신호에서만 쌓이므로 Permanent·페이싱 타이머 채널은 항상 0이다.
+   */
   private nextDelay() {
-    if (this.rp2040.dreq.isHigh(this.treqValue) || this.treqValue === TREQ.Permanent) {
+    if (
+      this.rp2040.dreq.isHigh(this.treqValue) ||
+      this.credit > 0 ||
+      this.treqValue === TREQ.Permanent
+    ) {
       return 0;
     }
     const delay = this.dma.getTimer(this.treqValue);
@@ -302,6 +316,15 @@ export class RPDMAChannel {
     if (this.chainTo !== this.index) {
       this.dma.channels[this.chainTo]?.start();
     }
+  }
+
+  /**
+   * 이 채널이 TREQ로 고른 펄스 신호의 펄스를 센다. 최대 63에서 포화한다.
+   * 채널이 Idle이거나 EN이 꺼져 있어도 센다. 기다리던 전송은 다시 예약한다.
+   */
+  addCredit() {
+    this.credit = Math.min(this.credit + 1, MAX_CREDIT);
+    this.sequence.reschedule();
   }
 
   /** DREQ 레벨이 올랐을 때 이 채널이 TREQ로 기다리던 전송을 다시 예약한다. */
@@ -346,7 +369,7 @@ export class RPDMAChannel {
         );
 
       case CHn_DBG_CTDREQ:
-        return this.dreqCounter;
+        return this.credit;
 
       case CHn_DBG_TCR:
         return this.transCountReload;
@@ -384,7 +407,11 @@ export class RPDMAChannel {
       case CHn_AL3_CTRL: {
         this.ctrl = (this.ctrl & ~CHn_CTRL_TRIG_WRITE_MASK) | (value & CHn_CTRL_TRIG_WRITE_MASK);
         this.ctrl &= ~(value & CHn_CTRL_TRIG_WC_MASK); // Handle write-clear (WC) bits
-        this.treqValue = (this.ctrl >> TREQ_SEL_SHIFT) & TREQ_SEL_MASK;
+        const treq = (this.ctrl >> TREQ_SEL_SHIFT) & TREQ_SEL_MASK;
+        if (treq !== this.treqValue) {
+          this.credit = 0; // TREQ_SEL을 바꾸면 신용을 지운다(데이터시트에 없는 가정)
+        }
+        this.treqValue = treq;
         this.chainTo = (this.ctrl >> CHAIN_TO_SHIFT) & CHAIN_TO_MASK;
         const ringSize = (this.ctrl >> RING_SIZE_SHIFT) & RING_SIZE_MASK;
         this.ringMask = ringSize ? (1 << ringSize) - 1 : 0;
@@ -413,7 +440,9 @@ export class RPDMAChannel {
       }
 
       case CHn_DBG_CTDREQ:
-        this.dreqCounter = 0;
+        // 어떤 값이든 신용을 지운다(표 152). 기다리던 전송은 신용을 다시 보고 예약한다.
+        this.credit = 0;
+        this.sequence.reschedule();
         break;
     }
 
@@ -438,7 +467,7 @@ export class RPDMAChannel {
     this.ctrl = 0;
     this.readAddr = 0;
     this.writeAddr = 0;
-    this.dreqCounter = 0;
+    this.credit = 0;
     this.transCountReload = 0;
     this.writeUint32(CHn_CTRL_TRIG, 0);
   }
@@ -640,7 +669,16 @@ export class RPDMA extends BasePeripheral implements Peripheral {
     }
   }
 
-  /** DREQ 레벨이 오르거나 펄스가 온 채널을 TREQ로 기다리는 활성 채널의 전송을 예약한다. */
+  /** 펄스가 온 채널을 TREQ로 고른 채널마다 신용을 올린다. */
+  pulseChannels(dreqChannel: DREQChannel) {
+    for (const channel of this.channels) {
+      if (channel.treq === dreqChannel) {
+        channel.addCredit();
+      }
+    }
+  }
+
+  /** DREQ 레벨이 오른 채널을 TREQ로 기다리는 활성 채널의 전송을 예약한다. */
   wakeChannels(dreqChannel: DREQChannel) {
     for (const channel of this.channels) {
       if (channel.treq === dreqChannel) {

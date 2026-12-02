@@ -211,7 +211,10 @@ export class RP2040 {
   ];
 
   /** 주변장치가 DMA에 내는 요청(DREQ) 신호의 레벨 저장소. */
-  readonly dreq = new DREQLines((channel) => this.dma.wakeChannels(channel));
+  readonly dreq = new DREQLines(
+    (channel) => this.dma.wakeChannels(channel),
+    (channel) => this.dma.pulseChannels(channel),
+  );
   readonly dma = new RPDMA(this, 'DMA');
   readonly pio = [
     new RPPIO(this, 'PIO0', IRQ.PIO0_IRQ0, 0),
