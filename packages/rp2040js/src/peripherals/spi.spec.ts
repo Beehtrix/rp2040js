@@ -349,3 +349,86 @@ describe('RPSPI: 제어 레지스터 Reserved 비트', () => {
     },
   );
 });
+
+const MS = 1 << 2;
+const DSS_16BIT = 15; // 데이터 크기 16비트
+
+// 표 519 MS: 0이면 마스터다. SSE=0일 때만 바꿀 수 있다.
+describe('RPSPI: SSPCR1.MS', () => {
+  it('masterMode는 SSPCR1.MS를 읽고 DSS가 8비트여도 마스터를 돌려준다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const spi = rp2040.spi[0];
+    rp2040.writeUint32(SSPCR0, DSS_8BIT); // bit 2가 1이다
+    expect(spi.masterMode).toBe(true);
+    rp2040.writeUint32(SSPCR1, MS);
+    expect(spi.masterMode).toBe(false);
+  });
+
+  it('SSE=1이면 MS 쓰기를 무시하고 SSE=0이면 반영한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPCR1, SSE | MS);
+    expect(rp2040.readUint32(SSPCR1)).toBe(SSE);
+    expect(rp2040.spi[0].masterMode).toBe(true);
+    rp2040.writeUint32(SSPCR1, 0);
+    rp2040.writeUint32(SSPCR1, MS);
+    expect(rp2040.readUint32(SSPCR1)).toBe(MS);
+  });
+
+  it('SSE=0에서 SSE와 MS를 한 번에 쓰면 MS가 반영된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE | MS);
+    expect(rp2040.readUint32(SSPCR1)).toBe(SSE | MS);
+    expect(rp2040.spi[0].masterMode).toBe(false);
+  });
+
+  // pico-sdk 1.5.1 이상의 spi_set_slave 순서: SSE를 끄고, MS를 켜고, SSE를 다시 켠다
+  it('원자적 별칭으로 SSE를 끈 뒤 MS를 켜면 슬레이브가 된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    rp2040.writeUint32(SSPCR1 | ATOMIC_SET, MS); // SSE=1이라 무시된다
+    expect(rp2040.spi[0].masterMode).toBe(true);
+    rp2040.writeUint32(SSPCR1 | ATOMIC_CLEAR, SSE);
+    rp2040.writeUint32(SSPCR1 | ATOMIC_SET, MS);
+    rp2040.writeUint32(SSPCR1 | ATOMIC_SET, SSE);
+    expect(rp2040.readUint32(SSPCR1)).toBe(SSE | MS);
+    expect(rp2040.spi[0].masterMode).toBe(false);
+  });
+
+  it('SSE를 끄는 쓰기에서 함께 쓴 MS도 무시한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR1, SSE);
+    // 쓰기 직전 SSE가 1이라 MS를 바꿀 수 없다(가정)
+    rp2040.writeUint32(SSPCR1, MS);
+    expect(rp2040.readUint32(SSPCR1)).toBe(0);
+  });
+});
+
+// 표 520: DSS 크기 밖의 상위 비트는 전송 로직이 무시한다. TX FIFO는 16비트 값을 담는다(§4.4.3.3).
+describe('RPSPI: SSPDR 데이터 크기', () => {
+  it('SSE=0에서 미리 쓴 16비트 값은 나중에 DSS를 16비트로 설정해도 잘리지 않고 전송된다', () => {
+    const { rp2040, sent } = createRecorder(); // DSS 8비트
+    rp2040.writeUint32(SSPDR, 0x1234);
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x1234]);
+  });
+
+  it('전송 시점의 DSS로 상위 비트를 버린다', () => {
+    const { rp2040, sent } = createRecorder();
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    rp2040.writeUint32(SSPDR, 0x1234);
+    rp2040.writeUint32(SSPCR0, DSS_8BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x34]);
+  });
+
+  it('SSPDR 쓰기는 bit 15:0을 TX FIFO에 넣고 bit 31:16은 버린다', () => {
+    const { rp2040, sent } = createRecorder(); // DSS 8비트
+    rp2040.writeUint32(SSPDR, 0xabcd1234);
+    expect(rp2040.spi[0].txFIFO.peek()).toBe(0x1234);
+    rp2040.writeUint32(SSPCR0, DSS_16BIT);
+    rp2040.writeUint32(SSPCR1, SSE);
+    expect(sent).toEqual([0x1234]);
+  });
+});

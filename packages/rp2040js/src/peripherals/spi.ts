@@ -49,6 +49,7 @@ const TFE = 1 << 0;
 const SSPCR0_MASK = 0xffff;
 const SSPCR1_MASK = SOD | MS | SSE | LBM;
 const SSPIMSC_MASK = 0xf;
+const SSPDR_DATA_MASK = 0xffff;
 
 // SSPCPSR bits:
 const CPSDVSR_MASK = 0xfe;
@@ -97,8 +98,9 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     return ((this.control0 >> DSS_SHIFT) & DSS_MASK) + 1;
   }
 
+  /** SSPCR1.MS가 0이면 마스터다(표 519). */
   get masterMode() {
-    return !(this.control0 & MS);
+    return !(this.control1 & MS);
   }
 
   get spiMode() {
@@ -176,7 +178,8 @@ export class RPSPI extends BasePeripheral implements Peripheral {
    */
   private doTX() {
     if (this.enabled && !this.busy && !this.txFIFO.empty) {
-      const value = this.txFIFO.pull();
+      // 표 520: DSS 크기 밖의 상위 비트는 전송 로직이 무시한다. 그래서 전송 시점의 DSS로 자른다.
+      const value = this.txFIFO.pull() & ((1 << this.dataBits) - 1);
       this.busy = true;
       this.onTransmit(value);
       this.fifosUpdated();
@@ -274,6 +277,10 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         this.control0 = value & SSPCR0_MASK;
         return;
       case SSPCR1:
+        // 표 519: MS는 SSE=0일 때만 바꿀 수 있다. 쓰기 직전 SSE로 판정한다(가정).
+        if (this.enabled) {
+          value = (value & ~MS) | (this.control1 & MS);
+        }
         this.control1 = value & SSPCR1_MASK;
         // SSE가 바뀌면 DMA 요청이 바뀐다. SSE=1이면 TX FIFO에 기다리던 값을 보낸다.
         // SSE=0이 되어도 진행 중 프레임은 completeTransmit()으로 끝난다(가정).
@@ -282,8 +289,8 @@ export class RPSPI extends BasePeripheral implements Peripheral {
         return;
       case SSPDR:
         if (!this.txFIFO.full) {
-          // decoded with respect to SSPCR0.DSS
-          this.txFIFO.push(value & ((1 << this.dataBits) - 1));
+          // TX FIFO는 16비트 값을 담는다(표 520 DATA bit 15:0, §4.4.3.3). DSS는 전송할 때 적용한다.
+          this.txFIFO.push(value & SSPDR_DATA_MASK);
           this.doTX();
           this.fifosUpdated();
         }
