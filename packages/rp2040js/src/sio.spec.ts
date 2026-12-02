@@ -145,11 +145,10 @@ describe('SIO GPIO_HI_IN', () => {
   });
 });
 
-// core1을 띄우는 펌웨어는 구현하지 않은 SIO FIFO를 초당 수십만 번 읽는다.
 // 경고를 console로 바로 쓰면 rp2040.logger 설정으로 끌 수 없어 출력이 쌓인다.
 describe('구현하지 않은 SIO 주소', () => {
-  const FIFO_WR = SIO_START_ADDRESS + 0x054;
-  const FIFO_RD = SIO_START_ADDRESS + 0x058;
+  // SPINLOCK31(0x17c) 다음 주소. SIO 레지스터 목록(§2.3.1.12)에 없다.
+  const UNMAPPED = SIO_START_ADDRESS + 0x180;
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -168,13 +167,13 @@ describe('구현하지 않은 SIO 주소', () => {
       },
     };
 
-    expect(rp2040.readUint32(FIFO_RD)).toBe(0xffffffff);
-    rp2040.writeUint32(FIFO_WR, 0x1234);
+    expect(rp2040.readUint32(UNMAPPED)).toBe(0xffffffff);
+    rp2040.writeUint32(UNMAPPED, 0x1234);
 
     expect(consoleWarn).not.toHaveBeenCalled();
     expect(warnings).toEqual([
-      'SIO: Read from invalid SIO address: 58',
-      'SIO: Write to invalid SIO address: 54, value=1234',
+      'SIO: Read from invalid SIO address: 180',
+      'SIO: Write to invalid SIO address: 180, value=1234',
     ]);
   });
 });

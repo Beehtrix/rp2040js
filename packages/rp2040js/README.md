@@ -62,6 +62,12 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
   - `rp2040.core.reset()`은 대기와 lockup을 푼다. VTOR을 0으로 돌려 0번지 벡터 테이블에서 SP·PC를 읽는다. NVIC enable·우선순위, SHPR2·SHPR3, ICSR·`ISPR`로 세운 pending을 지우고 SysTick을 멈춘다. 주변장치가 high로 유지하는 IRQ 라인은 다시 pending이 된다.
   - 부트 ROM 없이 시작했다면 `core.reset()` 뒤 `bootFromFlash()`와 SP를 다시 설정한다. 빈 0번지 벡터 테이블에서는 SP·PC가 0이다.
   - `core.reset()`은 LR을 0xffffffff로 둔다. `bootFromFlash()`는 bootrom처럼 LR을 0으로 두어 부트 2단계가 flash 벡터 테이블로 넘어가게 한다.
+- 칩에는 코어가 둘 있다. `rp2040.cores`는 `[core0, core1]`이고 `rp2040.core`는 `cores[0]`이다.
+  - core1은 `loadBootrom()`으로 bootrom을 실었을 때만 실행한다. 리셋 뒤 bootrom에서 잠들어 있다가 pico_multicore 같은 펌웨어의 FIFO 기동 절차로 시작한다. bootrom 없이 시작한 칩이나 PSM `FRCE_OFF.PROC1`로 끈 core1은 실행하지 않는다. `rp2040.core1Held`가 이 상태를 돌려준다. `FRCE_OFF.PROC1`을 풀면 core1을 리셋한다.
+  - `execute()`는 가상 시각이 덜 앞선 코어부터 명령 하나씩 번갈아 실행한다. core1이 잠들어 있거나 꺼져 있으면 시간 진행은 단일 코어 때와 같다.
+  - `rp2040.currentCore`는 지금 명령을 실행하는 코어다. SIO의 `CPUID`, 코어별 나눗셈기·보간기·FIFO, NVIC·SysTick(PPB)이 이 값으로 고른다. 명령 밖의 접근(주변장치 알람 콜백, 호스트 코드의 `rp2040.readUint32`, GDB 메모리 접근)은 core0으로 본다. `rp2040.ppb`는 core0의 PPB다.
+  - `rp2040.step()`은 core0이 명령 하나를 실행할 때까지 돌고, 그 사이 core1의 차례가 오면 core1도 실행한다. 시계는 진행하지 않는다.
+  - 어느 코어가 `BKPT`를 실행해도 `onBreak`를 부른다. GDB 서버가 보여 주는 레지스터는 core0 것이다.
 - 펌웨어가 clk_sys의 근원 발진기(XOSC·ROSC)를 dormant로 만들면 `execute()`는 명령을 실행하지 않고 가상 시계도 진행하지 않는다. `setTimeout`으로만 기다린다. GPIO 입력(`rp2040.gpio[n].setInputValue()`)이 IO_BANK0 dormant_wake 조건을 채우면 깨어나 이어서 실행한다. RTC 알람으로 dormant에서 깨우는 경로는 지원하지 않는다.
 
 ## 주변장치 연결

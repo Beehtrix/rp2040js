@@ -171,7 +171,7 @@ export class RPBus {
         return this.rp2040.sio.readUint32(address - SIO_START_ADDRESS);
       case WINDOW_PPB:
         if (address >>> 12 === 0xe000e) {
-          return this.rp2040.ppb.readUint32(address & 0xfff);
+          return this.rp2040.ppbFor(this.rp2040.currentCore).readUint32(address & 0xfff);
         }
         break;
     }
@@ -280,7 +280,7 @@ export class RPBus {
         return;
       case WINDOW_PPB:
         if (address >>> 12 === 0xe000e) {
-          this.rp2040.ppb.writeUint32(address & 0xfff, value);
+          this.rp2040.ppbFor(this.rp2040.currentCore).writeUint32(address & 0xfff, value);
           return;
         }
         break;

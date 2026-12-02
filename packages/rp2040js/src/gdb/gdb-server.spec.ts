@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RP2040 } from '../rp2040.js';
+import { GDBConnection } from './gdb-connection.js';
 import { GDBServer } from './gdb-server.js';
 import { gdbMessage } from './gdb-utils.js';
 
@@ -39,5 +40,25 @@ describe('GDBServer 메모리 쓰기(M)', () => {
     expect(rp2040.readUint32(0x20000000)).toBe(0xaa000000);
     expect(rp2040.readUint32(0x20000004)).toBe(0xeeddccbb);
     expect(rp2040.readUint32(0x20000008)).toBe(0x000000ff);
+  });
+});
+
+describe('GDBServer 정지', () => {
+  it('core1의 BKPT는 core1 PC만 되돌린다', () => {
+    const { rp2040, server } = createServer();
+    let breaks = 0;
+    server.addConnection({
+      onBreakpoint() {
+        breaks++;
+      },
+    } as unknown as GDBConnection);
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(0x20001000, 0xbe00); // BKPT
+    core0.PC = 0x20000000;
+    core1.PC = 0x20001000;
+    core1.executeInstruction();
+    expect(core1.PC).toBe(0x20001000);
+    expect(core0.PC).toBe(0x20000000);
+    expect(breaks).toBe(1);
   });
 });

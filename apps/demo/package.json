@@ -14,6 +14,7 @@
     "test:mcujs": "tsx test/mcujs-test.ts",
     "test:picoruby": "tsx test/picoruby-test.ts",
     "test:zeptoforth": "tsx test/zeptoforth-test.ts",
+    "test:multicore": "tsx test/multicore-test.ts",
     "check-types": "tsc --noEmit"
   },
   "dependencies": {

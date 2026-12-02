@@ -184,6 +184,11 @@ export class GPIOPin {
     return applyOverride(this.rawInterrupt, this.irqOverride);
   }
 
+  /** CTRL.IRQOVER를 `raw`에 적용한다. core1 인터럽트 라인 계산에 쓴다. */
+  applyIrqOverride(raw: boolean) {
+    return applyOverride(raw, this.irqOverride);
+  }
+
   get outputEnable() {
     return applyOverride(this.rawOutputEnable, this.outputEnableOverride);
   }
@@ -242,7 +247,7 @@ export class GPIOPin {
    */
   refreshInput() {
     this.padLevel = this.resolvePadLevel();
-    const prevIrqValue = this.irqValue;
+    const prevIrqStatus = this.irqStatus;
     const level = this.padLevel && this.inputEnable;
     // §2.19.3: 에지는 입력이 실제로 바뀔 때만 켠다. 같은 값을 다시 입력해도 켜지 않는다.
     // 레벨은 래치하지 않고 현재 입력을 따른다.
@@ -260,8 +265,8 @@ export class GPIOPin {
       this.irqStatus &= ~IRQ_LEVEL_HIGH;
     }
     this.irqInputLevel = level;
-    if (this.irqValue !== prevIrqValue) {
-      this.rp2040.updateIOInterrupt();
+    if (this.irqStatus !== prevIrqStatus) {
+      this.rp2040.gpioIrqStatusChanged(this, this.irqStatus ^ prevIrqStatus);
     }
     // dormant 중에는 입력 변화가 칩을 깨울 수 있다(§2.11.3).
     if (this.rp2040.core.dormant) {

@@ -1,6 +1,7 @@
 import { FLASH_START_ADDRESS, RPBus } from './bus.js';
 import { IClock } from './clock/clock.js';
 import { SimulationClock } from './clock/simulation-clock.js';
+import { CoreScheduler } from './core-scheduler.js';
 import { CortexM0Core } from './cortex-m0-core.js';
 import { GPIOPin } from './gpio-pin.js';
 import { IRQ } from './irq.js';
@@ -69,7 +70,20 @@ export class RP2040 {
   readonly usbDPRAM = new Uint8Array(4 * KB);
   readonly usbDPRAMView = new DataView(this.usbDPRAM.buffer);
 
-  readonly core = new CortexM0Core(this);
+  /** 두 코어. `cores[0]`이 core0이다. 계약은 `docs/design/06-multicore.md`. */
+  readonly cores: readonly [CortexM0Core, CortexM0Core] = [
+    new CortexM0Core(this, 0),
+    new CortexM0Core(this, 1),
+  ];
+  /** core0. `cores[0]`과 같다. */
+  readonly core = this.cores[0];
+  /**
+   * 지금 버스에 접근하는 코어. SIO·PPB의 코어별 레지스터를 고를 때 쓴다.
+   * 코어가 명령을 실행하는 동안은 그 코어이고, 그 밖(호스트 코드, 시계 알람, GDB)에서는 core0이다.
+   */
+  currentCore: CortexM0Core = this.core;
+  /** 두 코어의 실행 순서. `Simulator.execute()`와 `step()`이 쓴다. */
+  readonly scheduler = new CoreScheduler(this);
 
   // 발진기 주파수(Hz). clocks보다 먼저 초기화해야 RPClocks 생성자가 읽을 수 있다.
   private xoscHz = 12 * MHz;
@@ -115,7 +129,9 @@ export class RP2040 {
     }
   }
 
-  readonly ppb = new RPPPB(this, 'PPB');
+  /** core0의 PPB(NVIC·SCB·SysTick). core1 것은 `ppbFor(cores[1])`로 얻는다. */
+  readonly ppb = new RPPPB(this, 'PPB', this.cores[0]);
+  private readonly ppb1 = new RPPPB(this, 'PPB1', this.cores[1]);
   readonly sio = new RPSIO(this);
 
   readonly uart = [
@@ -269,9 +285,18 @@ export class RP2040 {
     this.reset();
   }
 
+  // loadBootrom()을 부른 적이 있다. bootrom이 없으면 core1은 0번지의 빈 벡터로 시작하므로 실행하지 않는다.
+  private bootromLoaded = false;
+
   loadBootrom(bootromData: Uint32Array) {
     this.bootrom.set(bootromData);
+    this.bootromLoaded = true;
     this.reset();
+  }
+
+  /** core1이 실행 대상에서 빠져 있다. bootrom을 싣지 않았거나 PSM `FRCE_OFF.PROC1`이 잡고 있다. */
+  get core1Held() {
+    return !this.bootromLoaded || this.psm.core1Held;
   }
 
   /**
@@ -332,7 +357,10 @@ export class RP2040 {
       // PADS_BANK0와 IO_BANK0는 함께 돌린다. RPIO.reset()이 GPIO pad와 CTRL·인터럽트를 맞춘다.
       () => this.padsBank0.reset(),
       () => this.ioBank0.reset(),
-      () => this.core.reset(),
+      () => {
+        this.currentCore = this.core;
+      },
+      ...this.cores.map((core) => () => core.reset()),
       // 리셋한 SSI·IO_QSPI·pad로 CS 레벨을 다시 계산해 flash에 알린다
       () => this.ssi.updateChipSelect(),
     ];
@@ -352,6 +380,11 @@ export class RP2040 {
     if (failed) {
       throw error;
     }
+  }
+
+  /** `core`의 PPB. PPB는 코어마다 하나다. */
+  ppbFor(core: CortexM0Core) {
+    return core.index === 0 ? this.ppb : this.ppb1;
   }
 
   readUint32(address: number) {
@@ -403,8 +436,21 @@ export class RP2040 {
     return result;
   }
 
+  /** 주변장치 IRQ 라인. 두 코어의 NVIC에 같은 라인으로 들어간다(§2.3.2). */
   setInterrupt(irq: number, value: boolean) {
-    this.core.setInterrupt(irq, value);
+    this.cores[0].setInterrupt(irq, value);
+    this.cores[1].setInterrupt(irq, value);
+  }
+
+  /** IRQ 13(IO_BANK0)은 코어별 신호다. core0은 `PROC0_INTS`, core1은 `PROC1_INTS`를 본다(§2.19.3). */
+  /**
+   * 핀의 INTR 비트 `changed`가 바뀌었다. 두 코어 중 하나라도 켠(INTE) 비트일 때만 IRQ 13 라인을 다시 계산한다.
+   * INTF·IRQOVER는 상태와 무관하므로 볼 필요가 없다. 토글마다 30핀을 훑으면 GPIO가 많은 펌웨어가 느려진다.
+   */
+  gpioIrqStatusChanged(pin: GPIOPin, changed: number) {
+    if (changed & (pin.irqEnableMask | this.ioBank0.proc1EnableOf(pin.index))) {
+      this.updateIOInterrupt();
+    }
   }
 
   updateIOInterrupt() {
@@ -414,14 +460,33 @@ export class RP2040 {
         interruptValue = true;
       }
     }
-    this.setInterrupt(IRQ.IO_BANK0, interruptValue);
+    this.cores[0].setInterrupt(IRQ.IO_BANK0, interruptValue);
+    this.cores[1].setInterrupt(IRQ.IO_BANK0, this.ioBank0.proc1Interrupt);
   }
 
+  /**
+   * core0이 명령 하나를 실행할 때까지 실행 순서를 진행한다. 그 사이 core1의 차례가 오면 core1도 실행한다.
+   * 시계는 진행하지 않는다. GDB 단일 단계 실행이 한 번에 core0 PC가 한 명령 진행한다고 가정한다.
+   * core0이 실행 대상이 아니면(WFI·WFE·lockup) core0의 `executeInstruction()`을 한 번 부른다.
+   */
   step() {
     // dormant 중에는 클록이 멈춰 있다. 명령을 실행하지 않는다.
     if (this.core.dormant) {
       return;
     }
-    this.core.executeInstruction();
+    const { scheduler } = this;
+    if (!scheduler.isRunnable(this.core)) {
+      this.core.executeInstruction();
+      return;
+    }
+    const cycleNanos = 1e9 / this.clocks.frequency('sys');
+    for (;;) {
+      const ran = scheduler.runNext(cycleNanos);
+      // 시계 대신 코어 시각만 줄여 두 코어의 앞선 정도를 유지한다
+      scheduler.advance(scheduler.clockLead);
+      if (ran === this.core || ran === null) {
+        return;
+      }
+    }
   }
 }

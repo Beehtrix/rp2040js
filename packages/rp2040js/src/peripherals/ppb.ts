@@ -1,3 +1,4 @@
+import type { CortexM0Core } from '../cortex-m0-core.js';
 import { RP2040 } from '../rp2040.js';
 import { Timer32, Timer32PeriodicAlarm, TimerMode } from '../utils/timer32.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -59,7 +60,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   readonly systickAlarm = new Timer32PeriodicAlarm(this.systickTimer, () => {
     this.systickCountFlag = true;
     if (this.systickIntEnable) {
-      const { core } = this.rp2040;
+      const { core } = this;
       const newlyPending = !core.pendingSystick;
       core.pendingSystick = true;
       core.exceptionStateChanged(newlyPending);
@@ -67,7 +68,12 @@ export class RPPPB extends BasePeripheral implements Peripheral {
     this.systickTimer.set(this.systickReload);
   });
 
-  constructor(rp2040: RP2040, name: string) {
+  /** @param core 이 PPB가 속한 코어. NVIC·SCB·SysTick 예외는 이 코어에 간다. */
+  constructor(
+    rp2040: RP2040,
+    name: string,
+    readonly core: CortexM0Core,
+  ) {
     super(rp2040, name);
     rp2040.clocks.onChange('sys', () => this.updateSystickFrequency());
     this.systickTimer.top = 0xffffff;
@@ -94,8 +100,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
-    const { rp2040 } = this;
-    const { core } = rp2040;
+    const { core } = this;
 
     switch (offset) {
       case CPUID:
@@ -177,8 +182,7 @@ export class RPPPB extends BasePeripheral implements Peripheral {
   }
 
   writeUint32(offset: number, value: number) {
-    const { rp2040 } = this;
-    const { core } = rp2040;
+    const { core } = this;
 
     switch (offset) {
       case ICSR: {

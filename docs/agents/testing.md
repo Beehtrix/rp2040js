@@ -174,6 +174,27 @@ timeout 30 pnpm test:zeptoforth
 - RTC 알람으로 dormant에서 깨우는 `hello_dormant_aon`은 다루지 않는다. 외부 클록(GPIN) 모델이 없어 dormant 중에는 RTC가 시간을 셀 수 없다.
 - `hello_dormant_gpio`는 로컬에서 같은 인자로 실행해 통과했다. `hello_sleep_aon`은 로컬에 ARM 툴체인이 없어 빌드·실행하지 못했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
 
+## 멀티코어 통합 테스트
+
+`apps/demo/test/multicore/multicore_check.c`는 pico_multicore로 core1을 띄워 8개 항목을 검사하는 펌웨어다. 데모가 bootrom부터 실행해 UART0 출력으로 판정한다. 절차는 `.github/workflows/ci-multicore.yml`과 같다. 동작 계약은 [멀티코어 설계](../design/06-multicore.md)다.
+
+```sh
+export PICO_SDK_PATH=$HOME/pico/pico-sdk   # SDK 2.2.0
+export CMAKE_POLICY_VERSION_MINIMUM=3.5    # CMake 4일 때 필요
+cd apps/demo/test/multicore
+cmake -S . -B build && make -C build -j4
+cp build/multicore_check.uf2 ../../multicore_check.uf2
+cd ../../../..
+pnpm build
+cd apps/demo
+timeout 120 pnpm test:multicore
+```
+
+- 항목: core1 기동, FIFO 왕복, core1의 FIFO 인터럽트, `multicore_lockout`, spinlock, 코어별 나눗셈기, core1 리셋 뒤 재기동, core1에서 claim한 타이머 알람.
+- 항목마다 `MC PASS <이름>` 또는 `MC FAIL <이름> <설명>`을 쓰고 끝에 `MC DONE <통과>/<전체>`를 쓴다. `MC FAIL`이나 `MC DONE 8/8`이 아닌 결과를 받으면 종료 코드 1로 끝난다.
+- 빌드 산출물 `build/`와 `apps/demo/multicore_check.uf2`는 커밋하지 않는다.
+- Arm GNU Toolchain 14.2.rel1, SDK 2.2.0, CMake 3.28로 로컬에서 통과했다. 멀티코어 구현 전 라이브러리(f4763c1)에서는 core1 기동에서 멈춰 `timeout`이 끝냈다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.
+
 ## 완료 전 정리
 
 - 이번에 추가하거나 수정한 테스트만 검토한다. 중복, 탐색용, 구현 세부사항에만 의존하는 검사는 통합한다.

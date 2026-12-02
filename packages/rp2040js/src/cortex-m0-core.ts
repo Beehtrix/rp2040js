@@ -57,6 +57,11 @@ export class CortexM0Core {
   readonly registers = new Uint32Array(16);
   bankedSP: number = 0;
   cycles: number = 0;
+  /**
+   * 이 코어가 시계보다 앞선 시간(ns). 실행 순서(`CoreScheduler`)가 쓴다.
+   * 명령을 실행하면 늘고, 시계가 진행하면 그만큼 준다. 리셋은 0으로 돌린다.
+   */
+  aheadNanos = 0;
 
   eventRegistered = false;
   waiting = false;
@@ -119,7 +124,11 @@ export class CortexM0Core {
     void blx;
   };
 
-  constructor(readonly rp2040: RP2040) {
+  /** @param index 코어 번호. SIO `CPUID`가 돌려주는 값이다. */
+  constructor(
+    readonly rp2040: RP2040,
+    readonly index: 0 | 1 = 0,
+  ) {
     this.SP = 0xfffffffc;
     this.bankedSP = 0xfffffffc;
   }
@@ -151,13 +160,14 @@ export class CortexM0Core {
     this.pendingSVCall = false;
     this.pendingSystick = false;
     // SysTick도 코어(PPB) 레지스터라 함께 리셋한다. 켜 둔 채로 두면 리셋 직후 SysTick 예외가 들어온다.
-    this.rp2040.ppb.reset();
+    this.rp2040.ppbFor(this).reset();
     this.SP = this.rp2040.readUint32(this.VTOR);
     // ARMv6-M TakeReset에서 LR은 UNKNOWN이다. ARMv7-M처럼 잘못된 예외 반환 값 0xffffffff로 둔다(가정).
     // 다른 범용 레지스터도 UNKNOWN이라 그대로 둔다.
     this.LR = 0xffffffff;
     this.PC = this.rp2040.readUint32(this.VTOR + 4) & 0xfffffffe;
     this.cycles = 0;
+    this.aheadNanos = 0;
     this.lockedUp = false;
     // 리셋은 WFI·WFE 대기도 끝낸다. dormant는 클록 상태라 RPClocks가 푼다.
     this.waiting = false;
@@ -650,6 +660,12 @@ export class CortexM0Core {
     this.checkWakeup();
   }
 
+  /** 다른 코어의 SEV를 받는다. 이벤트 레지스터를 세우고 WFE 대기면 깨어난다(§2.4.2.8.2). */
+  receiveEvent() {
+    this.eventRegistered = true;
+    this.checkWakeup();
+  }
+
   /**
    * 대기를 풀 조건을 확인한다.
    * - WFI: PRIMASK가 0이라면 선점할 우선순위의 pending 예외가 있으면 끝난다. PRIMASK=1이어도 깨어나지만 예외는 받지 않는다(§2.4.2.8.3).
@@ -834,7 +850,27 @@ export class CortexM0Core {
     return 1;
   }
 
+  // 현재 코어를 이 코어로 바꿔 명령 하나를 실행한다. 처리기가 예외를 던져도 core0으로 돌린다.
+  private executeAsCurrentCore(): number {
+    const { rp2040 } = this;
+    rp2040.currentCore = this;
+    try {
+      return this.executeInstruction();
+    } finally {
+      rp2040.currentCore = rp2040.core;
+    }
+  }
+
+  /**
+   * 명령 하나를 실행하고 사이클 수를 돌려준다. 실행하는 동안 `rp2040.currentCore`는 이 코어다.
+   * 처리기가 예외를 던져도 끝나면 core0으로 돌린다. 호스트 코드의 SIO·PPB 접근은 core0으로 본다.
+   */
   executeInstruction() {
+    // 명령 밖의 현재 코어는 core0이다. core1만 현재 코어를 바꿔 다시 들어온다.
+    // core0은 이 비교 하나만 더 해 단일 코어 실행 비용을 지킨다.
+    if (this.rp2040.currentCore !== this) {
+      return this.executeAsCurrentCore();
+    }
     if (this.lockedUp) {
       // 코어는 멈췄지만 시계는 흘러야 하므로 1사이클만 쓴다
       this.cycles += 1;
@@ -1400,7 +1436,8 @@ export class CortexM0Core {
     }
     // SEV
     else if (opcode === 0b1011111101000000) {
-      this.logger.info(LOG_NAME, 'SEV');
+      // 다른 코어에만 이벤트를 보낸다. 자기 이벤트 레지스터는 그대로다(§2.3.3, §2.4.2.8.2).
+      this.rp2040.cores[this.index ^ 1].receiveEvent();
     }
     // STMIA
     else if (opcode >> 11 === 0b11000) {

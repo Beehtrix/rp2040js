@@ -28,6 +28,7 @@
 | `pnpm test:mcujs`                                    | 데모가 mcujs UF2를 실행해 USB CDC REPL로 JavaScript 평가, 타이머, GPIO 출력, FAT 쓰기·읽기, watchdog 재부팅 뒤 `index.js` 실행을 확인한다.                                           |
 | `pnpm test:picoruby`                                 | 데모가 R2P2 PicoRuby UF2를 실행해 USB CDC 셸·irb로 Ruby 평가, `sleep_ms`, GPIO 출력, LittleFS 쓰기·읽기, watchdog 재부팅 뒤 파일과 리셋 원인을 확인한다.                             |
 | `pnpm test:zeptoforth`                               | 데모가 zeptoforth 커널 UF2를 실행해 UART0 REPL로 Forth 평가, RAM·flash 컴파일, watchdog 리셋 뒤 flash 정의를 확인한다.                                                               |
+| `pnpm test:multicore`                                | 데모가 pico_multicore 검사 펌웨어를 bootrom부터 실행해 core1 기동, FIFO, lockout, spinlock, 코어별 나눗셈기, core1 재기동을 확인한다. 펌웨어 빌드는 테스트 지침을 따른다.            |
 | `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                                                                                               |
 
 - 데모 명령은 `apps/demo`를 작업 디렉터리로 실행한다. 기본 이미지, `--image`, `littlefs.img`, `fat12.img` 같은 상대 경로는 `apps/demo` 기준이다.

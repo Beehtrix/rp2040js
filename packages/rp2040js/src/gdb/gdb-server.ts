@@ -276,7 +276,9 @@ export class GDBServer {
     this.connections.add(connection);
     rp2040.onBreak = () => {
       this.target.stop();
-      rp2040.core.PC -= rp2040.core.breakRewind;
+      // BKPT를 실행한 코어의 PC만 되돌린다. GDB가 보여 주는 레지스터는 core0 것이다.
+      const core = rp2040.currentCore;
+      core.PC -= core.breakRewind;
       for (const connection of this.connections) {
         connection.onBreakpoint();
       }

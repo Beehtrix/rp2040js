@@ -1,5 +1,7 @@
 import { Interpolator } from './interpolator.js';
+import { IRQ } from './irq.js';
 import { RP2040 } from './rp2040.js';
+import { FIFO } from './utils/fifo.js';
 
 /** `rp2040.logger`에 남기는 구성 요소 이름. */
 const LOG_NAME = 'SIO';
@@ -27,6 +29,18 @@ const GPIO_HI_OE_CLR = 0x048; // QSPI output enable clear
 const GPIO_HI_OE_XOR = 0x04c; // QSPI output enable XOR
 
 const GPIO_MASK = 0x3fffffff;
+
+// 코어 간 FIFO(§2.3.1.4, 표 37~39)
+const FIFO_ST = 0x050;
+const FIFO_WR = 0x054;
+const FIFO_RD = 0x058;
+const FIFO_DEPTH = 8;
+const FIFO_ST_VLD = 1 << 0;
+const FIFO_ST_RDY = 1 << 1;
+const FIFO_ST_WOF = 1 << 2;
+const FIFO_ST_ROE = 1 << 3;
+// IRQ 15·16은 FIFO_ST의 VLD | WOF | ROE다
+const FIFO_IRQ_BITS = FIFO_ST_VLD | FIFO_ST_WOF | FIFO_ST_ROE;
 
 //HARDWARE DIVIDER
 const DIV_UDIVIDEND = 0x060; //  Divider unsigned dividend
@@ -76,37 +90,138 @@ const SPINLOCK_ST = 0x5c;
 const SPINLOCK0 = 0x100;
 const SPINLOCK31 = 0x17c;
 
-export class RPSIO {
-  gpioValue = 0;
-  gpioOutputEnable = 0;
-  qspiGpioValue = 0;
-  qspiGpioOutputEnable = 0;
+/** 코어마다 하나씩 있는 SIO 블록. 나눗셈기와 보간기 두 개다(§2.3.1). */
+class CoreLocalSIO {
   divDividend = 0;
   divDivisor = 0;
   divQuotient = 0;
   divRemainder = 0;
   // 리셋값(표 47): READY=1, DIRTY=0
   divCSR = 0b01;
-  spinLock = 0;
   interp0 = new Interpolator(0);
   interp1 = new Interpolator(1);
+}
+
+/**
+ * SIO. GPIO와 spinlock은 두 코어가 공유한다. 나눗셈기와 보간기는 코어별이고,
+ * `div*`·`interp*` 필드는 `rp2040.currentCore`의 것을 읽고 쓴다(§2.3.1).
+ */
+export class RPSIO {
+  gpioValue = 0;
+  gpioOutputEnable = 0;
+  qspiGpioValue = 0;
+  qspiGpioOutputEnable = 0;
+  spinLock = 0;
+  private coreLocal = [new CoreLocalSIO(), new CoreLocalSIO()];
+  // 보낸 코어 번호로 고르는 FIFO. fifos[0]은 core0→core1이다.
+  private readonly fifos = [new FIFO(FIFO_DEPTH), new FIFO(FIFO_DEPTH)];
+  // 코어별 FIFO_ST.WOF·ROE
+  private readonly fifoWriteOverflow = [false, false];
+  private readonly fifoReadUnderflow = [false, false];
 
   constructor(private readonly rp2040: RP2040) {}
 
-  /** GPIO 출력, 나눗셈기, spinlock, interpolator를 리셋값으로 돌린다. */
+  private get local() {
+    return this.coreLocal[this.rp2040.currentCore.index];
+  }
+
+  get divDividend() {
+    return this.local.divDividend;
+  }
+  set divDividend(value: number) {
+    this.local.divDividend = value;
+  }
+  get divDivisor() {
+    return this.local.divDivisor;
+  }
+  set divDivisor(value: number) {
+    this.local.divDivisor = value;
+  }
+  get divQuotient() {
+    return this.local.divQuotient;
+  }
+  set divQuotient(value: number) {
+    this.local.divQuotient = value;
+  }
+  get divRemainder() {
+    return this.local.divRemainder;
+  }
+  set divRemainder(value: number) {
+    this.local.divRemainder = value;
+  }
+  get divCSR() {
+    return this.local.divCSR;
+  }
+  set divCSR(value: number) {
+    this.local.divCSR = value;
+  }
+  get interp0() {
+    return this.local.interp0;
+  }
+  set interp0(value: Interpolator) {
+    this.local.interp0 = value;
+  }
+  get interp1() {
+    return this.local.interp1;
+  }
+  set interp1(value: Interpolator) {
+    this.local.interp1 = value;
+  }
+
+  /** GPIO 출력, spinlock, 두 코어의 나눗셈기와 interpolator를 리셋값으로 돌린다. */
   reset() {
     this.gpioValue = 0;
     this.gpioOutputEnable = 0;
     this.qspiGpioValue = 0;
     this.qspiGpioOutputEnable = 0;
-    this.divDividend = 0;
-    this.divDivisor = 0;
-    this.divQuotient = 0;
-    this.divRemainder = 0;
-    this.divCSR = 0b01;
     this.spinLock = 0;
-    this.interp0 = new Interpolator(0);
-    this.interp1 = new Interpolator(1);
+    this.coreLocal = [new CoreLocalSIO(), new CoreLocalSIO()];
+    for (const index of [0, 1]) {
+      this.fifos[index].reset();
+      this.fifoWriteOverflow[index] = false;
+      this.fifoReadUnderflow[index] = false;
+    }
+    this.updateFifoInterrupts();
+  }
+
+  /** 코어 `index`가 보는 FIFO_ST. 수신 FIFO는 다른 코어가 보낸 FIFO다. */
+  private fifoStatus(index: number) {
+    return (
+      (this.fifos[index ^ 1].itemCount > 0 ? FIFO_ST_VLD : 0) |
+      (this.fifos[index].itemCount < FIFO_DEPTH ? FIFO_ST_RDY : 0) |
+      (this.fifoWriteOverflow[index] ? FIFO_ST_WOF : 0) |
+      (this.fifoReadUnderflow[index] ? FIFO_ST_ROE : 0)
+    );
+  }
+
+  // 레벨 신호다. 두 라인 모두 두 코어의 NVIC에 들어간다(§2.3.1.4).
+  private updateFifoInterrupts() {
+    this.rp2040.setInterrupt(IRQ.SIO_PROC0, (this.fifoStatus(0) & FIFO_IRQ_BITS) !== 0);
+    this.rp2040.setInterrupt(IRQ.SIO_PROC1, (this.fifoStatus(1) & FIFO_IRQ_BITS) !== 0);
+  }
+
+  // 빈 FIFO 읽기는 FIFO를 바꾸지 않고 ROE만 세운다. 반환값 0은 가정이다(표 39는 undef).
+  private readFifo(index: number) {
+    const fifo = this.fifos[index ^ 1];
+    let value = 0;
+    if (fifo.itemCount > 0) {
+      value = fifo.pull();
+    } else {
+      this.fifoReadUnderflow[index] = true;
+    }
+    this.updateFifoInterrupts();
+    return value;
+  }
+
+  // 가득 찬 FIFO 쓰기는 무시하고 WOF만 세운다
+  private writeFifo(index: number, value: number) {
+    const fifo = this.fifos[index];
+    if (fifo.itemCount < FIFO_DEPTH) {
+      fifo.push(value);
+    } else {
+      this.fifoWriteOverflow[index] = true;
+    }
+    this.updateFifoInterrupts();
   }
 
   updateHardwareDivider(signed: boolean) {
@@ -123,7 +238,7 @@ export class RPSIO {
       }
     }
     this.divCSR = 0b11;
-    this.rp2040.core.cycles += 8;
+    this.rp2040.currentCore.cycles += 8;
   }
 
   readUint32(offset: number) {
@@ -137,6 +252,10 @@ export class RPSIO {
       }
     }
     switch (offset) {
+      case FIFO_ST:
+        return this.fifoStatus(this.rp2040.currentCore.index);
+      case FIFO_RD:
+        return this.readFifo(this.rp2040.currentCore.index);
       case GPIO_IN:
         return this.rp2040.gpioValues;
       case GPIO_HI_IN: {
@@ -171,8 +290,8 @@ export class RPSIO {
       case GPIO_HI_OE_XOR:
         return 0; // TODO verify with silicone
       case CPUID:
-        // Returns the current CPU core id (always 0 for now)
-        return 0;
+        // 버스에 접근하는 코어의 번호(§2.3.1.1)
+        return this.rp2040.currentCore.index;
       case SPINLOCK_ST:
         return this.spinLock;
       case DIV_UDIVIDEND:
@@ -277,6 +396,18 @@ export class RPSIO {
     if (offset >= SPINLOCK0 && offset <= SPINLOCK31) {
       const bitIndexMask = ~(1 << ((offset - SPINLOCK0) / 4));
       this.spinLock &= bitIndexMask;
+      return;
+    }
+    if (offset === FIFO_WR) {
+      this.writeFifo(this.rp2040.currentCore.index, value);
+      return;
+    }
+    if (offset === FIFO_ST) {
+      // 어떤 값을 쓰든 쓴 코어의 WOF·ROE를 지운다(§2.3.1.4)
+      const index = this.rp2040.currentCore.index;
+      this.fifoWriteOverflow[index] = false;
+      this.fifoReadUnderflow[index] = false;
+      this.updateFifoInterrupts();
       return;
     }
     const prevGpioValue = this.gpioValue;

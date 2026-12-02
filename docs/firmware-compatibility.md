@@ -2,7 +2,7 @@
 
 공개 배포된 RP2040 펌웨어를 에뮬레이터에서 실행한 결과다. 새 통합 테스트 후보를 고르거나 에뮬레이터 결함을 찾을 때 참고한다.
 
-- 확인 기준: 2026-12-02. 기본 `onWatchdogTrigger`가 칩을 리셋하는 `dev` 6bf413d를 기준으로 한다. PicoMite와 mcujs는 이 기준에서 다시 실행했다. PicoRuby는 USB CDC 수정(아래 PicoRuby 절)이 들어간 `dev` 36d9951에서 `pnpm test:picoruby`로 다시 실행했다. 나머지는 그 전 커밋(881fdf6·2130727)에서 실행했다.
+- 확인 기준: 2026-12-02. 기본 `onWatchdogTrigger`가 칩을 리셋하는 `dev` 6bf413d를 기준으로 한다. PicoMite와 mcujs는 이 기준에서 다시 실행했다. PicoRuby는 USB CDC 수정(아래 PicoRuby 절)이 들어간 `dev` 36d9951에서 `pnpm test:picoruby`로 다시 실행했다. 나머지는 그 전 커밋(881fdf6·2130727)에서 실행했다. core1을 쓰는 PicoMite·debugprobe·GP2040-CE·PicoBB는 멀티코어 구현(`feat/multicore` 5eb8abf)에서 bootrom부터 다시 실행했다.
 - 이미지: 각 프로젝트가 배포한 RP2040 Pico용 UF2. 직접 빌드한 이미지는 없다.
 - 콘솔: 펌웨어가 쓰는 USB CDC 또는 UART0의 출력을 기록했다.
 - 에뮬레이터를 고치면 결과가 바뀔 수 있다. 표를 인용하기 전에 해당 펌웨어를 다시 실행한다.
@@ -17,13 +17,14 @@
 | zeptoforth 1.17.2.2 `full`    | UART0   | 통과      | 수동 실행                                   |
 | AtomVM 0.6.6                  | USB CDC | 부팅 통과 | 수동 실행                                   |
 | PicoRuby R2P2-FEMTORUBY 4.0.5 | USB CDC | 통과      | `pnpm test:picoruby`, `ci-picoruby.yml`     |
-| PicoMite 6.03.00              | USB CDC | 실패      | 수동 실행                                   |
+| PicoMite 6.03.00              | USB CDC | 통과      | 수동 실행                                   |
+| PicoMite 6.03.00 USB          | UART1   | 통과      | 수동 실행                                   |
 | mcujs 0.1.0                   | USB CDC | 통과      | `pnpm test:mcujs`, `ci-mcujs.yml`           |
 | Pimoroni MicroPython 1.29.0-2 | USB CDC | 통과      | 수동 실행                                   |
 | CPICOM 0.1c                   | USB CDC | 통과      | 수동 실행                                   |
-| GP2040-CE 0.7.12              | USB HID | 실패      | 수동 실행                                   |
-| PicoBB v26_06 console Pico W  | USB CDC | 실패      | 수동 실행                                   |
-| debugprobe 2.3.1 on Pico      | USB CDC | 실패      | 수동 실행                                   |
+| GP2040-CE 0.7.12              | USB HID | 열거 통과 | 수동 실행                                   |
+| PicoBB v26_06 console Pico W  | USB CDC | 통과      | 수동 실행                                   |
+| debugprobe 2.3.1 on Pico      | USB CDC | 통과      | 수동 실행                                   |
 | PiccoloBASIC 0.0.1            | USB CDC | 판정 못함 | 수동 실행                                   |
 | DeviceScript 2.16.1           | USB CDC | 판정 못함 | 수동 실행                                   |
 
@@ -88,28 +89,21 @@
 - 배너는 받지 못했다. CDC가 연결되기 전에 출력한 것으로 보인다.
 - 프로젝트의 마지막 push는 2023-05다.
 
-## 실패
+### core1을 쓰는 펌웨어
 
-### core1이 필요한 펌웨어
+아래 펌웨어는 core1을 띄운다. 멀티코어 구현 전에는 SIO FIFO가 없어 core1 기동 단계에서 FIFO를 계속 읽으며 멈췄다. 지금은 두 코어가 모두 실행한다. 동작 계약은 [멀티코어 설계](design/06-multicore.md)에 있다.
 
-rp2040js는 코어를 하나만 구현한다. SIO FIFO(`FIFO_ST` 0x50, `FIFO_WR` 0x54, `FIFO_RD` 0x58)도 없다. 아래 펌웨어는 core1을 띄우는 단계에서 멈춘다.
+| 펌웨어     | 결과                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| PicoMite   | 배너와 `>` 프롬프트를 출력한다. `PRINT 6*7`에 `42`로 응답한다.                                                      |
+| debugprobe | USB 열거를 마치고 CDC가 연결된다. CDC로 보낸 바이트가 UART1 TX로, UART1 RX에 넣은 바이트가 CDC로 나온다.            |
+| GP2040-CE  | USB 열거를 마치고 두 코어가 flash 코드를 실행한다. HID 장치라 콘솔 판정 대상이 아니다. 입력 처리는 확인하지 않았다. |
+| PicoBB     | 배너와 `>` 프롬프트를 출력한다. 터미널이 커서 위치 질의에 답하면 `PRINT 6*7`에 `42`로 응답한다.                     |
 
-| 펌웨어     | 멈춘 모습                                                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GP2040-CE  | FIFO에 쓰고 읽기를 반복한다. CDC 출력은 없다. HID 장치라 콘솔 판정 대상도 아니다.                                                                      |
-| PicoBB     | CDC가 연결된 뒤 FIFO를 계속 읽는다. `PRINT 6*7`에 응답하지 않는다. Pico W용 이미지만 있다. core1을 구현해도 CYW43 초기화에서 막힐 수 있다(확인 안 함). |
-| debugprobe | RAM(`0x20002806`)에서 FIFO를 계속 읽는다. CDC가 연결되지 않는다.                                                                                       |
-| PicoMite   | 아래 절을 따른다.                                                                                                                                      |
-
-- 증상은 `rp2040.logger`의 `SIO: Read from invalid SIO address: 50`·`58` 경고다. 초당 수십만 줄 나온다.
-- 로그 수준을 `LogLevel.Error`로 두면 이 경고가 나오지 않는다.
-
-### PicoMite
-
-- 부팅 중 watchdog을 만료시켜 칩을 리셋한다. 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
-- 리셋 뒤 SIO FIFO(`FIFO_ST` 0x50, `FIFO_RD` 0x58)를 계속 읽는다. 아무것도 출력하지 않는다. core1 기동 응답을 기다리는 것으로 보인다.
-- 원인: [core1이 필요한 펌웨어](#core1이-필요한-펌웨어)와 같다.
-- 이미지: `PicoMite_Firmware.zip`의 `PicoMiteRP2040USBV6.03.00.uf2`.
+- PicoMite 이미지는 두 가지를 확인했다. `PicoMiteRP2040V6.03.00.uf2`는 콘솔이 USB CDC다. `PicoMiteRP2040USBV6.03.00.uf2`는 USB를 키보드용 호스트로 쓰고 콘솔을 UART1(GP8·GP9)에 낸다. 이전 기록은 USB 판을 USB CDC로 실행했다.
+- PicoMite는 부팅 중 watchdog으로 칩을 한 번 리셋한다. 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
+- PicoBB는 문자를 쓸 때마다 커서 위치 질의(`ESC[6n`)를 보낸다. 응답(`ESC[<행>;<열>R`)이 없으면 입력을 처리하지 않는다. Pico W용 이미지만 있다. CYW43 칩은 흉내 내지 않는다. 출력에 `[CYW43] Failed to start CYW43`과 `cyw43 initialisation succeded`가 함께 나온다. 무선 기능은 확인하지 않았다.
+- 판정 명령은 프롬프트를 받은 뒤 출력을 한 바이트 받을 때마다 다음 바이트를 보냈다.
 
 ## 판정하지 못함
 

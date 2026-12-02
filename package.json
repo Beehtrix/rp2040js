@@ -24,7 +24,8 @@
     "test:kaluma": "pnpm --filter @rp2040js/demo test:kaluma",
     "test:mcujs": "pnpm --filter @rp2040js/demo test:mcujs",
     "test:picoruby": "pnpm --filter @rp2040js/demo test:picoruby",
-    "test:zeptoforth": "pnpm --filter @rp2040js/demo test:zeptoforth"
+    "test:zeptoforth": "pnpm --filter @rp2040js/demo test:zeptoforth",
+    "test:multicore": "pnpm --filter @rp2040js/demo test:multicore"
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",

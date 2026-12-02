@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { holdCore1 } from '../test-utils/hold-core1.js';
 import { Simulator } from './simulator.js';
 import { opcodeNOP } from './utils/assembler.js';
 
@@ -165,6 +166,8 @@ describe('Simulator 알람 없는 대기', () => {
     vectors[16 + IO_IRQ_BANK0] = HANDLER | 1;
     // loadBootrom()은 rp2040.reset()으로 리셋 벡터를 읽으므로 PC는 뒤에서 다시 둔다.
     rp2040.loadBootrom(vectors);
+    // core1은 같은 가짜 벡터로 깨어나 처리기의 BKPT로 실행을 멈춘다. 이 스펙은 core0만 본다.
+    holdCore1(rp2040);
     rp2040.writeUint16(HANDLER, BKPT);
     rp2040.writeUint16(0x20000008, BRANCH_SELF);
     rp2040.core.PC = 0x20000000;

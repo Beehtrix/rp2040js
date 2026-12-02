@@ -1,6 +1,7 @@
 // 코어 리셋과 예외 진입이 바꾸는 아키텍처 상태를 RP2040 버스로 확인한다.
 // 근거: ARMv6-M ARM B1.5.5(TakeReset), B1.5.6(ExceptionEntry), 데이터시트 §2.4.8 M0PLUS 레지스터 리셋값.
 import { describe, expect, it } from 'vitest';
+import { holdCore1 } from '../test-utils/hold-core1.js';
 import { MockClock } from './clock/mock-clock.js';
 import { RP2040 } from './rp2040.js';
 import { opcodeNOP } from './utils/assembler.js';
@@ -39,6 +40,8 @@ function createRP2040() {
   rom[0] = ROM_STACK;
   rom[1] = ROM_RESET | 1;
   rp2040.loadBootrom(rom);
+  // core1은 같은 가짜 벡터로 깨어나 step() 사이에 실행된다. 이 스펙은 core0만 본다.
+  holdCore1(rp2040);
   rp2040.writeUint32(SRAM_TABLE, 0x20030000);
   rp2040.writeUint32(SRAM_TABLE + 4, HANDLER | 1);
   rp2040.writeUint32(SRAM_TABLE + (16 + IRQ) * 4, HANDLER | 1);

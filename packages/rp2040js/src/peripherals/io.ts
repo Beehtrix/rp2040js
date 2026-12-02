@@ -8,6 +8,11 @@ const PROC0_INTE0 = 0x100;
 const PROC0_INTF0 = 0x110;
 const PROC0_INTS0 = 0x120;
 const PROC0_INTS3 = 0x12c;
+// core1 인터럽트 레지스터(표 303~314). proc0과 같은 배치이고 INTR을 공유한다.
+const PROC1_INTE0 = 0x130;
+const PROC1_INTF0 = 0x140;
+const PROC1_INTS0 = 0x150;
+const PROC1_INTS3 = 0x15c;
 // dormant_wake 레지스터(표 315~326). 핀마다 proc0와 같은 4비트 배치다.
 // INTR은 proc0와 공유한다.
 const DORMANT_WAKE_INTE0 = 0x160;
@@ -22,11 +27,16 @@ export class RPIO extends BasePeripheral implements Peripheral {
   // dormant_wake의 핀별 4비트 INTE·INTF. GPIOPin의 공개 필드를 늘리지 않으려고 여기에 둔다.
   private readonly dormantWakeEnable: Uint8Array;
   private readonly dormantWakeForce: Uint8Array;
+  // core1(proc1)의 핀별 4비트 INTE·INTF. proc0 값은 GPIOPin이 가진다.
+  private readonly proc1Enable: Uint8Array;
+  private readonly proc1Force: Uint8Array;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
     this.dormantWakeEnable = new Uint8Array(rp2040.gpio.length);
     this.dormantWakeForce = new Uint8Array(rp2040.gpio.length);
+    this.proc1Enable = new Uint8Array(rp2040.gpio.length);
+    this.proc1Force = new Uint8Array(rp2040.gpio.length);
     rp2040.clocks.registerDormantWakeSource(() => this.dormantWakeRequested);
   }
 
@@ -45,10 +55,31 @@ export class RPIO extends BasePeripheral implements Peripheral {
   reset() {
     this.dormantWakeEnable.fill(0);
     this.dormantWakeForce.fill(0);
+    this.proc1Enable.fill(0);
+    this.proc1Force.fill(0);
     for (const pin of this.rp2040.gpio) {
       pin.reset(GPIO_PAD_RESET);
     }
     this.rp2040.updateIOInterrupt();
+  }
+
+  /** core1 NVIC로 가는 IRQ 13 레벨. `PROC1_INTS` 중 하나라도 켜지면 true다(CTRL.IRQOVER 적용 뒤). */
+  get proc1Interrupt() {
+    for (const pin of this.rp2040.gpio) {
+      if (pin.applyIrqOverride(this.proc1Status(pin) !== 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 핀의 PROC1_INTE 니블. 핀 상태가 바뀔 때 인터럽트 라인을 다시 계산할지 정하는 데 쓴다. */
+  proc1EnableOf(index: number) {
+    return this.proc1Enable[index];
+  }
+
+  private proc1Status(pin: GPIOPin) {
+    return (pin.irqStatus & this.proc1Enable[pin.index]) | this.proc1Force[pin.index];
   }
 
   /** dormant_wake INTS가 하나라도 켜져 있으면 true다. 어느 핀·비트든 깨우기 조건이다. */
@@ -97,6 +128,16 @@ export class RPIO extends BasePeripheral implements Peripheral {
           );
       }
       return 0;
+    }
+    if (offset >= PROC1_INTE0 && offset <= PROC1_INTS3) {
+      switch (offset & ~0xf) {
+        case PROC1_INTE0:
+          return this.readNibbles(offset, (pin) => this.proc1Enable[pin.index]);
+        case PROC1_INTF0:
+          return this.readNibbles(offset, (pin) => this.proc1Force[pin.index]);
+        case PROC1_INTS0:
+          return this.readNibbles(offset, (pin) => this.proc1Status(pin));
+      }
     }
     if (offset >= DORMANT_WAKE_INTE0 && offset <= DORMANT_WAKE_INTS3) {
       switch (offset & ~0xf) {
@@ -155,6 +196,28 @@ export class RPIO extends BasePeripheral implements Peripheral {
             }
             break;
         }
+      }
+      return;
+    }
+    if (offset >= PROC1_INTE0 && offset <= PROC1_INTS3) {
+      const startIndex = (offset & 0xf) * 2;
+      const register = offset & ~0xf;
+      const { gpio } = this.rp2040;
+      // INTS는 읽기 전용이다
+      const target =
+        register === PROC1_INTE0
+          ? this.proc1Enable
+          : register === PROC1_INTF0
+            ? this.proc1Force
+            : null;
+      if (target) {
+        for (let index = 0; index < 8; index++) {
+          const pin = gpio[index + startIndex];
+          if (pin) {
+            target[pin.index] = (value >> (index * 4)) & 0xf;
+          }
+        }
+        this.rp2040.updateIOInterrupt();
       }
       return;
     }

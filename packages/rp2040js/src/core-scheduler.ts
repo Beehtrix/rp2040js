@@ -1,0 +1,64 @@
+import type { CortexM0Core } from './cortex-m0-core.js';
+import type { RP2040 } from './rp2040.js';
+
+/**
+ * 두 코어를 명령 단위로 번갈아 실행하는 순서. 계약은 `docs/design/06-multicore.md`의 "실행 순서"다.
+ *
+ * 코어마다 시계보다 앞선 시간(`aheadNanos`)을 둔다. 가장 뒤처진 실행 대상 코어가 명령 하나를 실행하고,
+ * 부르는 쪽(`Simulator`)이 `clockLead`만큼 시계를 진행한 뒤 `advance()`로 코어 시각을 줄인다.
+ * core1이 실행 대상이 아니면 명령마다 `cycles × clk_sys 주기`만큼 진행해 단일 코어 때와 같다.
+ */
+export class CoreScheduler {
+  constructor(private readonly rp2040: RP2040) {}
+
+  /** PSM·bootrom이 잡아 두지 않았고, WFI·WFE 대기와 lockup이 아닌 코어. chip dormant는 부르는 쪽이 본다. */
+  isRunnable(core: CortexM0Core) {
+    if (core.waiting || core.lockedUp) {
+      return false;
+    }
+    return core.index === 0 || !this.rp2040.core1Held;
+  }
+
+  /**
+   * 실행 대상 중 `aheadNanos`가 가장 작은 코어가 명령 하나를 실행한다. 같으면 core0이 먼저다(§2.3.1.3과 같은 우선).
+   * 실행한 코어를 돌려준다. 실행 대상이 없으면 null이다.
+   * @param cycleNanos 명령 시작 시점의 clk_sys 주기(ns)
+   */
+  runNext(cycleNanos: number) {
+    const [core0, core1] = this.rp2040.cores;
+    const run0 = this.isRunnable(core0);
+    const run1 = this.isRunnable(core1);
+    let core: CortexM0Core;
+    if (run0 && (!run1 || core0.aheadNanos <= core1.aheadNanos)) {
+      core = core0;
+    } else if (run1) {
+      core = core1;
+    } else {
+      return null;
+    }
+    const cycles = core.executeInstruction();
+    core.aheadNanos += cycles * cycleNanos;
+    return core;
+  }
+
+  /**
+   * 시계를 진행할 양(ns). 실행 대상이거나 아직 시계보다 앞선 코어의 `aheadNanos` 최솟값이다. 없으면 0이다.
+   * 막 잠든 코어도 자기 시각까지는 시계를 붙잡는다. WFI 명령 자체의 사이클이 단일 코어 때처럼 시계에 들어간다.
+   */
+  get clockLead() {
+    let lead = Infinity;
+    for (const core of this.rp2040.cores) {
+      if (core.aheadNanos > 0 || this.isRunnable(core)) {
+        lead = Math.min(lead, core.aheadNanos);
+      }
+    }
+    return lead === Infinity ? 0 : lead;
+  }
+
+  /** 시계가 `nanos`만큼 진행했다. 코어 시각을 그만큼 줄이고 0 아래로는 내리지 않는다. */
+  advance(nanos: number) {
+    for (const core of this.rp2040.cores) {
+      core.aheadNanos = Math.max(0, core.aheadNanos - nanos);
+    }
+  }
+}

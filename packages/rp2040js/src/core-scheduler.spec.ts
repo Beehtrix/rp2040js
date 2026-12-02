@@ -1,0 +1,207 @@
+// 두 코어의 실행 순서와 시계 진행을 확인한다. 계약: docs/design/06-multicore.md "실행 순서".
+import { describe, expect, it } from 'vitest';
+import { holdCore1 } from '../test-utils/hold-core1.js';
+import { MockClock } from './clock/mock-clock.js';
+import { SimulationClock } from './clock/simulation-clock.js';
+import { RP2040 } from './rp2040.js';
+import { Simulator } from './simulator.js';
+import { opcodeBT2, opcodeNOP } from './utils/assembler.js';
+
+const SIO_BASE = 0xd0000000;
+const SEV = 0xbf40;
+const WFE = 0xbf20;
+const CODE = [0x20000000, 0x20001000] as const;
+const ROM_STACK = 0x20041000;
+const ROM_RESET = 0x100;
+
+/** NOP 세 개와 처음으로 돌아가는 `b`. 루프 한 바퀴가 8바이트다. */
+function writeNopLoop(rp2040: RP2040, address: number) {
+  for (let i = 0; i < 3; i++) {
+    rp2040.writeUint16(address + i * 2, opcodeNOP());
+  }
+  // b address: 대상 = 명령 주소 + 4 + offset
+  rp2040.writeUint16(address + 6, opcodeBT2(-10));
+}
+
+/** 가짜 bootrom을 싣고 두 코어가 각자 NOP 루프를 돌게 한다. core1은 잡혀 있지 않다. */
+function setupBothCores(rp2040: RP2040) {
+  const rom = new Uint32Array(64);
+  rom[0] = ROM_STACK;
+  rom[1] = ROM_RESET | 1;
+  rp2040.loadBootrom(rom);
+  for (const index of [0, 1] as const) {
+    writeNopLoop(rp2040, CODE[index]);
+    rp2040.cores[index].PC = CODE[index];
+  }
+}
+
+function createRP2040() {
+  const rp2040 = new RP2040(new MockClock());
+  setupBothCores(rp2040);
+  return rp2040;
+}
+
+describe('CoreScheduler', () => {
+  it('core1이 잡혀 있으면 명령마다 cycles × clk_sys 주기만큼 시계가 진행한다', () => {
+    const iterations = 1_000_000;
+    // 칩 A: Simulator. execute() 직후 stop()이라 동기 루프 한 번(상한 1,000,000회)만 돈다.
+    const sim = new Simulator();
+    setupBothCores(sim.rp2040);
+    holdCore1(sim.rp2040);
+    sim.execute();
+    sim.stop();
+
+    // 칩 B: 변경 전 Simulator 루프
+    const clockB = new SimulationClock();
+    const chipB = new RP2040(clockB);
+    setupBothCores(chipB);
+    for (let i = 0; i < iterations; i++) {
+      const cycleNanos = 1e9 / chipB.clocks.frequency('sys');
+      clockB.tick(chipB.core.executeInstruction() * cycleNanos);
+    }
+
+    expect(sim.rp2040.core.PC).toBe(chipB.core.PC);
+    expect(sim.clock.nanos).toBe(clockB.nanos);
+  });
+
+  it('core1이 WFE로 잠들어 있어도 시계 진행은 단일 코어와 같다', () => {
+    // 칩 A: core1은 첫 차례에 WFE를 실행하고 계속 잠든다. 동기 루프 1,000,000회 중 1회가 core1 차례다.
+    const sim = new Simulator();
+    setupBothCores(sim.rp2040);
+    sim.rp2040.writeUint16(CODE[1], WFE);
+    sim.execute();
+    sim.stop();
+    expect(sim.rp2040.cores[1].waiting).toBe(true);
+    expect(sim.rp2040.cores[1].PC).toBe(CODE[1] + 2);
+
+    // 칩 B: core0만 같은 명령 수를 실행한다
+    const clockB = new SimulationClock();
+    const chipB = new RP2040(clockB);
+    setupBothCores(chipB);
+    for (let i = 0; i < 1_000_000 - 1; i++) {
+      const cycleNanos = 1e9 / chipB.clocks.frequency('sys');
+      clockB.tick(chipB.core.executeInstruction() * cycleNanos);
+    }
+
+    expect(sim.rp2040.core.PC).toBe(chipB.core.PC);
+    expect(sim.clock.nanos).toBe(clockB.nanos);
+  });
+
+  it('aheadNanos가 작은 코어가 먼저 실행한다', () => {
+    const rp2040 = createRP2040();
+    rp2040.cores[0].aheadNanos = 10;
+    rp2040.cores[1].aheadNanos = 4;
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[1]);
+    expect(rp2040.cores[1].aheadNanos).toBe(12);
+    expect(rp2040.cores[0].aheadNanos).toBe(10);
+  });
+
+  it('aheadNanos가 같으면 core0이 먼저다', () => {
+    const rp2040 = createRP2040();
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[1]);
+  });
+
+  it('clockLead는 실행 대상 코어 시각의 최솟값이고 advance가 그만큼 줄인다', () => {
+    const rp2040 = createRP2040();
+    rp2040.cores[0].aheadNanos = 10;
+    rp2040.cores[1].aheadNanos = 4;
+    expect(rp2040.scheduler.clockLead).toBe(4);
+    rp2040.scheduler.advance(4);
+    expect(rp2040.cores[0].aheadNanos).toBe(6);
+    expect(rp2040.cores[1].aheadNanos).toBe(0);
+  });
+
+  it('잠든 코어는 실행하지 않고 깨어나면 시계 시각에서 이어간다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    rp2040.writeUint16(CODE[1], WFE);
+    core1.aheadNanos = 0;
+    // core0 NOP, core1 WFE
+    rp2040.scheduler.runNext(8);
+    expect(rp2040.scheduler.runNext(8)).toBe(core1);
+    expect(core1.waiting).toBe(true);
+    // 잠든 코어도 자기 시각까지는 시계를 붙잡는다
+    expect(rp2040.scheduler.clockLead).toBe(8);
+    rp2040.scheduler.advance(100);
+    expect(core1.aheadNanos).toBe(0);
+    expect(rp2040.scheduler.clockLead).toBe(0);
+    // 잠든 동안 core0만 실행한다
+    for (let i = 0; i < 5; i++) {
+      expect(rp2040.scheduler.runNext(8)).toBe(core0);
+    }
+    rp2040.scheduler.advance(rp2040.scheduler.clockLead);
+    // core0이 SEV로 깨우면 core1은 시계 시각(aheadNanos 0)에서 이어간다
+    rp2040.writeUint16(core0.PC, SEV);
+    expect(rp2040.scheduler.runNext(8)).toBe(core0);
+    expect(core1.waiting).toBe(false);
+    expect(core1.aheadNanos).toBe(0);
+    expect(rp2040.scheduler.runNext(8)).toBe(core1);
+  });
+
+  it('잡힌 core1은 실행하지 않는다', () => {
+    const rp2040 = createRP2040();
+    holdCore1(rp2040);
+    rp2040.cores[0].aheadNanos = 100;
+    for (let i = 0; i < 5; i++) {
+      expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
+    }
+    expect(rp2040.cores[1].aheadNanos).toBe(0);
+  });
+
+  it('bootrom을 싣지 않은 칩의 core1은 실행하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    writeNopLoop(rp2040, CODE[0]);
+    rp2040.core.PC = CODE[0];
+    const core1PC = rp2040.cores[1].PC;
+    rp2040.cores[0].aheadNanos = 100;
+    expect(rp2040.scheduler.runNext(8)).toBe(rp2040.cores[0]);
+    expect(rp2040.cores[1].PC).toBe(core1PC);
+  });
+
+  it('두 코어가 모두 실행 대상이 아니면 runNext는 null이다', () => {
+    const rp2040 = createRP2040();
+    rp2040.cores[0].waiting = true;
+    rp2040.cores[1].lockedUp = true;
+    expect(rp2040.scheduler.runNext(8)).toBe(null);
+    expect(rp2040.scheduler.clockLead).toBe(0);
+  });
+
+  it('step()은 core0이 명령 하나를 실행할 때까지 돌고 사이에 core1도 실행한다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    rp2040.step();
+    expect(core0.PC).toBe(CODE[0] + 2);
+    rp2040.step();
+    expect(core0.PC).toBe(CODE[0] + 4);
+    expect(core1.PC).toBe(CODE[1] + 2);
+    // step()은 시계를 진행하지 않는다
+    expect(rp2040.clock.nanos).toBe(0);
+  });
+
+  it('core0이 잠들어 있으면 step()은 core0의 executeInstruction 한 번이다', () => {
+    const rp2040 = createRP2040();
+    const [core0, core1] = rp2040.cores;
+    core0.waiting = true;
+    rp2040.step();
+    expect(core0.PC).toBe(CODE[0] + 2);
+    expect(core1.PC).toBe(CODE[1]);
+  });
+
+  it('시계 알람 콜백 안의 SIO 접근은 core0으로 본다', () => {
+    const sim = new Simulator(new MockClock());
+    setupBothCores(sim.rp2040);
+    const seen: Array<[number, boolean]> = [];
+    sim.clock
+      .createAlarm(() => {
+        seen.push([sim.rp2040.readUint32(SIO_BASE), sim.rp2040.currentCore === sim.rp2040.core]);
+        sim.stop();
+      })
+      .schedule(1000);
+    sim.execute();
+    sim.stop();
+    expect(seen).toEqual([[0, true]]);
+    // 두 코어 모두 실행했다
+    expect(sim.rp2040.cores[1].cycles).toBeGreaterThan(0);
+  });
+});

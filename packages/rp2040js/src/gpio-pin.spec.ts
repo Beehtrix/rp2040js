@@ -1,7 +1,7 @@
 // GPIO 입력 값 결정 순서(외부 구동 → 핀 자신의 출력 → pull → bus keeper)를 RP2040 버스로 확인한다.
 // 근거: 데이터시트 §2.19.4(pull은 출력 드라이버가 꺼졌을 때 레벨을 정한다), §2.19.4.1(PUE·PDE 동시 설정은 bus keeper),
 // §2.19.3(레벨·에지 인터럽트는 핀의 논리 값 기준), 표 346(PADS 비트).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from './clock/mock-clock.js';
 import { RP2040 } from './rp2040.js';
 import { pioWAIT } from './utils/pio-assembler.js';
@@ -222,5 +222,18 @@ describe('GPIO 입력: pad 변경 뒤 재평가', () => {
     expect(rp2040.pio[0].machines[0].waiting).toBe(true);
     setPad(rp2040, 10, PAD_PULL_UP);
     expect(rp2040.pio[0].machines[0].waiting).toBe(false);
+  });
+});
+
+describe('GPIO 인터럽트 라인 갱신', () => {
+  // 핀 레벨이 바뀔 때마다 30핀을 다시 훑으면 비트뱅잉·PIO 출력이 많은 펌웨어가 느려진다.
+  it('두 코어의 INTE가 모두 0이면 출력을 토글해도 IO 인터럽트 라인을 다시 계산하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, false);
+    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
+    rp2040.writeUint32(SIO_GPIO_OUT, 0);
+    expect(readIntr(rp2040, 5) & LEVEL_LOW).toBe(LEVEL_LOW);
+    expect(update).not.toHaveBeenCalled();
   });
 });

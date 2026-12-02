@@ -146,4 +146,37 @@ function runToBoot2(simulator: Simulator, boot2: Uint8Array, label: string) {
   );
 }
 
+// Simulator로 실행하면 core1도 bootrom을 실행한다. core1은 wait_for_vector에서 WFE로 잠들어
+// core0의 기동 절차(SIO FIFO)를 기다린다(§2.8.2). core0이 부트 2단계에 들어갈 때 core1은 bootrom 안에서 잠들어 있다.
+const CORE1_CHECK_INTERVAL_MS = 50;
+const CORE1_CHECK_TIMEOUT_MS = 5000;
+{
+  const { simulator, mcu } = createBootedChip();
+  mcu.flash.set(createBoot2());
+  simulator.execute();
+  const started = Date.now();
+  await new Promise<void>((resolve) => {
+    const timer = setInterval(() => {
+      if (mcu.core.PC === BOOT2_ENTRY) {
+        clearInterval(timer);
+        simulator.stop();
+        resolve();
+      } else if (Date.now() - started > CORE1_CHECK_TIMEOUT_MS) {
+        clearInterval(timer);
+        simulator.stop();
+        fail(`Simulator로 ${CORE1_CHECK_TIMEOUT_MS} ms 안에 부트 2단계에 들어가지 않았다`);
+      }
+    }, CORE1_CHECK_INTERVAL_MS);
+  });
+  const core1 = mcu.cores[1];
+  if (!core1.waiting || core1.PC >= 0x4000) {
+    fail(
+      `core1이 bootrom wait_for_vector에서 잠들어 있지 않다 (waiting ${core1.waiting}, PC 0x${core1.PC.toString(16)})`,
+    );
+  }
+  console.log(
+    `BOOTROM CORE1 CHECK PASSED. (core1이 bootrom 0x${core1.PC.toString(16)}에서 WFE로 대기)`,
+  );
+}
+
 process.exit(0);
