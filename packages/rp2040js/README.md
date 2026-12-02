@@ -88,6 +88,16 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
+- XOSC·ROSC·PLL은 클록 소스로 동작한다. 규칙은 [클록 소스 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/15-clock-sources.md)에 있다.
+  - PLL은 `PWR.PD`나 `PWR.VCOPD`가 1이면 꺼진다. 이때 `CS.LOCK`은 0이고 `pllSys.frequency`·`pllUsb.frequency`는 0이다. 리셋 직후 PLL은 꺼져 있다. `PWR`을 0으로 쓰면 지연 없이 `LOCK`이 1이 된다.
+  - XOSC의 `STABLE`과 PLL의 `LOCK`은 지연 없이 바뀐다. 시작 지연은 모델링하지 않는다.
+  - 소스가 0 Hz이거나 XOSC·ROSC가 멈춰도 클록은 마지막 주파수를 유지한다. 실물은 클록이 멈춘다.
+  - `rp2040.roscFreq`는 ROSC `DIV`가 리셋값(div=16)일 때의 주파수다. `DIV`를 바꾸면 ROSC 출력과 clk_ref가 따라간다.
+  - ROSC `RANDOMBIT`은 고정 시드의 의사난수 비트열이다. 칩 리셋이 시드로 되돌린다.
+- CLOCKS의 주파수 카운터 FC0는 `FC0_SRC`를 쓰면 즉시 측정을 끝낸다. 지원하는 소스는 `pll_sys`·`pll_usb`·`rosc`·`xosc`·`clk_ref`·`clk_sys`·`clk_peri`·`clk_adc`다.
+  - 결과는 주파수를 kHz로 내림한 값이다. `FRAC`은 0이다.
+  - 꺼진 PLL·XOSC·ROSC와 지원하지 않는 소스(`NULL`, `rosc_ph`, GPIN, `clk_usb`, `clk_rtc`)는 `DIED`·`FAIL`·`DONE`으로 끝난다.
+  - `FC0_REF_KHZ`·`FC0_DELAY`·`FC0_INTERVAL`은 저장만 한다. 클록 복구(RESUS)와 CLOCKS 인터럽트는 지원하지 않는다.
 - TIMER, watchdog 카운터, `CLKSOURCE=0`인 SysTick은 WATCHDOG `TICK`의 박자를 센다. 박자 주파수는 clk_ref ÷ `TICK.CYCLES`다.
   - `CYCLES`가 0이면 1 µs로 본다. 리셋 직후 값이다.
   - clk_ref가 ROSC(6.5 MHz)인 동안 `CYCLES`=12이면 박자는 약 541.7 kHz라 1 µs보다 느리다.

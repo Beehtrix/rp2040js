@@ -48,7 +48,7 @@ IO_BANK0만 리셋하면 pad는 그대로이고, PADS_BANK0만 리셋하면 pad 
 
 ## 블록 리셋의 범위
 
-- PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 0 Hz라 `RPClocks`가 마지막 값을 유지한다. 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다.
+- PLL을 리셋해도 클록은 다시 계산하지 않는다. 리셋한 PLL은 PWR이 꺼짐(0x2d)이라 0 Hz이고 `RPClocks`가 마지막 값을 유지한다. 펌웨어가 PLL 레지스터를 다시 쓰면 그때 계산한다. 소스는 리셋 중에 `onChange`를 부르지 않는다. 규칙은 [클록 소스](15-clock-sources.md)에 있다.
 - DMA를 리셋해도 DREQ 레벨은 그대로다. 칩 리셋만 `dreq.reset()`을 부른다. 근거는 `07-dreq.md`다.
 - `RESETS.RESET`과 `RESET_DONE`은 `resetBlocks()`가 바꾸지 않는다. 레지스터 값은 `RPReset`이 관리한다.
 

@@ -34,6 +34,7 @@
 
 - 통합 테스트 절차는 [테스트 지침](agents/testing.md#micropython-통합-테스트)에 있다.
 - 확인 기준에서 실행하지 않았다. 판정은 `ci-micropython.yml`의 결과를 따른다.
+- `os.urandom`은 ROSC `RANDOMBIT`을 읽는다. 에뮬레이터는 의사난수 비트를 내서 바이트가 서로 다르다. 같은 칩 상태에서 시작하면 순서가 같다. 같은 빌드의 REPL에서 `os.urandom(8).hex()`를 두 번 불러 서로 다른 값을 확인했다. 비트열은 암호용 난수가 아니다.
 
 ### Kaluma
 

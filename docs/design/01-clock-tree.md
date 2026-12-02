@@ -1,6 +1,6 @@
 # 클록 트리
 
-`RPClocks`(`packages/rp2040js/src/peripherals/clocks.ts`)는 PLL·CLOCKS 레지스터와 발진기 주파수로 클록 주파수를 계산한다. 계산한 값을 캐시하고, 바뀐 클록을 구독자에게 알린다. `RP2040`은 어떤 주변장치가 클록을 쓰는지 모른다.
+`RPClocks`(`packages/rp2040js/src/peripherals/clocks.ts`)는 PLL·CLOCKS 레지스터와 클록 소스(XOSC·ROSC·PLL, [클록 소스](15-clock-sources.md))의 주파수로 클록 주파수를 계산한다. 계산한 값을 캐시하고, 바뀐 클록을 구독자에게 알린다. `RP2040`은 어떤 주변장치가 클록을 쓰는지 모른다.
 
 ## 공개 API
 
@@ -14,7 +14,8 @@
 - clk_usb·clk_rtc는 계산하지 않는다.
 - `onChange()`는 해제 함수(`() => boolean`)를 돌려준다. 동작은 "구독" 절에 있다.
 - `refFreq`·`sysFreq`·`periFreq`·`adcFreq` getter는 레지스터로 매번 계산한 값이다. 캐시하지 않고 0 Hz도 그대로 돌려준다. 소비자는 `frequency()`를 쓴다.
-- `oscillatorChanged()`는 `RP2040`의 발진기 setter가 부르는 내부 훅이다.
+- `oscillatorChanged()`는 XOSC·ROSC 소스의 `onChange`가 부르는 내부 훅이다. `RP2040`의 `xoscFreq`·`roscFreq` setter가 소스를 거쳐 이 훅에 닿는다.
+- `registerSource()`·`source()`는 내부용이다. [클록 소스](15-clock-sources.md)가 소유와 호출을 설명한다.
 - `registerOscillator()`·`registerDormantWakeSource()`·`oscillatorDormantChanged()`·`checkDormantWake()`·`sysOscillator`도 내부용이다. 아래 "dormant" 절이 소유와 호출 순서를 설명한다.
 
 호환 API는 위 API에 위임한다.
@@ -27,12 +28,12 @@
 
 첫 `update()` 전에 `frequency()`가 돌려주는 값이다.
 
-| 클록 | 값                                                | 근거                                                                    |
-| ---- | ------------------------------------------------- | ----------------------------------------------------------------------- |
-| ref  | `RPClocks` 생성 시점의 `rp2040.roscFreq`(6.5 MHz) | 리셋 레지스터 `CLK_REF_CTRL.SRC`=ROSC, DIV=1로 계산한 값과 같다.        |
-| sys  | 125 MHz                                           | pico-sdk 기본 설정 `SYS_CLK_HZ`가 PLL_SYS로 만드는 값이다.              |
-| peri | 125 MHz                                           | pico-sdk 기본 설정이 clk_peri를 clk_sys에 연결한다.                     |
-| adc  | 48 MHz                                            | pico-sdk 기본 설정이 clk_adc를 PLL_USB(`USB_CLK_HZ` 48 MHz)에 연결한다. |
+| 클록 | 값                                               | 근거                                                                    |
+| ---- | ------------------------------------------------ | ----------------------------------------------------------------------- |
+| ref  | `RPClocks` 생성 시점의 ROSC 기본 주파수(6.5 MHz) | 리셋 레지스터 `CLK_REF_CTRL.SRC`=ROSC, DIV=1로 계산한 값과 같다.        |
+| sys  | 125 MHz                                          | pico-sdk 기본 설정 `SYS_CLK_HZ`가 PLL_SYS로 만드는 값이다.              |
+| peri | 125 MHz                                          | pico-sdk 기본 설정이 clk_peri를 clk_sys에 연결한다.                     |
+| adc  | 48 MHz                                           | pico-sdk 기본 설정이 clk_adc를 PLL_USB(`USB_CLK_HZ` 48 MHz)에 연결한다. |
 
 - sys·peri·adc 기본값은 리셋 값이 아니다. 클록 레지스터를 쓰지 않고 코드를 바로 실행하는 테스트와 이미지가 SDK 설정 뒤와 같은 속도로 돈다.
 - pico-sdk를 `PICO_USE_FASTEST_SUPPORTED_CLOCK`으로 빌드하면 clk_sys가 200 MHz다. 그 펌웨어가 PLL·CLOCKS 레지스터를 쓰면 계산값으로 바뀐다.
@@ -43,8 +44,9 @@
 
 1. CLOCKS 레지스터 쓰기: `CLK_REF_CTRL`, `CLK_REF_DIV`, `CLK_SYS_CTRL`, `CLK_SYS_DIV`, `CLK_PERI_CTRL`, `CLK_ADC_CTRL`, `CLK_ADC_DIV`.
 2. PLL_SYS·PLL_USB 레지스터 쓰기: `CS`, `PWR`, `FBDIV_INT`, `PRIM`.
-3. `rp2040.xoscFreq`·`roscFreq`에 다른 값을 쓸 때. 첫 `update()` 뒤에만 다시 계산한다.
-4. `clocks.update()` 직접 호출.
+3. ROSC `DIV` 쓰기. 첫 `update()` 전에도 계산한다.
+4. `rp2040.xoscFreq`·`roscFreq`에 다른 값을 쓸 때, XOSC·ROSC의 동작 상태가 바뀔 때. 첫 `update()` 뒤에만 다시 계산한다.
+5. `clocks.update()` 직접 호출.
 
 첫 `update()` 전에 발진기 주파수를 바꾸면 값만 저장한다. 다시 계산하지 않고 알리지도 않는다.
 
@@ -58,13 +60,26 @@
 
 계산 결과가 0 Hz인 클록은 마지막 값을 유지한다. 알리지 않는다.
 
-0 Hz가 되는 경우:
+0 Hz가 되는 경우는 세 가지 의미로 나뉜다.
 
-- 모델링하지 않은 소스: GPIN0·GPIN1, clk_ref AUX 소스 중 PLL_USB가 아닌 것.
+모델이 없다:
+
+- GPIN0·GPIN1, clk_ref AUX 소스 중 PLL_USB가 아닌 것.
+- 이 경우 마지막 값 유지는 모델이 없어서 쓰는 대체 동작이다.
+
+클록 생성기가 멈췄다:
+
 - `ENABLE`이 꺼지거나 `KILL`이 켜진 clk_peri·clk_adc. 리셋 상태의 clk_adc도 `ENABLE`이 꺼져 있다.
-- BYPASS가 꺼지고 `FBDIV_INT`가 0인 PLL을 소스로 쓰는 클록. PLL 리셋 상태다.
+
+소스가 꺼졌다:
+
+- PWR.PD나 PWR.VCOPD가 켜진 PLL을 소스로 쓰는 클록. PLL 리셋 상태가 이 경우다. [클록 소스](15-clock-sources.md)가 PLL의 꺼짐을 정한다.
+- BYPASS가 꺼지고 `FBDIV_INT`가 0인 PLL을 소스로 쓰는 클록.
+- 이 경우 실물은 클록이 멈춘다. 에뮬레이터는 마지막 값을 유지한다.
 
 이유: 소비자가 주파수로 나눈다. 예: `Simulator`의 명령 주기 `1e9 / frequency('sys')`.
+
+XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz가 아니다. `running`은 LOCK·STABLE·FC0 판정에만 쓴다.
 
 ## 알림 순서
 
