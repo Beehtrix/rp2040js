@@ -44,14 +44,12 @@ mcu.logger = new ConsoleLogger(LogLevel.Error);
 console.log(`Loading uf2 image ${imageName}`);
 loadUF2(imageName, mcu);
 
-// zeptoforth의 reboot는 watchdog을 짧게 걸어 칩을 리셋한다. 라이브러리 기본 처리기는 경고만 남기고
-// 리셋하지 않으므로 여기서 칩 리셋을 연결한다. RPWatchdog은 패키지에서 내보내지 않아 필요한 필드만 적는다.
-const WATCHDOG_BASE = 0x40058;
-const watchdog = mcu.peripherals[WATCHDOG_BASE] as unknown as { onWatchdogTrigger: () => void };
+// zeptoforth의 reboot는 watchdog을 짧게 걸어 칩을 리셋한다. 기본 처리기(RP2040.reset())를 감싸 횟수만 센다.
+const defaultWatchdogTrigger = mcu.watchdog.onWatchdogTrigger;
 let resets = 0;
-watchdog.onWatchdogTrigger = () => {
+mcu.watchdog.onWatchdogTrigger = () => {
   resets++;
-  mcu.reset();
+  defaultWatchdogTrigger();
 };
 
 const uart = mcu.uart[0];

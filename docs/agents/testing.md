@@ -113,7 +113,7 @@ timeout 30 pnpm test:zeptoforth
 
 - 부팅 뒤 커널이 내는 ` ok` 줄을 받으면 명령을 하나씩 보낸다. 결과 줄 끝에서 기대 문자열을 찾으면 다음 명령으로 넘어간다.
 - 앞 바이트의 에코를 받은 뒤 다음 바이트를 보낸다. `UART.feedByte`는 전송 속도를 흉내 내지 않아 한꺼번에 넣으면 32바이트 RX FIFO가 넘치고 입력이 잘린다.
-- `reboot`는 watchdog으로 칩을 리셋한다. 테스트가 `onWatchdogTrigger`에 `RP2040.reset()`을 연결하고, 리셋 단계는 리셋 횟수가 1일 때만 통과한다.
+- `reboot`는 watchdog으로 칩을 리셋한다. 테스트는 기본 `onWatchdogTrigger`(`RP2040.reset()`)를 감싸 리셋 횟수를 세고, 리셋 단계는 리셋 횟수가 1일 때만 통과한다.
 - `unable to parse`, `error`, `exception`이 든 줄을 받으면 종료 코드 1로 끝난다. 결과가 오지 않으면 `timeout`이 종료 코드 124로 끝낸다.
 - 커널 이미지를 쓴다. `zeptoforth_full`도 SysTick CLKSOURCE=0 수정(84066f3) 뒤 REPL 응답까지 로컬에서 확인했다.
 - 로컬에서 통과했다. 워크플로 자체는 GitHub 러너에서 실행하지 못했다.

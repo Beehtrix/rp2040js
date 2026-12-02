@@ -200,6 +200,8 @@ export class RP2040 {
   readonly xipCtrl = new RPXIPCtrl(this, 'XIP_CTRL_BASE');
   /** 전압 레귤레이터와 칩 수준 리셋 블록. `chipReset()`으로 리셋 원인을 CHIP_RESET에 남긴다. */
   readonly vregAndChipReset = new RPVregAndChipReset(this, 'VREG_AND_CHIP_RESET_BASE');
+  /** watchdog 타이머. 만료하거나 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `reset()`이다. */
+  readonly watchdog = new RPWatchdog(this, 'WATCHDOG_BASE');
 
   readonly peripherals: { [index: number]: Peripheral } = {
     0x14000: this.xipCtrl,
@@ -226,7 +228,7 @@ export class RP2040 {
     0x4004c: this.adc,
     0x40050: this.pwm,
     0x40054: new RPTimer(this, 'TIMER_BASE'),
-    0x40058: new RPWatchdog(this, 'WATCHDOG_BASE'),
+    0x40058: this.watchdog,
     0x4005c: new RP2040RTC(this, 'RTC_BASE'),
     0x40060: new RPROSC(this, 'ROSC_BASE'),
     0x40064: this.vregAndChipReset,

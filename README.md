@@ -149,7 +149,7 @@ timeout 30 pnpm test:zeptoforth
 - UART0 REPL에 Forth 명령을 보내 평가, RAM 컴파일, flash 컴파일, `reboot` 뒤 flash에 남은 정의를 확인한다.
 - 모두 확인하면 `ZEPTOFORTH TEST PASSED.`를 출력하고 종료 코드 0으로 끝난다. 오류 줄을 받으면 종료 코드 1로 끝난다.
 - `--image <경로>`로 다른 UF2를 적재한다.
-- `reboot`는 watchdog 만료로 칩을 리셋한다. 라이브러리의 기본 `onWatchdogTrigger`는 경고만 남기므로 테스트가 `RP2040.reset()`을 연결한다.
+- `reboot`는 watchdog 만료로 칩을 리셋한다. 라이브러리의 기본 `onWatchdogTrigger`가 `RP2040.reset()`을 부른다.
 
 ## 온라인 예제
 

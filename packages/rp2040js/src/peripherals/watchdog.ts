@@ -54,9 +54,15 @@ export class RPWatchdog extends BasePeripheral implements Peripheral {
   private pauseDbg1 = true;
   private pauseJtag = true;
 
-  /** Called when the watchdog triggers - override with your own soft reset implementation */
+  /**
+   * watchdog이 만료하거나 `CTRL.TRIGGER`가 쓰일 때 부른다. `REASON`은 부르기 전에 정해진다.
+   * 기본 처리기는 `RP2040.reset()`으로 칩을 리셋한다(데이터시트 §4.7.1). PSM·RESETS의 WDSEL 선택은 따르지 않는다.
+   * watchdog 자신의 레지스터는 리셋하지 않는다. §4.7.4에 따라 SCRATCH는 soft reset 뒤에도 남고,
+   * CTRL·LOAD·REASON의 처리는 데이터시트에 적혀 있지 않아 그대로 둔다.
+   */
   onWatchdogTrigger = () => {
-    this.rp2040.logger.warn(this.name, 'Watchdog triggered, but no reset handler provided');
+    this.rp2040.logger.info(this.name, 'Watchdog reset');
+    this.rp2040.reset();
   };
 
   // User provided

@@ -70,11 +70,13 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 | PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                                          |
 | 클록      | `rp2040.clocks.frequency('sys')`, `rp2040.clocks.onChange('sys', (hz, oldHz) => { ... })` |
 | 리셋 원인 | `rp2040.vregAndChipReset.chipReset('power-on' \| 'run' \| 'debug-port')`                  |
+| watchdog  | `rp2040.watchdog.onWatchdogTrigger = () => { ... }`                                       |
 
 - `onByte`는 펌웨어가 UARTDR에 쓴 문자의 프레임 전송이 끝나는 시점(IBRD·FBRD·LCR_H 기준 가상 시간)에 호출한다. IBRD가 0이면 쓰는 즉시 호출한다. 호스트가 `uart.feedByte(value)`로 보낸 문자는 UARTEN과 RXE가 켜져 있을 때만 받고, RX FIFO(32칸, FEN=0이면 1칸)가 가득 차면 버리고 오버런을 표시한다.
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.
 - 재계산을 일으키는 첫 CLOCKS·PLL 레지스터 쓰기나 `clocks.update()` 호출이 모든 클록을 그 시점 레지스터로 다시 계산한다. 재계산을 일으키는 레지스터 목록은 [클록 트리 설계 문서](https://github.com/cp949/rp2040js/blob/main/docs/design/01-clock-tree.md)의 "재계산 시점"에 있다.
 - clk_usb·clk_rtc는 계산하지 않는다.
+- watchdog이 만료하거나 펌웨어가 `CTRL.TRIGGER`를 쓰면 `onWatchdogTrigger`를 부른다. 기본 처리기는 `rp2040.reset()`이다. 리셋 범위는 `reset()`과 같고 PSM·RESETS의 WDSEL 선택은 따르지 않는다. watchdog의 SCRATCH·REASON·CTRL·LOAD는 리셋하지 않는다.
 - 생성 직후 CHIP_RESET은 전원 인가 리셋(`HAD_POR`)을 읽는다. `chipReset()`은 원인에 맞는 `HAD_*` 필드 하나를 세우고 VREG·BOD를 리셋값으로 되돌린다. 코어와 다른 주변장치는 리셋하지 않는다. `debug-port`는 `PSM_RESTART_FLAG`도 세우고 `power-on`·`run`은 지운다. 이 비트가 서 있으면 부트 ROM은 flash 부팅 대신 safe mode에 머문다.
 - `setInputValue(true | false)`는 외부 회로가 핀을 구동하는 값이다. `setInputValue(null)`은 구동을 풀어서 핀이 외부에서 구동되지 않는 상태가 된다. 핀이 읽는 값은 외부 구동, 핀 자신의 출력(OE가 켜졌고 pad OD가 꺼진 경우), pad의 pull-up·pull-down 순서로 정한다. PUE와 PDE가 모두 켜졌거나 pull이 없으면 직전 값을 유지한다.
 
@@ -108,6 +110,8 @@ import { GDBTCPServer } from '@cp949/rp2040js/gdb-tcp-server';
 ```
 
 부트 ROM 없이 `rp2040.core.PC = 0x10000000`으로 부트 2단계가 있는 펌웨어를 시작하던 코드는 `rp2040.bootFromFlash()`로 바꾼다. 리셋 상태에서는 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.
+
+watchdog 만료의 기본 처리기가 경고 로그 대신 `rp2040.reset()`을 부른다. 만료 뒤에도 칩을 그대로 두려면 `rp2040.watchdog.onWatchdogTrigger`를 바꾼다.
 
 `loadBootrom()`이나 `reset()`이 flash를 지운다고 보고 같은 인스턴스에 이미지를 다시 넣던 코드는 이미지를 넣기 전에 `rp2040.flash.fill(0xff)`를 부른다.
 
