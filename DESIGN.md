@@ -27,3 +27,4 @@
 | [DMA 전송 시퀀스](docs/design/16-dma-sequence.md)               | `DMASequence`의 상태 전이, 길이 0 완료, 완료 순서, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기 값, 가정, 알려진 한계.           |
 | [클록 복구](docs/design/17-clock-resus.md)                      | `ClockResus`의 상태 전이와 윈도우, clk_sys 멈춤 판정, 강제 전환, CLOCKS 인터럽트, WAKE_EN·SLEEP_EN·ENABLED, 가정과 한계.                       |
 | [DMA 페이싱](docs/design/18-dma-pacing.md)                      | 페이싱 누산기(`PacingTimer`)와 타이머 공유·위상, DREQ 신용과 `DBG_CTDREQ`, 버스 오류 정지(`READ_ERROR`·`WRITE_ERROR`·`AHB_ERROR`), 가정, 한계. |
+| [레지스터 선언 표](docs/design/19-register-table.md)            | `RegisterTable`의 선언 항목, 처리 계약, 쓰기 마스크 규칙, PPB AIRCR·CCR·SHCSR·MPU, 가정과 한계.                                                |

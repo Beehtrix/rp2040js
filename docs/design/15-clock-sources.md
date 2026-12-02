@@ -43,7 +43,9 @@
 - `RP2040.roscFreq`는 DIV가 리셋값(div=16)일 때의 주파수다. DIV를 바꿔도 `roscFreq`는 변하지 않는다. 실효값은 소스의 `frequency`로 읽는다.
 - DIV를 쓰면 `clocks.update()`를 불러 clk_ref를 다시 계산한다. `TickGenerator`는 `onChange('ref')`로 새 박자 주파수를 받는다. 첫 CLOCKS 쓰기 전에도 같다.
 - RANDOMBIT(0x1c)은 bit 0에 의사난수 비트를 낸다. 읽을 때마다 xorshift32가 한 걸음 진행한다. 고정 시드에서 시작하고 칩 리셋이 시드로 되돌린다. 첫 읽기는 표 273의 리셋값 1이다. 쓰기는 무시한다. 별칭(SET·CLR·XOR) 쓰기는 순서를 진행하지 않는다.
-- 구현하지 않는 것: PASSWD가 FREQA·FREQB 구동 세기에 주는 주파수 효과, COUNT, PHASE, DIV_RUNNING.
+- COUNT(표 274)는 ROSC 주파수로 0까지 세고 멈춘다. 0이 아닌 값을 쓰면 시작하고 0을 쓰면 멈춘다. ROSC가 켜져 있고 안정적이며 dormant가 아닌 동안만 센다. 주파수나 상태가 바뀌면 그 전 구간은 이전 주파수로 센다. 8비트이고 읽을 때 남은 값을 올림한다.
+- PHASE는 저장만 한다(리셋값 0x8, 쓸 수 있는 비트 [11:0]). 위상 이동 출력이 없다.
+- 구현하지 않는 것: PASSWD가 FREQA·FREQB 구동 세기에 주는 주파수 효과, DIV_RUNNING.
 
 ### PLL
 
