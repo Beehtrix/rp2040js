@@ -445,6 +445,20 @@ describe('주소 창 경계', () => {
     ]);
   });
 
+  // 하드웨어에 슬레이브가 있지만 모델이 없는 16KB 창이다(§2.2.2.9)
+  it('XIP_AUX 창은 경고만 남기고 busFaults를 올리지 않으며 창 다음 주소는 미매핑 폴트다', () => {
+    const rp2040 = createRP2040();
+    expect(rp2040.readUint32(0x50403ffc)).toEqual(0xffffffff);
+    rp2040.writeUint32(0x50400000, 0);
+    expect(rp2040.busFaults).toEqual(0);
+    expect(busWarnings(rp2040)).toEqual([
+      ['RP2040', 'Read from invalid memory address: 50403ffc'],
+      ['RP2040', 'Write to undefined address: 50400000'],
+    ]);
+    rp2040.readUint32(0x50404000);
+    expect(rp2040.busFaults).toEqual(1);
+  });
+
   it('SRAM 비스트라이프 미러 마지막 워드는 sram 오프셋 0x3fffc다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint32(0x2103fffc, WORD);
