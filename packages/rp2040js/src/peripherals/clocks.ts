@@ -1,3 +1,4 @@
+import { ClockResus } from '../clock-resus.js';
 import type { ClockSource } from '../clock-source.js';
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -210,6 +211,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   private fc0Result = 0;
   // update()가 한 번이라도 돌았는지. 그 전에는 발진기 주파수를 바꿔도 다시 계산하지 않는다.
   private updated = false;
+  // 클록 복구(RESUS). 상태와 윈도우 규칙은 모듈이 갖고, 멈춤 판정과 clk_sys 반영은 RPClocks가 맡는다.
+  private readonly resus: ClockResus;
 
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
@@ -222,6 +225,12 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     // PLL 레지스터를 쓰면 바로 다시 계산한다. 첫 update() 전에도 계산한다.
     rp2040.pllSys.onChange(() => this.update());
     rp2040.pllUsb.onChange(() => this.update());
+    this.resus = new ClockResus({
+      clock: rp2040.clock,
+      isStopped: () => this.sysSourceStopped,
+      refFrequency: () => this.hz.ref,
+      onChange: () => this.resusChanged(),
+    });
   }
 
   // 펌웨어가 클록 레지스터를 쓰기 전 주파수. 생성자 주석을 따른다.
@@ -263,6 +272,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.fc0Status = 0;
     this.fc0Result = 0;
     this.updated = false;
+    this.resus.reset();
     this.rp2040.core.dormant = false;
     this.applyFrequencies(this.initialFrequencies(this.source('rosc').frequency));
   }
@@ -290,12 +300,22 @@ export class RPClocks extends BasePeripheral implements Peripheral {
    */
   update() {
     this.updated = true;
-    this.applyFrequencies({
-      ref: this.refFreq,
-      sys: this.sysFreq,
-      peri: this.periFreq,
-      adc: this.adcFreq,
-    });
+    try {
+      this.applyFrequencies({
+        ref: this.refFreq,
+        sys: this.sysFreq,
+        peri: this.periFreq,
+        adc: this.adcFreq,
+      });
+    } finally {
+      // 소스나 선택이 바뀌었으면 클록 복구가 멈춤을 다시 판정한다. 알림 리스너가 던져도 판정은 한다.
+      this.resus.evaluate();
+    }
+  }
+
+  /** 클록 복구가 RESUSSED나 강제 전환을 바꾼 뒤 부른다. clk_sys를 다시 계산해 알린다. */
+  private resusChanged() {
+    this.update();
   }
 
   /** 주파수를 확정하고 바뀐 클록의 리스너를 부른다. 0 Hz는 마지막 값을 유지한다. */
@@ -342,6 +362,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   oscillatorChanged() {
     if (this.updated) {
       this.update();
+    } else {
+      // 주파수는 다시 계산하지 않지만 클록 복구는 소스의 동작 상태를 본다.
+      this.resus.evaluate();
     }
   }
 
@@ -433,6 +456,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       core.dormant = true;
       this.checkDormantWake();
     }
+    // chip dormant 중에는 클록 복구가 멈춤으로 보지 않는다.
+    this.resus.evaluate();
   }
 
   /** 내부용. dormant 중에 dormant_wake 요청이 있으면 dormant인 발진기를 모두 깨우고 칩을 깨운다. */
@@ -449,6 +474,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       }
     }
     core.dormant = false;
+    this.resus.evaluate();
   }
 
   /** clk_ref frequency, in Hz. GPIN0/GPIN1 are not modelled and yield 0. */
@@ -547,6 +573,71 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.fc0Status = status;
   }
 
+  /**
+   * 클록 복구가 clk_sys를 clk_ref로 되돌릴 멈춤인지. 모두 만족해야 한다.
+   * - chip dormant가 아니다.
+   * - clk_sys의 SRC가 AUX이고, AUX가 고른 소스가 모델링한 것(PLL·ROSC·XOSC)이며 멈췄다.
+   * - clk_ref의 뿌리 소스가 멈추지 않았다. 멈췄으면 되살릴 수 없다. 모델링하지 않은 뿌리(GPIN)는 살아 있다고 본다.
+   * 멈춤은 소스의 `running`으로 판정한다. 주파수는 멈춰도 마지막 값을 유지하기 때문이다.
+   */
+  private get sysSourceStopped() {
+    if (this.rp2040.core.dormant) {
+      return false;
+    }
+    if ((this.sysCtrl & CLK_SYS_CTRL_SRC_MASK) === CLK_SYS_CTRL_SRC_REF) {
+      return false;
+    }
+    const sys = this.sysAuxSource;
+    if (!sys || !this.sourceStopped(sys)) {
+      return false;
+    }
+    const ref = this.refRootSource;
+    return !ref || !this.sourceStopped(ref);
+  }
+
+  /** clk_sys의 AUXSRC가 고른 소스. 모델링하지 않은 GPIN 등은 null이다. */
+  private get sysAuxSource(): ClockSourceName | null {
+    switch ((this.sysCtrl >>> CLK_SYS_CTRL_AUXSRC_SHIFT) & CLK_SYS_CTRL_AUXSRC_MASK) {
+      case CLK_SYS_CTRL_AUXSRC_PLL_SYS:
+        return 'pllSys';
+      case CLK_SYS_CTRL_AUXSRC_PLL_USB:
+        return 'pllUsb';
+      case CLK_SYS_CTRL_AUXSRC_ROSC:
+        return 'rosc';
+      case CLK_SYS_CTRL_AUXSRC_XOSC:
+        return 'xosc';
+      default:
+        return null;
+    }
+  }
+
+  /** clk_ref의 뿌리 소스. 모델링하지 않은 GPIN 등은 null이다. */
+  private get refRootSource(): ClockSourceName | null {
+    switch (this.refCtrl & CLK_REF_CTRL_SRC_MASK) {
+      case CLK_REF_CTRL_SRC_ROSC:
+        return 'rosc';
+      case CLK_REF_CTRL_SRC_XOSC:
+        return 'xosc';
+      case CLK_REF_CTRL_SRC_AUX: {
+        const auxsrc = (this.refCtrl >>> CLK_REF_CTRL_AUXSRC_SHIFT) & CLK_REF_CTRL_AUXSRC_MASK;
+        return auxsrc === CLK_REF_CTRL_AUXSRC_PLL_USB ? 'pllUsb' : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * 소스가 멈췄는지. PLL은 자기 `running`이 거짓이거나 기준인 XOSC가 멈췄으면 멈춘 것으로 본다.
+   * PLL의 `running` 값 자체는 바꾸지 않고 이 판정에서만 쓴다.
+   */
+  private sourceStopped(name: ClockSourceName) {
+    if (!this.source(name).running) {
+      return true;
+    }
+    return (name === 'pllSys' || name === 'pllUsb') && !this.source('xosc').running;
+  }
+
   private get refSourceFreq() {
     switch (this.refCtrl & CLK_REF_CTRL_SRC_MASK) {
       case CLK_REF_CTRL_SRC_ROSC:
@@ -563,7 +654,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   private get sysSourceFreq() {
-    if ((this.sysCtrl & CLK_SYS_CTRL_SRC_MASK) === CLK_SYS_CTRL_SRC_REF) {
+    // 클록 복구가 강제 전환한 동안은 CLK_SYS_CTRL을 쓴 값 그대로 두고 clk_ref에서 나온다.
+    if (this.resus.forced || (this.sysCtrl & CLK_SYS_CTRL_SRC_MASK) === CLK_SYS_CTRL_SRC_REF) {
       return this.refFreq;
     }
     switch ((this.sysCtrl >>> CLK_SYS_CTRL_AUXSRC_SHIFT) & CLK_SYS_CTRL_AUXSRC_MASK) {
@@ -617,7 +709,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case CLK_SYS_DIV:
         return this.sysDiv;
       case CLK_SYS_SELECTED:
-        return 1 << (this.sysCtrl & 0x01);
+        return this.resus.forced ? 1 : 1 << (this.sysCtrl & 0x01);
       case CLK_PERI_CTRL:
         return this.periCtrl & 0b110011100000;
       case CLK_PERI_DIV:
@@ -643,9 +735,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case CLK_RTC_SELECTED:
         return 1;
       case CLK_SYS_RESUS_CTRL:
-        return 0xff;
+        return this.resus.read();
       case CLK_SYS_RESUS_STATUS:
-        return 0; /* clock resus not implemented */
+        return this.resus.resussed ? 1 : 0;
       case FC0_REF_KHZ:
         return this.fc0RefKhz;
       case FC0_MIN_KHZ:
@@ -740,7 +832,10 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         this.rtcDiv = value;
         break;
       case CLK_SYS_RESUS_CTRL:
-        return; /* clock resus not implemented */
+        this.resus.write(value);
+        break;
+      case CLK_SYS_RESUS_STATUS:
+        break; /* RO */
       case FC0_REF_KHZ:
         this.fc0RefKhz = value & FC0_REF_KHZ_MASK;
         break;

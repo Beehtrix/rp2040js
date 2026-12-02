@@ -1,0 +1,10 @@
+---
+'@cp949/rp2040js': patch
+---
+
+CLOCKS 블록에 클록 복구(RESUS)를 구현한다.
+
+- `CLK_SYS_RESUS_CTRL`이 쓴 값(TIMEOUT[7:0], ENABLE[8], FRCE[12], CLEAR[16])을 저장하고 읽어 준다. 리셋값은 0xff다. 이전에는 쓰기를 무시하고 0xff를 읽었다.
+- ENABLE이 켜진 채 clk_sys의 소스(PLL_SYS·PLL_USB·ROSC·XOSC)가 멈추면 TIMEOUT × clk_ref 주기 뒤에 clk_sys를 clk_ref로 되돌린다. `CLK_SYS_SELECTED`는 1, `CLK_SYS_RESUS_STATUS`는 1이 되고 `CLK_SYS_CTRL`은 펌웨어가 쓴 값 그대로 읽힌다. clk_sys 구독자는 새 주파수를 받는다.
+- clk_ref의 뿌리 소스도 멈췄거나, clk_sys가 이미 clk_ref이거나, chip dormant 중이거나, 소스가 GPIN처럼 모델이 없으면 되돌리지 않는다.
+- `CLEAR`를 쓰면 `RESUSSED`와 강제 전환을 지운다. `FRCE`는 멈춤 없이 즉시 복구한다. 이전에는 `CLK_SYS_RESUS_STATUS`가 항상 0이었다.

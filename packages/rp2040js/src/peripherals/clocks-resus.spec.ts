@@ -1,0 +1,425 @@
+// 클록 복구(RESUS)를 RP2040 버스로 확인한다. 공개 API만 쓴다.
+// 근거: 데이터시트 §2.15.5(clk_sys 복구), 표 238(CLK_SYS_RESUS_CTRL), 표 239(CLK_SYS_RESUS_STATUS).
+// pico-sdk `clocks_enable_resus()`·`clocks_handle_resus()`의 레지스터 순서를 따른다.
+import { describe, expect, it } from 'vitest';
+import { MockClock } from '../clock/mock-clock.js';
+import { RP2040 } from '../rp2040.js';
+
+const CLOCKS_BASE = 0x40008000;
+const CLK_REF_CTRL = CLOCKS_BASE + 0x30;
+const CLK_SYS_CTRL = CLOCKS_BASE + 0x3c;
+const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
+const CLK_USB_CTRL = CLOCKS_BASE + 0x54;
+const CLK_USB_DIV = CLOCKS_BASE + 0x58;
+const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
+const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
+const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
+
+const PLL_SYS_BASE = 0x40028000;
+const PLL_CS = PLL_SYS_BASE + 0x00;
+const PLL_PWR = PLL_SYS_BASE + 0x04;
+const PLL_FBDIV_INT = PLL_SYS_BASE + 0x08;
+const PLL_PRIM = PLL_SYS_BASE + 0x0c;
+
+const XOSC_CTRL = 0x40024000;
+const XOSC_DORMANT = 0x40024008;
+const ROSC_CTRL = 0x40060000;
+
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLEAR = 0x3000;
+
+const MHz = 1_000_000;
+
+// CLK_SYS_RESUS_CTRL 필드(표 238)
+const RESUS_ENABLE = 1 << 8;
+const RESUS_FRCE = 1 << 12;
+const RESUS_CLEAR = 1 << 16;
+
+// 발진기 CTRL: ENABLE는 [23:12], FREQ_RANGE는 [11:0]이다.
+const OSC_ENABLE = 0xfab << 12;
+const OSC_DISABLE = 0xd1e << 12;
+const XOSC_FREQ_RANGE = 0xaa0;
+const ROSC_FREQ_RANGE = 0xaa0;
+
+const CLK_REF_SRC_XOSC = 0x2;
+const CLK_SYS_SRC_AUX = 0x1;
+const CLK_SYS_AUXSRC_PLL_SYS = 0x0 << 5;
+const CLK_SYS_AUXSRC_ROSC = 0x2 << 5;
+const CLK_SYS_AUXSRC_XOSC = 0x3 << 5;
+const CLK_SYS_AUXSRC_GPIN0 = 0x4 << 5;
+
+const DORMANT_COMA = 0x636f6d61;
+
+function createRP2040() {
+  const clock = new MockClock();
+  return { clock, rp2040: new RP2040(clock) };
+}
+
+/** pico-sdk `clocks_init()` 뒤 상태다. XOSC 12 MHz, PLL_SYS 125 MHz, clk_ref=XOSC, clk_sys=PLL_SYS. */
+function createSdkChip() {
+  const { clock, rp2040 } = createRP2040();
+  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
+  rp2040.writeUint32(PLL_PWR, 0);
+  rp2040.writeUint32(PLL_CS, 1);
+  rp2040.writeUint32(PLL_FBDIV_INT, 125);
+  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
+  rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
+  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS);
+  expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  return { clock, rp2040 };
+}
+
+/** clk_ref는 ROSC(6.5 MHz)이고 clk_sys는 AUX로 `auxsrc`를 고른다. XOSC는 켜 둔다. */
+function createChipWithRefFromRosc(auxsrc: number) {
+  const { clock, rp2040 } = createRP2040();
+  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
+  rp2040.writeUint32(PLL_PWR, 0);
+  rp2040.writeUint32(PLL_CS, 1);
+  rp2040.writeUint32(PLL_FBDIV_INT, 125);
+  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
+  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | auxsrc);
+  return { clock, rp2040 };
+}
+
+const status = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_RESUS_STATUS);
+const selected = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_SELECTED);
+
+describe('CLK_SYS_RESUS_CTRL·CLK_SYS_RESUS_STATUS 레지스터', () => {
+  it('리셋 직후 CTRL은 0xff이고 STATUS는 0이다', () => {
+    const { rp2040 } = createRP2040();
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0xff);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('TIMEOUT·ENABLE·FRCE·CLEAR만 저장하고 나머지 비트는 버린다', () => {
+    const { rp2040 } = createRP2040();
+    // ENABLE·FRCE를 끄고 쓴다. TIMEOUT 0x5a와 예약 비트(31:17, 15:13, 11:9)만 1이다.
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, 0xfffee05a);
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0x5a);
+  });
+
+  it('SET·CLR 별칭은 저장한 값을 기준으로 계산한다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_ENABLE);
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0x1ff);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_CLEAR, 0xf);
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0x1f0);
+  });
+});
+
+describe('클록 복구: pico-sdk 처리 흐름', () => {
+  it('PLL_SYS가 꺼지고 TIMEOUT clk_ref 주기가 지나면 clk_sys가 clk_ref로 돌아간다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    // TIMEOUT 6 × clk_ref 12 MHz 주기 = 500 ns
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    expect(selected(rp2040)).toEqual(0x2);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+    expect(selected(rp2040)).toEqual(0x1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+  });
+
+  it('복구한 뒤에도 CLK_SYS_CTRL은 펌웨어가 쓴 값을 읽어 준다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    expect(rp2040.readUint32(CLK_SYS_CTRL)).toEqual(CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS);
+  });
+
+  it('복구한 clk_sys를 구독자에게 한 번 알리고, CLK_SYS_DIV를 그대로 적용한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_DIV, 2 << 8);
+    const changes: Array<[number, number]> = [];
+    rp2040.clocks.onChange('sys', (hz, oldHz) => changes.push([hz, oldHz]));
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    expect(changes).toEqual([[6 * MHz, 62.5 * MHz]]);
+  });
+
+  it('핸들러 순서(SRC를 clk_ref로, CLEAR 설정·해제) 뒤 RESUSSED가 지워지고 clk_sys는 clk_ref에 남는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+    // clocks_handle_resus: clk_sys SRC를 clk_ref로 설정하고, RESUSSED를 확인한 뒤 CLEAR를 켰다 끈다.
+    rp2040.writeUint32(CLK_SYS_CTRL, 0);
+    expect(status(rp2040)).toEqual(1);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_CLEAR, RESUS_CLEAR);
+    expect(status(rp2040)).toEqual(0);
+    expect(selected(rp2040)).toEqual(0x1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+    // SRC가 clk_ref이므로 PLL이 꺼져 있어도 다시 발동하지 않는다.
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('CLEAR 뒤에도 clk_sys가 멈춘 소스를 가리키면 새 윈도우 뒤에 다시 복구한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_CLEAR, RESUS_CLEAR);
+    expect(status(rp2040)).toEqual(0);
+    // PLL이 꺼져 있어 계산값이 0 Hz이므로 clk_sys는 마지막 값(clk_ref)을 유지한다.
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('PLL을 다시 켜고 CLEAR하면 clk_sys가 PLL_SYS로 돌아간다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    rp2040.writeUint32(PLL_PWR, 0);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_CLEAR, RESUS_CLEAR);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+});
+
+describe('클록 복구: 멈춤으로 보는 소스', () => {
+  it('clk_sys 소스가 XOSC이고 clk_ref가 ROSC일 때 XOSC를 끄면 복구한다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_XOSC);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    // 6 × clk_ref 6.5 MHz 주기 = 923.08 ns
+    clock.advance(0.92);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(6.5 * MHz);
+  });
+
+  it('clk_sys 소스가 ROSC이고 clk_ref가 XOSC일 때 ROSC를 끄면 복구한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_ROSC);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(ROSC_CTRL, OSC_DISABLE | ROSC_FREQ_RANGE);
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+  });
+
+  it('PLL_SYS가 켜져 있어도 XOSC가 꺼지면 PLL이 멈춘 것으로 보고 복구한다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_PLL_SYS);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('clk_sys와 clk_ref가 같은 XOSC에서 나오면 되살릴 수 없으므로 복구하지 않는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+
+  it('clk_sys가 이미 clk_ref이면 복구하지 않는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_CTRL, 0);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('모델링하지 않은 GPIN0 소스는 멈춘 것으로 보지 않는다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_GPIN0);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_CTRL, OSC_DISABLE | XOSC_FREQ_RANGE);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('chip dormant 중에는 복구하지 않는다', () => {
+    const { clock, rp2040 } = createChipWithRefFromRosc(CLK_SYS_AUXSRC_XOSC);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(XOSC_DORMANT, DORMANT_COMA);
+    expect(rp2040.core.dormant).toEqual(true);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('ENABLE=0이면 소스가 멈춰도 복구하지 않는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+});
+
+describe('클록 복구: 윈도우와 FRCE', () => {
+  it('윈도우는 소스가 멈춘 시각부터 센다. ENABLE을 켠 시각부터가 아니다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('윈도우 중 PLL이 다시 켜지면 취소한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(0.3);
+    rp2040.writeUint32(PLL_PWR, 0);
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+  });
+
+  it('윈도우 중 RESUS_CTRL을 다시 쓰면 그 시각부터 다시 센다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(0.3);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    clock.advance(0.49);
+    expect(status(rp2040)).toEqual(0);
+    clock.advance(0.01);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('TIMEOUT 0이면 윈도우 없이 바로 복구한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 0);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(0);
+    expect(status(rp2040)).toEqual(1);
+  });
+
+  it('ENABLE과 FRCE를 쓰면 소스가 멈추지 않아도 바로 복구한다', () => {
+    const { rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | RESUS_FRCE | 0xff);
+    expect(status(rp2040)).toEqual(1);
+    expect(selected(rp2040)).toEqual(0x1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+  });
+
+  it('FRCE가 켜져 있으면 CLEAR를 해도 복구한 상태로 남는다', () => {
+    const { rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | RESUS_FRCE | 0xff);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    expect(status(rp2040)).toEqual(1);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_CLEAR, RESUS_FRCE | RESUS_CLEAR);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL | ATOMIC_SET, RESUS_CLEAR);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+
+  it('복구한 뒤 ENABLE을 꺼도 RESUSSED와 clk_ref 전환이 남는다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(1);
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, 6);
+    expect(status(rp2040)).toEqual(1);
+    expect(rp2040.clocks.frequency('sys')).toEqual(12 * MHz);
+  });
+});
+
+describe('클록 복구: 재계산과 알림', () => {
+  it('clk_sys 리스너가 예외를 던져도 그 쓰기가 만든 멈춤을 판정한다', () => {
+    const { clock, rp2040 } = createRP2040();
+    // PLL_SYS는 켜고 XOSC는 꺼 둔다. clk_sys를 PLL_SYS로 옮기는 순간 멈춘 소스를 가리킨다.
+    rp2040.writeUint32(PLL_PWR, 0);
+    rp2040.writeUint32(PLL_CS, 1);
+    rp2040.writeUint32(PLL_FBDIV_INT, 125);
+    rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    let thrown = false;
+    rp2040.clocks.onChange('sys', () => {
+      if (!thrown) {
+        thrown = true;
+        throw new Error('리스너 오류');
+      }
+    });
+    expect(() =>
+      rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS),
+    ).toThrow('리스너 오류');
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+  });
+});
+
+describe('클록 복구: 칩 리셋', () => {
+  it('리셋하면 RESUS_CTRL·RESUSSED·clk_ref 전환이 리셋값으로 돌아간다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | RESUS_FRCE | 6);
+    clock.advance(1);
+    expect(status(rp2040)).toEqual(1);
+    rp2040.reset();
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0xff);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+
+  it('리셋하면 대기 중인 윈도우를 취소한다', () => {
+    const { clock, rp2040 } = createSdkChip();
+    rp2040.writeUint32(CLK_SYS_RESUS_CTRL, RESUS_ENABLE | 6);
+    rp2040.writeUint32(PLL_PWR, 1);
+    clock.advance(0.3);
+    rp2040.reset();
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
+  });
+});
+
+// bootrom B1이 BOOTSEL 경로(flash 부팅 대신 USB 부트)에서 CLOCKS·XOSC·PLL_SYS에 쓰는 순서다.
+// 데모의 bootrom 실행에서 쓰기를 기록한 값이다. 시각은 리셋 뒤 경과 나노초다.
+// RESUS_CTRL=0x1ff는 XOSC·PLL이 꺼진 채 쓰고, clk_sys는 PLL_SYS가 켜진 뒤에 AUX로 바꾼다.
+describe('클록 복구: bootrom BOOTSEL 경로', () => {
+  it('XOSC·PLL이 꺼진 상태에서 RESUS_CTRL을 켜도 clk_sys를 PLL_SYS로 옮길 때까지 복구하지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    const writes: Array<[number, number, number]> = [
+      [12272, CLK_REF_CTRL | ATOMIC_CLEAR, 0x3],
+      [13657, CLK_SYS_RESUS_CTRL, 0x1ff],
+      [14734, CLK_SYS_CTRL | ATOMIC_CLEAR, 0x1],
+      [16734, CLK_SYS_DIV, 0x100],
+      [17503, CLK_USB_DIV, 0x100],
+      [18580, XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE],
+      [25195, PLL_CS, 0x1],
+      [26118, PLL_FBDIV_INT, 0x64],
+      [27195, PLL_PRIM, 0x55000],
+      [28272, PLL_PWR | ATOMIC_CLEAR, 0x21],
+      [30118, PLL_PWR | ATOMIC_CLEAR, 0x8],
+      [31041, CLK_SYS_CTRL, 0x0],
+      [32272, CLK_USB_CTRL, 0x820],
+      [33349, CLK_SYS_CTRL | ATOMIC_SET, 0x1],
+    ];
+    for (const [nanos, address, value] of writes) {
+      clock.tick(nanos - clock.nanos);
+      rp2040.writeUint32(address, value);
+      expect(status(rp2040)).toEqual(0);
+    }
+    clock.advance(1000);
+    expect(status(rp2040)).toEqual(0);
+    expect(rp2040.readUint32(CLK_SYS_RESUS_CTRL)).toEqual(0x1ff);
+    expect(rp2040.clocks.frequency('sys')).toEqual(48 * MHz);
+  });
+});
