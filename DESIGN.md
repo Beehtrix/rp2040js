@@ -15,3 +15,4 @@
 | [PIO 타이밍](docs/design/04-pio-timing.md)               | PIO 분주기와 가상 시계 알람, 명령 사이클 규칙(delay·stall·EXEC), 가정.                               |
 | [HardFault와 lockup](docs/design/05-hardfault.md)        | HardFault 진입 조건, 스택 프레임의 ReturnAddress, lockup 규칙, 버스 폴트 카운터, 가정.               |
 | [멀티코어](docs/design/06-multicore.md)                  | 코어별·공유 상태, 현재 코어 규칙, 실행 순서, SIO FIFO, SEV, 인터럽트 배선, PSM core1 리셋, 검증.     |
+| [DREQ](docs/design/07-dreq.md)                           | `DREQLines`의 레벨 갱신·깨우기 계약, 펄스, 주변장치별 요청 조건, 리셋 소유권, 가정.                  |
