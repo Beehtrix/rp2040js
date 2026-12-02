@@ -1,5 +1,7 @@
+import type { ClockSource } from '../clock-source.js';
 import { RP2040 } from '../rp2040.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { DEFAULT_ROSC_HZ } from './rosc.js';
 
 /** `RPClocks.frequency()`·`onChange()`로 다루는 클록 이름 */
 export type ClockName = 'ref' | 'sys' | 'peri' | 'adc';
@@ -11,6 +13,9 @@ export type ClockListener = (hz: number, oldHz: number) => void;
 const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc'];
 
 const MHz = 1_000_000;
+
+/** 클록 트리가 주파수를 받는 소스 이름 */
+export type ClockSourceName = 'xosc' | 'rosc' | 'pllSys' | 'pllUsb';
 
 const CLK_GPOUT0_CTRL = 0x00;
 const CLK_GPOUT0_DIV = 0x04;
@@ -149,6 +154,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   // chip dormant 조정에 참여하는 발진기와 깨우기 요청 판정(IO_BANK0 dormant_wake). 각자 생성자에서 등록한다.
   private readonly dormantOscillators: DormantOscillator[] = [];
   private dormantWakeRequested: () => boolean = () => false;
+  // XOSC·ROSC는 생성자에서 registerSource()로 등록한다. PLL은 RP2040의 공개 멤버를 직접 본다.
+  private readonly oscillatorSources: Partial<Record<'xosc' | 'rosc', ClockSource>> = {};
   // update()가 한 번이라도 돌았는지. 그 전에는 발진기 주파수를 바꿔도 다시 계산하지 않는다.
   private updated = false;
 
@@ -159,12 +166,15 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     // - sys·peri 125 MHz, adc 48 MHz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 설정하는 값이다
     //   (clk_sys·clk_peri는 PLL_SYS 125 MHz, clk_adc는 PLL_USB 48 MHz). 레지스터를 쓰지 않고
     //   코드를 바로 실행하는 테스트가 SDK 설정 뒤와 같은 속도로 돌게 한다.
-    this.hz = this.initialFrequencies();
+    this.hz = this.initialFrequencies(DEFAULT_ROSC_HZ);
+    // PLL 레지스터를 쓰면 바로 다시 계산한다. 첫 update() 전에도 계산한다.
+    rp2040.pllSys.onChange(() => this.update());
+    rp2040.pllUsb.onChange(() => this.update());
   }
 
   // 펌웨어가 클록 레지스터를 쓰기 전 주파수. 생성자 주석을 따른다.
-  private initialFrequencies(): Record<ClockName, number> {
-    return { ref: this.rp2040.roscFreq, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+  private initialFrequencies(roscHz: number): Record<ClockName, number> {
+    return { ref: roscHz, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
   }
 
   /**
@@ -194,7 +204,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.rtcDiv = 0x100;
     this.updated = false;
     this.rp2040.core.dormant = false;
-    this.applyFrequencies(this.initialFrequencies());
+    this.applyFrequencies(this.initialFrequencies(this.source('rosc').frequency));
   }
 
   /** 클록의 현재 주파수(Hz). 마지막 `update()`가 확정한 값을 재계산 없이 돌려준다. */
@@ -278,6 +288,32 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   /** 내부용. 발진기가 chip dormant 조정에 참여하려고 등록한다. */
   registerOscillator(oscillator: DormantOscillator) {
     this.dormantOscillators.push(oscillator);
+  }
+
+  /**
+   * 내부용. XOSC·ROSC가 생성자에서 자신을 클록 소스로 등록한다.
+   * 소스의 `onChange()`는 `oscillatorChanged()`로 이어진다. 첫 `update()` 전에는 기본값을 지키려고 다시 계산하지 않는다.
+   */
+  registerSource(name: 'xosc' | 'rosc', source: ClockSource) {
+    this.oscillatorSources[name] = source;
+    source.onChange(() => this.oscillatorChanged());
+  }
+
+  /** 내부용. 이름으로 클록 소스를 찾는다. */
+  source(name: ClockSourceName): ClockSource {
+    switch (name) {
+      case 'pllSys':
+        return this.rp2040.pllSys;
+      case 'pllUsb':
+        return this.rp2040.pllUsb;
+      default: {
+        const source = this.oscillatorSources[name];
+        if (!source) {
+          throw new Error(`클록 소스 ${name}이 등록되지 않았다`);
+        }
+        return source;
+      }
+    }
   }
 
   /** 내부용. IO_BANK0이 dormant_wake 요청(INTS가 0이 아님) 판정을 등록한다. */
@@ -370,7 +406,6 @@ export class RPClocks extends BasePeripheral implements Peripheral {
    * the clock generator is stopped, and for the GPIN0/GPIN1 sources we do not model.
    */
   get periFreq() {
-    const { rp2040 } = this;
     if (!(this.periCtrl & CLK_PERI_CTRL_ENABLE) || this.periCtrl & CLK_PERI_CTRL_KILL) {
       return 0;
     }
@@ -378,13 +413,13 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case CLK_PERI_CTRL_AUXSRC_CLK_SYS:
         return this.sysFreq;
       case CLK_PERI_CTRL_AUXSRC_PLL_SYS:
-        return rp2040.pllSys.frequency;
+        return this.source('pllSys').frequency;
       case CLK_PERI_CTRL_AUXSRC_PLL_USB:
-        return rp2040.pllUsb.frequency;
+        return this.source('pllUsb').frequency;
       case CLK_PERI_CTRL_AUXSRC_ROSC:
-        return rp2040.roscFreq;
+        return this.source('rosc').frequency;
       case CLK_PERI_CTRL_AUXSRC_XOSC:
-        return rp2040.xoscFreq;
+        return this.source('xosc').frequency;
       default:
         return 0;
     }
@@ -394,23 +429,22 @@ export class RPClocks extends BasePeripheral implements Peripheral {
    * clk_adc 주파수(Hz). 클록 생성기가 멈췄거나 모델링하지 않은 GPIN0·GPIN1 소스면 0이다.
    */
   get adcFreq() {
-    const { rp2040 } = this;
     if (!(this.adcCtrl & CLK_ADC_CTRL_ENABLE) || this.adcCtrl & CLK_ADC_CTRL_KILL) {
       return 0;
     }
     let sourceFreq;
     switch ((this.adcCtrl >>> CLK_ADC_CTRL_AUXSRC_SHIFT) & CLK_ADC_CTRL_AUXSRC_MASK) {
       case CLK_ADC_CTRL_AUXSRC_PLL_USB:
-        sourceFreq = rp2040.pllUsb.frequency;
+        sourceFreq = this.source('pllUsb').frequency;
         break;
       case CLK_ADC_CTRL_AUXSRC_PLL_SYS:
-        sourceFreq = rp2040.pllSys.frequency;
+        sourceFreq = this.source('pllSys').frequency;
         break;
       case CLK_ADC_CTRL_AUXSRC_ROSC:
-        sourceFreq = rp2040.roscFreq;
+        sourceFreq = this.source('rosc').frequency;
         break;
       case CLK_ADC_CTRL_AUXSRC_XOSC:
-        sourceFreq = rp2040.xoscFreq;
+        sourceFreq = this.source('xosc').frequency;
         break;
       default:
         return 0;
@@ -419,15 +453,14 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   private get refSourceFreq() {
-    const { rp2040 } = this;
     switch (this.refCtrl & CLK_REF_CTRL_SRC_MASK) {
       case CLK_REF_CTRL_SRC_ROSC:
-        return rp2040.roscFreq;
+        return this.source('rosc').frequency;
       case CLK_REF_CTRL_SRC_XOSC:
-        return rp2040.xoscFreq;
+        return this.source('xosc').frequency;
       case CLK_REF_CTRL_SRC_AUX: {
         const auxsrc = (this.refCtrl >>> CLK_REF_CTRL_AUXSRC_SHIFT) & CLK_REF_CTRL_AUXSRC_MASK;
-        return auxsrc === CLK_REF_CTRL_AUXSRC_PLL_USB ? rp2040.pllUsb.frequency : 0;
+        return auxsrc === CLK_REF_CTRL_AUXSRC_PLL_USB ? this.source('pllUsb').frequency : 0;
       }
       default:
         return 0;
@@ -435,19 +468,18 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   private get sysSourceFreq() {
-    const { rp2040 } = this;
     if ((this.sysCtrl & CLK_SYS_CTRL_SRC_MASK) === CLK_SYS_CTRL_SRC_REF) {
       return this.refFreq;
     }
     switch ((this.sysCtrl >>> CLK_SYS_CTRL_AUXSRC_SHIFT) & CLK_SYS_CTRL_AUXSRC_MASK) {
       case CLK_SYS_CTRL_AUXSRC_PLL_SYS:
-        return rp2040.pllSys.frequency;
+        return this.source('pllSys').frequency;
       case CLK_SYS_CTRL_AUXSRC_PLL_USB:
-        return rp2040.pllUsb.frequency;
+        return this.source('pllUsb').frequency;
       case CLK_SYS_CTRL_AUXSRC_ROSC:
-        return rp2040.roscFreq;
+        return this.source('rosc').frequency;
       case CLK_SYS_CTRL_AUXSRC_XOSC:
-        return rp2040.xoscFreq;
+        return this.source('xosc').frequency;
       default:
         return 0;
     }

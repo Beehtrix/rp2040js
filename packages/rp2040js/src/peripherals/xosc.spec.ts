@@ -1,6 +1,6 @@
 // XOSC STATUS.BADWRITE(WC)와 잘못된 값 쓰기를 RP2040 버스로 확인한다. 공개 API만 쓴다.
 // 레지스터는 데이터시트 표 260(CTRL), 표 261(STATUS), 표 262(DORMANT)를 따른다.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
 
@@ -327,5 +327,52 @@ describe('RPXOSC: DORMANT', () => {
     expect(readBadWrite(rp2040)).toEqual(STATUS_BADWRITE);
     expect(rp2040.readUint32(DORMANT)).toEqual(DORMANT_WAKE);
     expect(readStable(rp2040)).toEqual(1);
+  });
+});
+
+// ClockSource 계약: running은 ENABLE이고 STABLE이며 dormant가 아닐 때만 true다.
+describe('RPXOSC: 클록 소스', () => {
+  const source = (rp2040: RP2040) => rp2040['xosc'];
+
+  it('리셋 직후에는 꺼져 있어 running이 false다', () => {
+    expect(source(new RP2040(new MockClock())).running).toEqual(false);
+  });
+
+  it('ENABLE을 쓰면 running이 true이고 DISABLE을 쓰면 false다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(source(rp2040).running).toEqual(true);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_DISABLE | FREQ_RANGE_1_15MHZ);
+    expect(source(rp2040).running).toEqual(false);
+  });
+
+  it('dormant에 들어가면 running이 false이고 깨우면 true다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    expect(source(rp2040).running).toEqual(false);
+    rp2040.writeUint32(DORMANT, DORMANT_WAKE);
+    expect(source(rp2040).running).toEqual(true);
+  });
+
+  it('frequency는 xoscFreq이고 running이 false여도 값을 낸다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(source(rp2040).frequency).toEqual(12_000_000);
+    rp2040.xoscFreq = 16_000_000;
+    expect(source(rp2040).frequency).toEqual(16_000_000);
+  });
+
+  it('running이 바뀔 때와 xoscFreq가 바뀔 때만 onChange로 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const listener = vi.fn();
+    source(rp2040).onChange(listener);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(listener).toHaveBeenCalledTimes(1);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(listener).toHaveBeenCalledTimes(1);
+    rp2040.xoscFreq = 16_000_000;
+    expect(listener).toHaveBeenCalledTimes(2);
+    rp2040.writeUint32(DORMANT, DORMANT_COMA);
+    expect(listener).toHaveBeenCalledTimes(3);
   });
 });

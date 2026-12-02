@@ -1,3 +1,4 @@
+import { type ClockSource, ClockSourceNotifier } from '../clock-source.js';
 import type { RP2040 } from '../rp2040.js';
 import type { DormantOscillator } from './clocks.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -43,8 +44,14 @@ const DIV_RESET = 0xaa0 + 16;
  * FREQ_RANGE·FREQA·FREQB·DIV·PHASE는 BADWRITE를 켜지 않는다.
  * STATUS.DIV_RUNNING(bit 16)은 구현하지 않고 0으로 읽는다. SDK는 이 비트를 읽지 않는다.
  */
-export class RPROSC extends BasePeripheral implements Peripheral, DormantOscillator {
+// 칩 기본 링 발진기 주파수(Hz). 실물은 전압·온도에 따라 달라진다.
+export const DEFAULT_ROSC_HZ = 6_500_000;
+
+export class RPROSC extends BasePeripheral implements Peripheral, DormantOscillator, ClockSource {
   readonly kind = 'rosc';
+
+  private readonly notifier = new ClockSourceNotifier();
+  private hz = DEFAULT_ROSC_HZ;
 
   // 칩은 ROSC로 시작하므로 리셋 직후 발진 중이다. 표 272는 ENABLED가 칩 시작 중에 1이 된다고 쓴다.
   // CTRL.ENABLE 리셋값은 undef라 ENABLE(0xfab)로 가정한다.
@@ -62,9 +69,40 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
     rp2040.clocks.registerOscillator(this);
+    rp2040.clocks.registerSource(this.kind, this);
   }
 
-  /** 전원 인가 상태로 돌린다. ROSC는 켜져 있고 안정적이다. */
+  /** ENABLE이고 STABLE이며 dormant가 아니다. 주파수는 `running`과 무관하게 `frequency`가 낸다. */
+  get running() {
+    return this.enabled && this.stable && !this.isDormant;
+  }
+
+  /** 출력 주파수(Hz). `RP2040.roscFreq`가 읽고 쓴다. */
+  get frequency() {
+    return this.hz;
+  }
+
+  set frequency(value: number) {
+    if (value !== this.hz) {
+      this.hz = value;
+      this.notifier.emit();
+    }
+  }
+
+  onChange(listener: () => void) {
+    return this.notifier.add(listener);
+  }
+
+  /** `change()`가 상태를 바꾸기 전후의 `running`을 비교해 달라졌으면 알린다. */
+  private notifyIfRunningChanged(change: () => void) {
+    const before = this.running;
+    change();
+    if (this.running !== before) {
+      this.notifier.emit();
+    }
+  }
+
+  /** 전원 인가 상태로 돌린다. ROSC는 켜져 있고 안정적이다. 알리지 않는다. 클록 재계산은 RPClocks.reset()이 한다. */
   reset() {
     this.ctrl = (CTRL_ENABLE_ENABLE << CTRL_ENABLE_LSB) | CTRL_FREQ_RANGE_RESET;
     this.status = 0;
@@ -83,6 +121,10 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
 
   /** dormant에서 깨운다. 켜져 있으면 바로 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
   wake() {
+    this.notifyIfRunningChanged(() => this.wakeUp());
+  }
+
+  private wakeUp() {
     this.isDormant = false;
     if (this.enabled) {
       this.stable = true;
@@ -123,6 +165,10 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
   }
 
   writeUint32(offset: number, value: number): void {
+    this.notifyIfRunningChanged(() => this.writeRegister(offset, value));
+  }
+
+  private writeRegister(offset: number, value: number): void {
     switch (offset) {
       case ROSC_CTRL: {
         // 표 266: FREQ_RANGE는 잘못된 값의 동작을 쓰지 않는다. 검증 없이 쓴 값을 저장한다(가정).
@@ -166,7 +212,7 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
             this.status |= STATUS_BADWRITE;
             this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
           }
-          this.wake();
+          this.wakeUp();
         }
         // 근원 발진기가 멈추거나 풀리면 칩의 dormant 상태가 바뀐다.
         this.rp2040.clocks.oscillatorDormantChanged();

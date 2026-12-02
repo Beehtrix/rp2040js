@@ -1,3 +1,4 @@
+import { type ClockSource, ClockSourceNotifier } from '../clock-source.js';
 import type { RP2040 } from '../rp2040.js';
 import type { DormantOscillator } from './clocks.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -36,8 +37,14 @@ const WAKE_VALUE = 0x77616b65; // "wake" in ASCII
 const STARTUP_X4 = 0x00100000; // bit 20
 const STARTUP_DELAY_BITS = 0x00003fff;
 
-export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscillator {
+// 칩 기본 수정 발진자 주파수(Hz). Raspberry Pi Pico와 대부분의 보드가 12 MHz를 쓴다.
+export const DEFAULT_XOSC_HZ = 12_000_000;
+
+export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscillator, ClockSource {
   readonly kind = 'xosc';
+
+  private readonly notifier = new ClockSourceNotifier();
+  private hz = DEFAULT_XOSC_HZ;
 
   private ctrl = 0;
   private status = 0;
@@ -52,9 +59,40 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
     rp2040.clocks.registerOscillator(this);
+    rp2040.clocks.registerSource(this.kind, this);
   }
 
-  /** 전원 인가 상태로 돌린다. XOSC는 꺼져 있다. */
+  /** ENABLE이고 STABLE이며 dormant가 아니다. 주파수는 `running`과 무관하게 `frequency`가 낸다. */
+  get running() {
+    return this.enabled && this.stable && !this.isDormant;
+  }
+
+  /** 수정 발진자 주파수(Hz). `RP2040.xoscFreq`가 읽고 쓴다. */
+  get frequency() {
+    return this.hz;
+  }
+
+  set frequency(value: number) {
+    if (value !== this.hz) {
+      this.hz = value;
+      this.notifier.emit();
+    }
+  }
+
+  onChange(listener: () => void) {
+    return this.notifier.add(listener);
+  }
+
+  /** `change()`가 상태를 바꾸기 전후의 `running`을 비교해 달라졌으면 알린다. */
+  private notifyIfRunningChanged(change: () => void) {
+    const before = this.running;
+    change();
+    if (this.running !== before) {
+      this.notifier.emit();
+    }
+  }
+
+  /** 전원 인가 상태로 돌린다. XOSC는 꺼져 있다. 알리지 않는다. 클록 재계산은 RPClocks.reset()이 한다. */
   reset() {
     this.ctrl = 0;
     this.status = 0;
@@ -72,6 +110,10 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
 
   /** dormant에서 깨운다. 켜져 있으면 바로 STABLE이 되고 DORMANT는 WAKE로 읽힌다. */
   wake() {
+    this.notifyIfRunningChanged(() => this.wakeUp());
+  }
+
+  private wakeUp() {
     this.isDormant = false;
     if (this.enabled) {
       this.stable = true;
@@ -109,6 +151,10 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
   }
 
   writeUint32(offset: number, value: number): void {
+    this.notifyIfRunningChanged(() => this.writeRegister(offset, value));
+  }
+
+  private writeRegister(offset: number, value: number): void {
     switch (offset) {
       case XOSC_CTRL: {
         const enableValue = (value & CTRL_ENABLE_BITS) >>> CTRL_ENABLE_LSB;
@@ -175,7 +221,7 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
             this.status |= STATUS_BADWRITE;
             this.warn(`Invalid DORMANT value written: 0x${(value >>> 0).toString(16)}`);
           }
-          this.wake();
+          this.wakeUp();
         }
         // 근원 발진기가 멈추거나 풀리면 칩의 dormant 상태가 바뀐다.
         this.rp2040.clocks.oscillatorDormantChanged();

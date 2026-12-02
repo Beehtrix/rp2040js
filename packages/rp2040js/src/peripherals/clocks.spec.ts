@@ -15,6 +15,7 @@ const PLL_SYS_BASE = 0x40028000;
 const PLL_USB_BASE = 0x4002c000;
 // PLL register offsets
 const PLL_CS = 0x00;
+const PLL_PWR = 0x04;
 const PLL_FBDIV_INT = 0x08;
 const PLL_PRIM = 0x0c;
 
@@ -61,12 +62,13 @@ const CLK_ADC_AUXSRC_GPIN0 = 0x4 << 5;
 /** CLK_ADC_CTRL.AUXSRC = clksrc_gpin1 */
 const CLK_ADC_AUXSRC_GPIN1 = 0x5 << 5;
 
-/** Configures a PLL the way pico-sdk's `pll_init()` does. */
+/** Configures a PLL the way pico-sdk's `pll_init()` does. PD·VCOPD를 꺼야 PLL이 주파수를 낸다. */
 function initPll(
   rp2040: RP2040,
   base: number,
   { refdiv = 1, fbdiv = 125, postdiv1 = 6, postdiv2 = 2 } = {},
 ) {
+  rp2040.writeUint32(base + PLL_PWR, 0);
   rp2040.writeUint32(base + PLL_CS, refdiv);
   rp2040.writeUint32(base + PLL_FBDIV_INT, fbdiv);
   rp2040.writeUint32(base + PLL_PRIM, (postdiv1 << 16) | (postdiv2 << 12));

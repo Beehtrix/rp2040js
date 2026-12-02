@@ -100,10 +100,6 @@ export class RP2040 {
   /** 디버거(GDB 서버)가 칩을 다루는 접점. 계약은 `docs/design/10-debug.md`. */
   readonly debug = new DebugControl(this);
 
-  // 발진기 주파수(Hz). clocks보다 먼저 초기화해야 RPClocks 생성자가 읽을 수 있다.
-  private xoscHz = 12 * MHz;
-  private roscHz = 6.5 * MHz;
-
   readonly pllSys = new RPPLL(this, 'PLL_SYS_BASE');
   readonly pllUsb = new RPPLL(this, 'PLL_USB_BASE');
   readonly clocks = new RPClocks(this, 'CLOCKS_BASE');
@@ -122,28 +118,22 @@ export class RP2040 {
 
   /** Crystal oscillator frequency. 12 MHz on the Raspberry Pi Pico and most other boards. */
   get xoscFreq() {
-    return this.xoscHz;
+    return this.xosc.frequency;
   }
 
   /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
   set xoscFreq(value: number) {
-    if (value !== this.xoscHz) {
-      this.xoscHz = value;
-      this.clocks.oscillatorChanged();
-    }
+    this.xosc.frequency = value;
   }
 
   /** Ring oscillator frequency. Varies with voltage/temperature on real silicon. */
   get roscFreq() {
-    return this.roscHz;
+    return this.rosc.frequency;
   }
 
   /** 값이 바뀌면 클록을 다시 계산한다. 펌웨어가 클록 레지스터를 쓰기 전에는 값만 저장한다. */
   set roscFreq(value: number) {
-    if (value !== this.roscHz) {
-      this.roscHz = value;
-      this.clocks.oscillatorChanged();
-    }
+    this.rosc.frequency = value;
   }
 
   /** core0의 PPB(NVIC·SCB·SysTick). core1 것은 `ppbFor(cores[1])`로 얻는다. */
