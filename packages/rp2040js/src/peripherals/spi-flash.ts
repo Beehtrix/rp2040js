@@ -6,6 +6,7 @@
 
 const CMD_WRITE_STATUS = 0x01;
 const CMD_PAGE_PROGRAM = 0x02;
+const CMD_READ_DATA = 0x03;
 const CMD_WRITE_DISABLE = 0x04;
 const CMD_READ_STATUS1 = 0x05;
 const CMD_WRITE_ENABLE = 0x06;
@@ -32,7 +33,9 @@ export class SPIFlash {
   private status1 = 0;
   private status2 = STATUS2_QE;
   private selected = false;
-  // 이번 CS 구간에서 받은 바이트. 첫 바이트가 명령이다.
+  // READ DATA 데이터 단계에서 내보낸 바이트 수
+  private readOffset = 0;
+  // 이번 CS 구간에서 받은 바이트. 첫 바이트가 명령이다. READ DATA는 명령과 주소 4바이트만 저장한다.
   private received: number[] = [];
   // page program이 받은 바이트. 256바이트 페이지 안에서 감기며, 같은 자리는 나중 값이 이긴다.
   private readonly pageBuffer = new Int16Array(PAGE_SIZE);
@@ -50,6 +53,7 @@ export class SPIFlash {
     }
     this.selected = true;
     this.received = [];
+    this.readOffset = 0;
     this.pageBuffer.fill(-1);
   }
 
@@ -76,6 +80,11 @@ export class SPIFlash {
         response = this.status1;
       } else if (command === CMD_READ_STATUS2) {
         response = this.status2;
+      } else if (command === CMD_READ_DATA && received.length >= 4) {
+        // 주소 3바이트 뒤부터 데이터를 내보낸다. 주소는 바이트마다 오르고 flash 끝에서 0번지로 감긴다.
+        // 긴 읽기에서 배열이 커지지 않도록 데이터 단계의 MOSI 바이트는 저장하지 않는다.
+        const { data } = this;
+        return data[(this.address(received) + this.readOffset++) % data.length];
       }
     }
     received.push(byte & 0xff);

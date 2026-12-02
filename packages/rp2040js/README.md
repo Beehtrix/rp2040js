@@ -35,7 +35,8 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 
 - `rp2040.flash`는 XIP 주소 `0x10000000`에서 읽는 바이트 배열이다. 펌웨어 이미지는 이 배열에 복사한다.
 - 부트 ROM을 거쳐 시작하려면 `rp2040.loadBootrom()`으로 ROM 이미지를 넣는다. 패키지에는 ROM 이미지가 없다.
-- 부트 ROM을 리셋부터 실행하면 flash 부팅이 부트 2단계를 읽지 못하고 USB 부팅으로 넘어간다. flash 모델이 읽기 명령(`0x03`)을 지원하지 않는다. 부트 2단계부터 시작하려면 아래 `bootFromFlash()`를 쓴다.
+- 부트 ROM을 리셋부터 실행하면 flash 앞 256바이트를 표준 SPI 읽기(`0x03`)로 SRAM5 끝 256바이트(`0x20041f00`)에 복사한다. CRC32가 맞으면 부트 2단계로 들어간다. 맞지 않으면 약 0.5초 동안 다시 시도한 뒤 USB 부팅으로 넘어간다(§2.8.1.3.1).
+- QSPI SS를 외부에서 low로 구동하면(`rp2040.qspi[1].setInputValue(false)`) 부트 ROM은 BOOTSEL 버튼으로 보고 flash 부팅 없이 USB 부팅으로 넘어간다.
 - 부트 2단계가 있는 펌웨어(pico-sdk, MicroPython 등)를 부트 ROM 없이 시작하려면 PC를 직접 쓰지 않고 `rp2040.bootFromFlash()`를 호출한다. 이 메서드는 부트 ROM이 하는 QSPI 설정(IO_QSPI SS의 FUNCSEL 0, SSI `SER` 1)을 하고 PC를 `0x10000000`에 둔다. 이 설정이 없으면 flash가 SSI 명령을 받지 못해 부트 2단계가 멈춘다.
 - 펌웨어가 SSI로 flash를 쓰고 지우면 `rp2040.flash`가 바로 바뀐다. 쓰기·지우기는 즉시 끝난다.
 - UF2와 Intel HEX를 적재하는 기능은 패키지에 없다. 데모의 [`load-flash.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/load-flash.ts)와 [`intelhex.ts`](https://github.com/cp949/rp2040js/blob/main/apps/demo/intelhex.ts)를 참고한다.

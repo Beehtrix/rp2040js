@@ -23,6 +23,7 @@ const STATUS_OUTTOPAD = 1 << 9;
 const XIP_BASE = 0x10000000;
 
 const CMD_WRSR = 0x01;
+const CMD_READ_DATA = 0x03;
 const CMD_PAGE_PROGRAM = 0x02;
 const CMD_WRDI = 0x04;
 const CMD_RDSR1 = 0x05;
@@ -212,6 +213,23 @@ describe('SSI flash 명령', () => {
     writeEnable(rp2040);
     command(rp2040, [CMD_SECTOR_ERASE, 0x00, 0x90]);
     expect(rp2040.flash[0x9000]).toBe(0x00);
+  });
+
+  it('READ DATA(0x03)는 주소 3바이트를 받은 뒤 그 주소부터 flash 바이트를 차례로 돌려준다', () => {
+    const rp2040 = createRp2040();
+    rp2040.flash.set([0x11, 0x22, 0x33, 0x44], 0x1234);
+    const response = command(rp2040, [CMD_READ_DATA, ...addressBytes(0x1234), 0, 0, 0, 0]);
+    // 명령과 주소를 보내는 동안 flash는 MISO를 구동하지 않는다. 모델은 0을 돌려준다.
+    expect(response).toEqual([0, 0, 0, 0, 0x11, 0x22, 0x33, 0x44]);
+  });
+
+  it('READ DATA는 flash 마지막 바이트 다음에 0번지로 감긴다', () => {
+    const rp2040 = createRp2040();
+    const last = rp2040.flash.length - 1;
+    rp2040.flash[last] = 0x5a;
+    rp2040.flash[0] = 0xa5;
+    const response = command(rp2040, [CMD_READ_DATA, ...addressBytes(last), 0, 0]);
+    expect(response.slice(4)).toEqual([0x5a, 0xa5]);
   });
 
   it('알 수 없는 명령은 flash를 바꾸지 않고 WEL을 유지한다', () => {

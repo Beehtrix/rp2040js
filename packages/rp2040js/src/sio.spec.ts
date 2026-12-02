@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
-import { SIO_START_ADDRESS } from './rp2040.js';
+import { RP2040, SIO_START_ADDRESS } from './rp2040.js';
 
 //Hardware Divider registers absolute address
 const SIO_DIV_UDIVIDEND = SIO_START_ADDRESS + 0x060; //  Divider unsigned dividend
@@ -128,5 +128,19 @@ describe('RPSIO', () => {
     expect(await cpu.readUint32(SIO_SPINLOCKST)).toEqual(1024);
     await cpu.writeUint32(SIO_SPINLOCK10, 0x00000001); //release the spinlock
     expect(await cpu.readUint32(SIO_SPINLOCKST)).toEqual(0);
+  });
+});
+
+// bootrom은 GPIO_HI_IN의 QSPI SS 비트로 BOOTSEL 버튼을 판정한다(§2.8.1).
+// SS pad는 리셋 때 pull-up이라 외부 구동이 없으면 1로 읽혀야 flash 부팅을 한다(표 356 PUE 리셋값 1).
+describe('SIO GPIO_HI_IN', () => {
+  const GPIO_HI_IN = SIO_START_ADDRESS + 0x008;
+  const QSPI_SS = 1 << 1;
+
+  it('QSPI SS는 외부 구동이 없으면 pad pull-up으로 1을 읽고 외부에서 low로 구동하면 0을 읽는다', () => {
+    const rp2040 = new RP2040();
+    expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(QSPI_SS);
+    rp2040.qspi[1].setInputValue(false);
+    expect(rp2040.readUint32(GPIO_HI_IN) & QSPI_SS).toBe(0);
   });
 });

@@ -23,7 +23,7 @@
 | `pnpm start:micropython`, `pnpm start:circuitpython` | 데모가 MicroPython·CircuitPython UF2를 실행하고 USB CDC REPL을 연결한다.                                                                                                             |
 | `pnpm test:micropython-spi`                          | 데모가 MicroPython SPI 통합 테스트를 실행한다.                                                                                                                                       |
 | `pnpm test:flash-write`                              | 데모가 bootrom의 flash 지우기·쓰기 함수를 직접 호출해 SSI flash 쓰기를 확인한다.                                                                                                     |
-| `pnpm test:bootrom-boot`                             | 데모가 bootrom을 리셋부터 실행해 CHIP_RESET 검사를 지나 flash 부팅을 시도하는지 확인한다.                                                                                            |
+| `pnpm test:bootrom-boot`                             | 데모가 bootrom을 리셋부터 실행해 CHIP_RESET 검사, BOOTSEL 판정, 부트 2단계 진입을 확인한다.                                                                                          |
 | `pnpm test:kaluma`                                   | 데모가 Kaluma UF2를 실행해 USB CDC REPL로 JavaScript 평가, 타이머, LittleFS 쓰기·읽기를 확인한다.                                                                                    |
 | `pnpm start:gdbdiff`                                 | 포트 3333(실물)과 3334(에뮬레이터)의 GDB 서버에 연결해 명령어마다 레지스터를 비교한다.                                                                                               |
 
