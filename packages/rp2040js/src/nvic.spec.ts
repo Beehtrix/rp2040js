@@ -15,12 +15,15 @@ const NVIC_ICPR = 0xe000e280;
 
 // ICSR 필드(표 106)
 const PENDSVSET = 1 << 28;
+const PENDSTSET = 1 << 26;
 const ISRPENDING = 1 << 22;
 const VECTPENDING_SHIFT = 12;
 
 const IRQ_TIMER0 = 0;
+const IRQ_TIMER1 = 1;
 const IRQ_RTC = 25;
 const EXC_PENDSV = 14;
+const EXC_SYSTICK = 15;
 
 const CODE = 0x20000000;
 const VECTOR_TABLE = 0x20000100;
@@ -74,6 +77,15 @@ describe('IRQ 예외 진입', () => {
     expect(rp2040.readUint32(NVIC_ISPR)).toBe(0);
   });
 
+  it('진입은 같은 우선순위로 pending인 다른 IRQ의 pending을 지우지 않는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(NVIC_ISER, (1 << IRQ_TIMER0) | (1 << IRQ_TIMER1));
+    rp2040.writeUint32(NVIC_ISPR, (1 << IRQ_TIMER0) | (1 << IRQ_TIMER1));
+    rp2040.step();
+    expect(rp2040.core.IPSR).toBe(16 + IRQ_TIMER0);
+    expect(rp2040.readUint32(NVIC_ISPR)).toBe(1 << IRQ_TIMER1);
+  });
+
   it('라인이 high로 남은 IRQ는 처리기에서 돌아온 뒤 다시 들어간다', () => {
     const rp2040 = createRP2040();
     rp2040.writeUint16(HANDLER + 2, opcodeBX(14)); // 처리기: nop; bx lr
@@ -92,6 +104,55 @@ describe('IRQ 예외 진입', () => {
     rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
     rp2040.setInterrupt(IRQ_TIMER0, true);
     rp2040.step(); // 진입 + nop
+    rp2040.setInterrupt(IRQ_TIMER0, false);
+    rp2040.step(); // bx lr로 반환
+    rp2040.step(); // 주 프로그램의 nop
+    expect(rp2040.core.IPSR).toBe(0);
+    expect(rp2040.core.PC).toBe(CODE + 2);
+  });
+
+  it('처리기 안에서 ISPR로 자기 IRQ를 다시 세우면 돌아온 뒤 한 번만 다시 들어간다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint16(HANDLER + 2, opcodeBX(14));
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
+    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ_TIMER0);
+    rp2040.step(); // 진입 + nop
+    rp2040.writeUint32(NVIC_ISPR, 1 << IRQ_TIMER0);
+    rp2040.step(); // bx lr로 반환
+    rp2040.step(); // 다시 진입 + nop
+    expect(rp2040.core.IPSR).toBe(16 + IRQ_TIMER0);
+    rp2040.step(); // bx lr로 반환
+    rp2040.step(); // 주 프로그램의 nop
+    expect(rp2040.core.IPSR).toBe(0);
+    expect(rp2040.core.PC).toBe(CODE + 2);
+  });
+
+  // 아래 두 경우는 진입할 때 다시 pending으로 두는 근사가 반환 뒤 결과를 바꾸지 않는지 확인한다.
+  it('처리기가 라인이 high일 때 ICPR을 쓰고 라인을 내리면 돌아온 뒤 다시 들어가지 않는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint16(HANDLER + 2, opcodeBX(14));
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
+    rp2040.setInterrupt(IRQ_TIMER0, true);
+    rp2040.step(); // 진입 + nop
+    rp2040.writeUint32(NVIC_ICPR, 1 << IRQ_TIMER0);
+    rp2040.setInterrupt(IRQ_TIMER0, false);
+    rp2040.step(); // bx lr로 반환
+    rp2040.step(); // 주 프로그램의 nop
+    expect(rp2040.core.IPSR).toBe(0);
+    expect(rp2040.core.PC).toBe(CODE + 2);
+  });
+
+  it('처리기 안에서 라인이 내려갔다 다시 올라가면 돌아온 뒤 한 번 더 들어간다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint16(HANDLER + 2, opcodeBX(14));
+    rp2040.writeUint32(NVIC_ISER, 1 << IRQ_TIMER0);
+    rp2040.setInterrupt(IRQ_TIMER0, true);
+    rp2040.step(); // 진입 + nop
+    rp2040.setInterrupt(IRQ_TIMER0, false);
+    rp2040.setInterrupt(IRQ_TIMER0, true);
+    rp2040.step(); // bx lr로 반환
+    rp2040.step(); // 다시 진입 + nop
+    expect(rp2040.core.IPSR).toBe(16 + IRQ_TIMER0);
     rp2040.setInterrupt(IRQ_TIMER0, false);
     rp2040.step(); // bx lr로 반환
     rp2040.step(); // 주 프로그램의 nop
@@ -137,10 +198,16 @@ describe('ICSR pending 표시', () => {
     expect(rp2040.readUint32(ICSR)).toBe(ISRPENDING | ((16 + 5) << VECTPENDING_SHIFT));
   });
 
-  it('PendSV pending은 VECTPENDING에 나타나지만 외부 IRQ가 아니라 ISRPENDING은 0이다', () => {
-    const rp2040 = createRP2040();
-    rp2040.core.PM = true;
-    rp2040.writeUint32(ICSR, PENDSVSET);
-    expect(rp2040.readUint32(ICSR)).toBe(PENDSVSET | (EXC_PENDSV << VECTPENDING_SHIFT));
-  });
+  it.each([
+    ['PendSV', PENDSVSET, EXC_PENDSV],
+    ['SysTick', PENDSTSET, EXC_SYSTICK],
+  ])(
+    '%s pending은 VECTPENDING에 나타나지만 외부 IRQ가 아니라 ISRPENDING은 0이다',
+    (_name, setBit, exc) => {
+      const rp2040 = createRP2040();
+      rp2040.core.PM = true;
+      rp2040.writeUint32(ICSR, setBit);
+      expect(rp2040.readUint32(ICSR)).toBe(setBit | (exc << VECTPENDING_SHIFT));
+    },
+  );
 });
